@@ -104,7 +104,7 @@ $CodexExitCode = $CodexProcess.ExitCode
 
 ```powershell
 $CodexProcess = Start-Process -FilePath (Get-Command codex).Source `
-  -ArgumentList "exec --sandbox read-only --ephemeral $NetworkOffSettings -o `"$CodexLastMessageFile`" -" `
+  -ArgumentList "exec --sandbox read-only --json $NetworkOffSettings -o `"$CodexLastMessageFile`" -" `
   -RedirectStandardInput $CodexRequestFile `
   -RedirectStandardOutput $CodexResponseFile `
   -RedirectStandardError $CodexErrorFile `
@@ -112,12 +112,10 @@ $CodexProcess = Start-Process -FilePath (Get-Command codex).Source `
 $CodexExitCode = $CodexProcess.ExitCode
 ```
 
-- `--sandbox read-only` keeps Codex from changing files.
-- `--ephemeral` does not save the session.
+- `--sandbox read-only` keeps Codex from changing files in the workspace. The CLI still writes the `-o` file and, as described in "Session saving", its session record in the Codex home.
+- `--json` writes events to the output file, including the session ID needed to resume.
 - `-o <file>` writes only the final message to a separate file.
 - The trailing `-` reads the prompt from standard input.
-
-When the request lets Codex delegate to subagents, drop `--ephemeral` and keep every other setting. With `--ephemeral`, spawning a subagent fails with `invalid thread-store request: no rollout found for thread id …`, and some Codex Skills then stop instead of doing the work in the main thread. Without it, the session record, including the request and Codex's output, stays in the Codex home, so keep credentials and private conversations out of the request.
 
 ### Implementation
 
@@ -133,11 +131,17 @@ $CodexProcess = Start-Process -FilePath (Get-Command codex).Source `
 $CodexExitCode = $CodexProcess.ExitCode
 ```
 
-- Omit `--ephemeral` when the session may need to be resumed or its effective settings checked later.
 - On Windows, `workspace-write` protects `.git` from child writes. For example, `git add` fails to create `index.lock`. The caller handles any Git writes and external operations under its own contract. Both network-off settings still apply.
 - In Windows requests, tell the child to use an explicit `.\` path when invoking a script in the working directory, with the required interpreter or runner. The sandbox sets `NoDefaultCurrentDirectoryInExePath`.
 - Ask the child to print `$LASTEXITCODE` immediately after each native command whose exact exit code is needed. The child's shell runs commands through `pwsh -Command`, which reports a nonzero native exit code as 1.
 - State whether the child must preserve existing line endings. Edits may convert CRLF to LF.
+
+### Session saving
+
+- `codex exec` saves the session by default; do not pass `--ephemeral`. A saved session can be resumed by its session ID, so a call that stops before completion or reports that it needs more material continues instead of repeating its work, and its effective settings can be checked later.
+- With `--ephemeral`, spawning a subagent fails with `invalid thread-store request: no rollout found for thread id …`, and some Codex Skills then stop instead of doing the work in the main thread.
+- A saved session keeps its record, including the request and Codex's output, in the Codex home. Saved sessions stay there until the user removes them. Add `--ephemeral` only when the request must include material approved for sending to Codex but not for retention on disk, or when the task forbids keeping session records. `--ephemeral` stops saving the session files and does not cover other writes to the Codex home; the per-call files described in "Files and results" are still written to the OS temporary directory, so if the task forbids those as well, stop and ask the user. Such a session can be neither resumed nor used to spawn subagents, so do not let that request delegate to subagents.
+- Saving a session does not share its context with later calls. Independence comes from starting a fresh session: start an independent review as a new session, never by resuming a session that did other work. An interrupted review session may itself be resumed under the rules in "Files and results".
 
 ### Resume a saved session
 
@@ -148,7 +152,7 @@ Use the same input and output redirections and hook settings as for implementati
 ```
 
 - `codex exec resume` accepts neither `--sandbox` nor `--cd`. Put `--sandbox`, `--json`, and `-C` before `resume` as `exec` options. Put `-c` settings (including both network-off settings), `-m`, and `-o` after `resume`, using `resume <options> <SESSION_ID> -`. Use the sandbox selected for the task and take the session ID from `thread.started` as described below.
-- A fresh session pays a fixed input cost to load shared instructions. Resume a short session for small follow-ups on the same work. Start a fresh session for an independent review or after a long session, because resuming a long session resends its whole context on each model call.
+- A fresh session pays a fixed input cost to load shared instructions. Resume a short session for small follow-ups on the same work, such as supplying material it reported missing. Start a fresh session for an independent review or after a long session, because resuming a long session resends its whole context on each model call.
 
 ### Files and results
 
@@ -158,8 +162,9 @@ Use the same input and output redirections and hook settings as for implementati
 - For `codex exec`, read the `-o` file. A missing or empty file means the call did not finish.
 - With `--json`, read the `thread_id` field of `thread.started` as the session ID. When resuming, `turn.completed.usage` is cumulative across the whole session.
 - Treat a `turn.failed` or `error` event as an incomplete call. Identify a usage-limit failure by its `turn.failed` message, even if it gives no reset time. Record the reset time or record it as unknown. If the time is known, wait until the reset before retrying. If it is unknown, retry only once the limit is known to have reset or the user decides to retry. Keep the same account, Codex home, and route.
-- A child that stops before completion is incomplete. If it ended without the caller or user intending to stop it, for example after a crash, timeout, host interruption, or usage-limit failure, it may be resumed by session ID within the original authority, subject to the reset rule above. A child stopped at the user's instruction may be resumed only on a new instruction from the user.
+- A child that stops before completion is incomplete. If it ended without the caller or user intending to stop it, for example after a crash, timeout, host interruption, or usage-limit failure, it may be resumed by session ID within the original authority, subject to the reset rule above. Before resuming, confirm that the original process and every process it started have ended; a timeout does not prove that it stopped. A child stopped at the user's instruction may be resumed only on a new instruction from the user.
 - Intermediate output or a growing file shows activity, not completion or success.
+- When the session may be resumed, record its session ID as soon as `thread.started` appears, in the caller's local record such as its ledger, because the call's directory is deleted below. Keep the ID out of text posted outside the machine. If the ID or the saved session is unavailable, report recovery as unverified, separately from whether the call completed.
 - After reading the result, delete only the directory this call created. Before deleting it recursively, confirm that its resolved absolute path is that directory under the OS temporary directory. Never use a wildcard that could match another call's directory.
 - The user grants standing approval for these temporary-file operations: creating the per-call `codex-invocation-*` directory and the request, output, standard-error, and final-message files in it, and deleting that directory after the result is read under the checks above. They need no separate confirmation, even when the task is otherwise read-only or forbids changing existing files. An explicit instruction that forbids temporary files or asks for per-call approval takes precedence.
 - This approval does not cover existing files, the Git index, refs, or history, persistent settings, authentication or permission changes, or external posting, and it does not bypass the host's sandbox, managed policy, or tool approvals.
