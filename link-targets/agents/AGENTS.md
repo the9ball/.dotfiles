@@ -166,8 +166,8 @@ The coordinator may rewrite this task's own unpublished commits, including amend
 
 1. Every targeted commit SHA is recorded as created by this task in its execution ledger.
 2. The ledger has no record of publishing a target commit or any descendant through push, PR, or another route, and no target is reachable from any remote-tracking ref. A missing ledger, publication record, or doubtful ref freshness makes unpublished status unverified; do not use the exception.
-3. The working tree and index are clean, with no untracked files.
-4. The checkout is not published through links, such as this repository's main checkout.
+3. The working tree and index are clean, with no untracked files. For the worktree-free rewrite in condition 4 only, changes inside submodule working trees are not checked, because that rewrite moves only this repository's refs and leaves them untouched.
+4. In a checkout published through links, such as this repository's main checkout, the rewrite is worktree-free: it builds the new commits as objects without `git commit`, checkout, or reset, never changes the working tree or the index, and only moves the current branch ref to a commit whose tree equals the tree of the current `HEAD`. The `git-history-rewrite` Skill defines the procedure. There, a rewrite that would change the tree of `HEAD`, check out other commits, or reset the working tree still needs explicit instruction.
 5. Record the pre-rewrite SHA in the ledger and provide a recovery procedure before rewriting.
 
 This exception does not authorize changes outside the task's range, loss of pre-session unmanaged files or others' uncommitted work, push, or bypassing role restrictions. Recheck its evidence at each operation.

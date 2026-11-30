@@ -2,7 +2,7 @@
 name: git-history-rewrite
 description: >
   Rewrite commit history (reorder, squash, split, drop, fix past commits, rebase onto a new base (ベース付け替え)) non-interactively without using `git rebase -i`.
-  Defines history replay with cherry-pick, selection of the shortest method for each purpose,
+  Defines worktree-free replay with `git merge-tree` and `git commit-tree`, history replay with cherry-pick, selection of the shortest method for each purpose,
   verification of rewrite results with `git range-diff`, and reflecting the result onto the original branch.
   Referenced for requests such as 「コミットをまとめたい」 (combine commits), 「順番を入れ替えたい」 (reorder), 「途中のコミットを直したい」 (fix intermediate commits), 「rebase したい」
   and 「履歴を整理したい」 (clean up history), and for conflict handling during a rebase.
@@ -23,18 +23,19 @@ Do not skip verification (3). A rewrite accident cannot be noticed until you loo
 
 ## 0. Prior confirmation
 
-Eligibility for the unpublished-task-commit rewrite exception is defined in `link-targets/agents/AGENTS.md`. Verify every condition before each operation; the exception covers amend, `git reset --hard`, `git branch -f`, and reflection to the original branch. Otherwise retain explicit user approval.
-Record the task-ledger SHAs, publication-record and all-remote-tracking-ref reachability checks with freshness evidence, clean index/tree and absence of untracked files, non-published checkout, pre-rewrite SHA, and recovery procedure. Missing or doubtful evidence disables the exception; do not infer ownership from author identity.
+Eligibility for the unpublished-task-commit rewrite exception is defined in `link-targets/agents/AGENTS.md`. Verify every condition before each operation; the exception covers amend, `git reset --hard`, `git branch -f`, and reflection to the original branch. In a checkout published through links, it covers only worktree-free replay (step 2-1) whose result keeps the tree of `<orig>`, reflected with `git update-ref` (step 4). Otherwise retain explicit user approval.
+Record the task-ledger SHAs, publication-record and all-remote-tracking-ref reachability checks with freshness evidence, clean index/tree and absence of untracked files, whether the checkout is published through links (and, if it is, that the result keeps the tree of `<orig>`), pre-rewrite SHA, and recovery procedure. Missing or doubtful evidence disables the exception; do not infer ownership from author identity.
 The exception does not authorize a role forbidden to write Git or external operations. The push and `--force-with-lease` rules below remain independent.
 
 ```bash
-git status --porcelain
+git -c core.fsmonitor=false --no-optional-locks status --porcelain --untracked-files=all --ignore-submodules=none
 git rev-parse --abbrev-ref HEAD
 git rev-parse HEAD
-git log --oneline --no-decorate <base>..HEAD
+git log --no-show-signature --oneline --no-decorate <base>..HEAD
 ```
 
 - Do not start rewriting history unless the working tree is clean. Ask the user to commit or stash.
+- For worktree-free replay (step 2-1), run the status check with `--ignore-submodules=dirty` instead, as explained there. Every other method keeps `--ignore-submodules=none`, because it can update submodule working trees, for example with `submodule.recurse=true`.
 - Always record the output of `git rev-parse HEAD` (the SHA of the original tip); it is referred to as `<orig>` below.
   Do not rely on the reflog alone (recovery is troublesome if it is lost during the procedure).
 - `<base>` is the starting point of the rewrite. If you do not know it, do not guess: suggest candidates using
@@ -44,18 +45,55 @@ git log --oneline --no-decorate <base>..HEAD
 
 ## 1. Choice of means
 
-Cherry-pick replay is versatile but takes a lot of work. If your purpose fits in one of the first three rows of the table below, use that.
+Cherry-pick replay is versatile but takes a lot of work and checks out other commits. If your purpose fits in one of the earlier rows of the table below, use that. In a checkout published through links, the exception covers only worktree-free replay (step 2-1) whose result keeps the tree of `<orig>`; every other row there needs explicit instruction, because `git commit` runs hooks that may change files and `git reset --soft` changes the tree of `HEAD` before the new commit exists.
 
 | What I want to do | Means |
 |---|---|
-| Edit the last message/content | `git commit --amend` (pass the message as `-m`) |
+| Reorder, fold fixups, squash, or change messages in a linear range | worktree-free replay (step 2-1) |
+| Edit the last message or content | `git commit --amend` (pass the message as `-m`) |
 | Combine the latest N items into one | `git reset --soft HEAD~N` + `git commit -m "..."` |
 | Just replace the base (order and contents remain the same) | `git rebase --onto <new-base> <old-base> <branch>` |
-| Modify/reorder/split/drop commits other than the last one | cherry-pick replay (step 2) |
+| Split, change the content of, or drop earlier commits, or resolve conflicts | cherry-pick replay (step 2-2) |
 
 `git rebase --onto` is non-interactive, so you can use it. Do not include `-i`.
 
-## 2. cherry-pick replay
+## 2-1. Worktree-free replay
+
+This replay creates the new commits as objects only. It never touches the working tree or the index; only the reflection in step 4 moves the branch ref. Run it in bash (Git Bash on Windows) so that message bytes are not re-encoded.
+
+Use it only when all of the following hold; otherwise use another row of step 1.
+
+- `<base>` is a strict ancestor of `<orig>` (`git merge-base --is-ancestor <base> <orig>` succeeds and the two differ), and every commit in `<base>..<orig>` has exactly one parent (`git rev-list --min-parents=2 <base>..<orig>` prints nothing), so no root or merge commit is replayed.
+- No commit in the range has an `encoding` header (`git log --no-show-signature --format=%e <base>..<orig>` prints only empty lines), because `git commit-tree` would not carry it over.
+- No custom merge driver is configured (`git config --get-regexp '^merge\..*\.driver$'` prints nothing), because `git merge-tree` would run it.
+- No `reference-transaction` hook is configured (`git hook list reference-transaction` reports none), because `git update-ref` would run it. Where `git hook list` is unavailable, check both `core.hooksPath` and `git rev-parse --git-path hooks`.
+- Every configured clean or process filter (`git config --get-regexp '^filter\.'`) is known not to write outside the Git directory, such as Git LFS, because status checks may run it. In a checkout published through links, check this before the first status check in step 0. The status checks use `--ignore-submodules=dirty`, so they do not read the working trees of submodules or run their filters; a moved submodule commit still shows, and the equal trees required here keep every submodule commit unchanged.
+- `i18n.commitEncoding` is unset or UTF-8, so that `git commit-tree` adds no `encoding` header. Step 3 confirms that the new commits have none.
+
+Judge each check by its exit status as well as its output. `git config --get-regexp` and `git hook list` exit with 1 when nothing is found, which is the expected result here; any other nonzero status is an error, so stop.
+
+```bash
+# Apply the original commit <c> on top of the new tip <tip>. The first output line is the resulting tree.
+git merge-tree --write-tree --merge-base=<c>^ <tip> <c>
+# Copy the original message bytes and author, then record a commit with that tree.
+# Run cat-file on its own so that its exit status is not hidden by a pipeline.
+git cat-file commit <c> > <raw file>
+sed '1,/^$/d' <raw file> > <message file>
+GIT_AUTHOR_NAME="$(git show --no-show-signature -s --format=%an <c>)" GIT_AUTHOR_EMAIL="$(git show --no-show-signature -s --format=%ae <c>)" \
+  GIT_AUTHOR_DATE="$(git show --no-show-signature -s --format=%ad --date=raw <c>)" \
+  git commit-tree <tree> -p <tip> -F <message file>
+```
+
+- Keep the raw and message files under the OS temporary directory.
+- Judge `git merge-tree` by its own exit status, not through a pipeline: 0 means a clean result, and any other status means stop (1 is a conflict; others are errors such as a bad argument or a missing object). Resolving a conflict needs cherry-pick replay (step 2-2), which in a checkout published through links needs explicit instruction.
+- **Reorder**: apply the commits in the new order, each on top of the previous result.
+- **squash or fixup**: apply each commit of the group in turn, recording each intermediate result with `git commit-tree` so that it can serve as the next `<tip>`. Then record one commit from the last tree with the group's parent: `git commit-tree <last tree> -p <group parent> -F <message file>`, keeping the author and message of the group's first commit unless the new message says otherwise. The intermediate commits stay unreferenced.
+- **Message change**: pass a new message file for that commit.
+- **Combine every commit after `<base>`**: `git commit-tree "<orig>^{tree}" -p <base> -F <message file>`.
+- `git commit-tree` runs no hooks, including `commit-msg`. Write any new message under the `commit-message` Skill. A reordered intermediate commit can hold a tree that no hook or check has seen; only the final tree is checked, and when it equals the tree of `<orig>`, the branch as a whole gains no unchecked content.
+- The last commit created is `<new>`. Steps 3 and 4 use it in place of `HEAD`. In step 3, also confirm that `git rev-list --min-parents=2 <base>..<new>` prints nothing, that `git rev-list --count <base>..<new>` matches the intended number of commits, that `git log --no-show-signature --format=%e <base>..<new>` prints only empty lines, and that each replayed commit whose message was not meant to change has the same message bytes and author name, email, and date as its original.
+
+## 2-2. cherry-pick replay
 
 ```bash
 # Create a temporary branch from the base (use -c, not -C)
@@ -101,7 +139,7 @@ git -c core.editor=true cherry-pick --continue
 
 ## 3. Verification (required)
 
-Perform two checks with different roles. Only the former can be used to decide pass/fail mechanically; the latter is for visual inspection.
+Perform two checks with different roles. Only the former can be used to decide pass/fail mechanically; the latter is for visual inspection. After worktree-free replay, read `HEAD` below as `<new>`.
 
 ### 3-1. Tree matching (pass/fail gate)
 
@@ -111,14 +149,16 @@ If you only want to sort, squash, or change the message, but the final content s
 git diff <orig> HEAD   # the output should be empty
 ```
 
-If it is not empty, either a cherry-pick was missed or a conflict was resolved wrongly. Identify the cause and redo the work instead of moving on to the reflection.
+After worktree-free replay, compare the tree IDs instead: `git rev-parse "<orig>^{tree}"` and `git rev-parse "<new>^{tree}"` must be equal. In a checkout published through links, run any `git diff` or `git range-diff` there with `--no-ext-diff --no-textconv`, so that no external diff or textconv command runs.
+
+If the trees differ or the diff is not empty, either a cherry-pick was missed or a conflict was resolved wrongly. Identify the cause and redo the work instead of moving on to the reflection.
 
 If the rewrite includes an intended drop or content change, the output will not be empty; confirm that it consists **only** of the intended changes.
 
 ### 3-2. Review by commit
 
 ```bash
-git range-diff <base>..<orig> <base>..HEAD
+git -c log.showSignature=false range-diff <base>..<orig> <base>..HEAD
 ```
 
 Check the commit correspondence with the symbols `=` (unchanged) / `!` (changed) / `<` `>` (present on one side only): whether
@@ -138,6 +178,23 @@ git branch -f <original branch> HEAD
 git switch <original branch>
 ```
 
+For worktree-free replay, the original branch is still checked out. Reflect only after step 3 passes, under the same authorization, and only when all of the following hold immediately before the update:
+
+- `git rev-parse "<new>^{tree}"` equals `git rev-parse "<orig>^{tree}"`.
+- `git symbolic-ref HEAD` prints `refs/heads/<original branch>`.
+- The status command below prints nothing.
+- No other process is writing to this checkout or its index; if one may be, stop.
+
+```bash
+git -c core.fsmonitor=false --no-optional-locks status --porcelain --untracked-files=all --ignore-submodules=dirty
+git update-ref -m "rewrite: <reason>" refs/heads/<original branch> <new> <orig>
+git -c core.fsmonitor=false --no-optional-locks status --porcelain --untracked-files=all --ignore-submodules=dirty
+```
+
+The old value `<orig>` makes `git update-ref` fail if the branch has moved since `<orig>` was recorded. The status after the update must still print nothing. To undo the reflection, recheck the same conditions with `<new>` and `<orig>` swapped and run `git update-ref -m "rewrite: undo" refs/heads/<original branch> <orig> <new>`.
+
+If the trees differ, `git update-ref` would leave the working tree and index behind the branch. Do not use it; outside a checkout published through links, reflect with `git reset --hard <new>` under that authorization, and in a checkout published through links, obtain explicit instruction first.
+
 Push only on explicit user instruction covering the repository, remote, sending ref, actual sending range, and execution conditions. For rewritten history on an already-pushed branch, require explicit instruction naming `--force-with-lease` and the target ref. Never use plain `--force`. Apply the `external-operation-authorization` contract immediately before execution.
 
 ```bash
@@ -150,7 +207,8 @@ git push --force-with-lease origin <original branch>
 git branch -d rewrite/<original branch name>
 ```
 
-- After approved reflection, the original branch points to the verified rewritten tip. Delete the temporary branch only within the authorized cleanup scope, using `-d`, never `-D`. If deletion fails, retain the branch and report the reason.
+- Worktree-free replay creates no temporary branch, so there is nothing to delete.
+- After approved reflection of the temporary-branch replay, the original branch points to the verified rewritten tip. Delete the temporary branch only within the authorized cleanup scope, using `-d`, never `-D`. If deletion fails, retain the branch and report the reason.
 - Keep the original branch and the recorded `<orig>` SHA available until the user confirms the results. Recording `<orig>` does not create a backup ref or guarantee retention of the original history.
 
 ## What not to do
@@ -158,6 +216,7 @@ git branch -d rewrite/<original branch name>
 - Use of `git rebase -i` and mechanical rewriting of todo with `GIT_SEQUENCE_EDITOR` / `sequence.editor`.
 - Skip verification (step 3) and reflect/push.
 - Run `git branch -f` or `git reset --hard` without explicit user approval or verified eligibility under the step 0 exception.
+- Move the checked-out branch with `git update-ref` to a commit whose tree differs from that of `<orig>`.
 - Push without the user's explicit instruction, or use plain `--force`.
 - Do not use `git cherry-pick --skip` unless the user has explicitly approved dropping that identified commit, either in the existing rewrite scope or by a subsequent instruction. A conflict or empty pick does not itself establish that approval.
 - Start rewriting the history when the work tree is dirty.
