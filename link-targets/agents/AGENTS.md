@@ -3,9 +3,11 @@
 - When an `AGENTS.md` exists in a directory, read `AGENTS.local.md` in the same directory as additional instructions when that file exists.
 - When an AI tool writes a script, use names with clear meanings for variable names, function names, command arguments, etc., and avoid using shortened names as much as possible.
 
-- When repository documentation conflicts with established implementation conventions, prefer the existing conventions unless the task explicitly requires changing them or binding requirements dictate otherwise.
-- Do not rewrite existing code solely to resolve such inconsistencies.
-- This rule does not override explicit requirements, security constraints, authorization boundaries, or mandatory procedures. Investigate material ambiguities before proceeding.
+- When repository documentation conflicts with established implementation conventions, determine whether the documentation describes existing behavior or specifies an intentional change.
+- Prefer established implementation conventions over stale or inaccurate descriptive documentation. Do not rewrite existing code solely to resolve such inconsistencies.
+- Follow authoritative documentation that specifies an intentional change, even when the existing implementation has not yet been updated.
+- Do not use modification timestamps alone to determine precedence. Investigate relevant history and clarify material ambiguities before proceeding.
+- These rules do not override explicit requirements, security constraints, authorization boundaries, or mandatory procedures.
 - Report each discovered inconsistency between documentation and implementation in the final response.
 
 ## Identity Resolution
