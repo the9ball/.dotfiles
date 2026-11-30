@@ -109,20 +109,6 @@ Windows のホストで直接実行すると、PATH 上の `sh` や actionlint �
 prek run --all-files --stage manual
 ```
 
-Docker Engine を利用できない隔離 Linux 環境で push 前検証を代替する場合は、`AGENTS.local.md` に環境固有の手順を記載してください。CI と同じ aqua バージョンを用意し、aqua の bin ディレクトリを PATH に追加した上で、リポジトリのルートから次を実行します。
-
-```sh
-sha256sum aqua-policy.yaml | cmp -s - chezmoi/.aqua-policy.sha256 &&
-    aqua policy allow aqua-policy.yaml &&
-    aqua install --tags ci &&
-    CHEZMOI_TEST_BINARY=$(aqua which chezmoi) &&
-    export CHEZMOI_TEST_BINARY &&
-    test -x "$CHEZMOI_TEST_BINARY" &&
-    prek run --all-files --stage manual
-```
-
-失敗時は push せず、成功時も Ubuntu 24.04 との環境差を報告します。この代替手順は GitHub Actions の全ジョブやコミット範囲の秘密情報スキャンを代替するものではありません。
-
 POSIX sh の構文チェックは Windows では Git Bash 内の `/bin/sh`、Ubuntu CI とコンテナでは Ubuntu の `/bin/sh` を使います。
 `System32/bash.exe`（WSL ランチャー）の PATH 順序には依存しません。
 Git Bash の `sh` が PATH にある環境で実行してください。
@@ -136,6 +122,26 @@ native Bash の構文判定も必要な場合は、対象を指定して手動�
 ```sh
 sh scripts/check-files.sh bash-syntax path/to/script.sh
 ```
+
+### 隔離 Linux 環境向けの代替手順
+
+Docker Engine を利用できない隔離 Linux 環境で push 前検証を代替する場合は、リポジトリルートの `AGENTS.local.md` にユーザーが環境固有の手順を記載するか、その記載内容と配置を明示的に承認してください。エージェントによる自己承認は認めません。
+
+前提として `git`、`python3`、`ca-certificates`、`curl`、`bash` および `sha256sum`、`cmp` が利用できることを確認します。aqua は [CI ワークフロー](.github/workflows/ci.yaml) の `BOOTSTRAP_AQUA_VERSION` と同じバージョンを用意し、公式配布アーカイブを [`Dockerfile.ci`](Dockerfile.ci) の対応アーキテクチャの SHA-256 で照合してから導入します。既に導入済みの場合も、この照合を経たことを確認し、確認できなければ検証済みのアーカイブから導入し直します。aqua の bin ディレクトリを PATH に追加した上で、リポジトリのルートから次を実行します。
+
+```sh
+sha256sum aqua-policy.yaml | cmp -s - chezmoi/.aqua-policy.sha256 &&
+    aqua policy allow aqua-policy.yaml &&
+    aqua install --tags ci &&
+    CHEZMOI_TEST_BINARY=$(aqua which chezmoi) &&
+    export CHEZMOI_TEST_BINARY &&
+    test -x "$CHEZMOI_TEST_BINARY" &&
+    prek run --all-files --stage manual
+```
+
+失敗時は push せず、成功時も Ubuntu 24.04 との環境差を報告します。例えば Ubuntu の `/bin/sh` は dash、Alpine の `/bin/sh` は通常 BusyBox ash であり、構文の受理判定が異なる可能性があります。この代替手順は GitHub Actions の全ジョブやコミット範囲の秘密情報スキャンを代替するものではありません。
+
+### pre-push フック（任意）
 
 push 時にも実行したい人だけ、次で pre-push フックを導入します。
 通常の `prek install` が導入する pre-commit ステージでは、追加した構文・設定チェックは実行せず、既存の gitleaks フックだけを実行します。
