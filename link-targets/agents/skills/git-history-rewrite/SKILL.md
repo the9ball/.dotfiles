@@ -25,7 +25,7 @@ Do not skip verification (3). A rewrite accident cannot be noticed until you loo
 
 Eligibility for the unpublished-task-commit rewrite exception is defined in `link-targets/agents/AGENTS.md`. Verify every condition before each operation; the exception covers amend, `git reset --hard`, `git branch -f`, and reflection to the original branch. Otherwise retain explicit user approval.
 Record the task-ledger SHAs, publication-record and all-remote-tracking-ref reachability checks with freshness evidence, clean index/tree and absence of untracked files, non-published checkout, pre-rewrite SHA, and recovery procedure. Missing or doubtful evidence disables the exception; do not infer ownership from author identity.
-The exception does not authorize a role forbidden to write Git, switching a link-published checkout, or external operations. The push and `--force-with-lease` rules below remain independent.
+The exception does not authorize a role forbidden to write Git or external operations. The push and `--force-with-lease` rules below remain independent.
 
 ```bash
 git status --porcelain
