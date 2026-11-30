@@ -109,6 +109,20 @@ Windows のホストで直接実行すると、PATH 上の `sh` や actionlint �
 prek run --all-files --stage manual
 ```
 
+Docker Engine を利用できない隔離 Linux 環境で push 前検証を代替する場合は、`AGENTS.local.md` に環境固有の手順を記載してください。CI と同じ aqua バージョンを用意し、aqua の bin ディレクトリを PATH に追加した上で、リポジトリのルートから次を実行します。
+
+```sh
+sha256sum aqua-policy.yaml | cmp -s - chezmoi/.aqua-policy.sha256 &&
+    aqua policy allow aqua-policy.yaml &&
+    aqua install --tags ci &&
+    CHEZMOI_TEST_BINARY=$(aqua which chezmoi) &&
+    export CHEZMOI_TEST_BINARY &&
+    test -x "$CHEZMOI_TEST_BINARY" &&
+    prek run --all-files --stage manual
+```
+
+失敗時は push せず、成功時も Ubuntu 24.04 との環境差を報告します。この代替手順は GitHub Actions の全ジョブやコミット範囲の秘密情報スキャンを代替するものではありません。
+
 POSIX sh の構文チェックは Windows では Git Bash 内の `/bin/sh`、Ubuntu CI とコンテナでは Ubuntu の `/bin/sh` を使います。
 `System32/bash.exe`（WSL ランチャー）の PATH 順序には依存しません。
 Git Bash の `sh` が PATH にある環境で実行してください。
