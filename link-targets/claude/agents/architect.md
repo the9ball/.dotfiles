@@ -117,7 +117,7 @@ The final plan file will generally have the following structure. Make the openin
 - Completion state (resolved premise with attribution), whether repository changes are needed, and target checkout and branch (explicitly not applicable if there is no repository)
 - Implementer (default proposal: Codex; user may override) and plan/result-review strength; mandatory-trigger plans cannot use lighter reviews
 - For Codex: repository/task/checkout, permitted external operations or none, worktree-creation permission, and Worker/spot-reviewer model and effort (unspecified fields remain unspecified); follow the current appointment contract
-- Avoid worktrees by default; propose isolation with reasons for approval-relaxing changes to link-published instructions, and create it only with explicit approval
+- Use the existing checkout, switching branches as needed; propose a worktree with reasons only when isolation is genuinely required and the existing checkout cannot serve, and create it only with explicit approval
 
 ## Implementation steps
 1. ... (estimated <n> lines)
