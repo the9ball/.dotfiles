@@ -5,12 +5,13 @@
 
 ## Documentation and implementation conflicts
 
-- These rules cover repository documentation that describes or specifies the project. Agent instructions, such as `AGENTS.md`, `AGENTS.local.md`, Skills, and guides, are not documentation for this purpose; follow them even where existing code does not, and never treat an established convention as a reason to skip them.
-- When repository documentation conflicts with established implementation conventions, determine whether the documentation describes existing behavior or specifies an intentional change.
+- These rules cover repository documentation and related project records, such as plans and Issues, that describe or specify the project. Agent instructions, such as `AGENTS.md`, `AGENTS.local.md`, Skills, and guides, are not documentation for this purpose.
+- Agent instructions always apply, even where existing code does not follow them; an established convention is never a reason to skip them.
+- When documentation conflicts with established implementation conventions, determine whether the documentation describes existing behavior, specifies an intentional change, or sets a standing project rule, such as a style guide or contribution guide.
 - Prefer established implementation conventions over stale or inaccurate descriptive documentation. Do not rewrite existing code solely to resolve such inconsistencies, and do not correct the documentation unless the task's scope includes it.
-- Follow authoritative documentation that specifies an intentional change, such as an approved plan, Issue, or specification, even when the existing implementation has not yet been updated.
+- Follow authoritative documentation that specifies an approved, intentional change or a standing project rule, such as an approved plan, an accepted Issue, or a specification, even when the existing implementation has not yet been updated or does not yet follow it.
 - Do not use modification timestamps alone to determine precedence. Investigate history only as far as the task needs, within a bounded read-only scope, and resolve material ambiguities under "Interaction / Autonomy" before proceeding.
-- These rules do not override explicit requirements, security constraints, authorization boundaries, or mandatory procedures.
+- These rules do not override explicit user instructions, security constraints, authorization boundaries, or mandatory procedures in agent instructions.
 - In the final response, report each inconsistency between documentation and implementation that affected a decision or concerns the task's scope.
 
 ## Identity Resolution
