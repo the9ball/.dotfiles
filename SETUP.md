@@ -75,6 +75,37 @@ GitHub CLI の認証状態確認用 hook は、共通スクリプトを`~/.agent
 
 hookが調べるのは、CodexのBashツールに渡されたコマンド中の直接的な`gh auth status` / `gh.exe auth status`呼び出しです。一般的な`;`、`&&`、`||`や単純な`if`の区切りは認識し、固定delimiterのhere-document本文はコマンドとして扱いません。一方、`env -i`のようなオプション付きwrapper、`bash -c '…'`のような引用された入れ子コマンド、変数から組み立てるコマンド、PowerShell構文は検出対象ではありません。hookイベントが不正、引用符の解析に失敗、またはhere-documentのdelimiterを確定できない場合も実行を許可します。その場合は`gh auth status -h github.com --json hosts`を直接実行してください。hookはJSON結果を解釈せず、認証状態の分類、login、refreshも行いません。
 
+### Windows で既存のチェックアウトをビルドする
+
+Desktop のプロジェクトには、ビルドするチェックアウトそのものを指定します。
+仕事用の `default-permissions` は `:workspace` を継承し、作業ルート内の通常のビルド出力への書き込みを許可します。
+別のワークスペースからも同じチェックアウトへの書き込みが必要な場合は、[仕事用のローカル設定例](chezmoi/.chezmoitemplates/codex-defaults.toml.local.example) に沿って、許可するチェックアウトの絶対パスを `permissions.default-permissions.workspace_roots` に追加します。
+追加したルートにも `.git` などの保護が適用されます。[Codex の権限プロファイル](https://learn.chatgpt.com/docs/permissions)
+
+Desktop で書き込みが拒否された場合は、CLI で作業ディレクトリと権限プロファイルを明示し、管理設定を含めてコマンドの起動を確認できます。
+`$Checkout` には対象チェックアウトの絶対パスを指定します。
+
+```powershell
+codex sandbox --include-managed-config --permission-profile default-permissions --cd $Checkout -- dotnet --version
+```
+
+MXC が使えるかを単発で確認するには、`sandbox` の前に `-c windows.sandbox=mxc` を追加します。
+Desktop の実行時の選択は端末の対応状況や管理ポリシーにも依存します。
+端末固有のフォールバックが必要なときは、ローカル設定例の `prefer_mxc` と `windows.sandbox` を参照してください。[Windows sandbox](https://learn.chatgpt.com/docs/windows/windows-sandbox)
+
+.NET CLI がビルド前にテレメトリのレジストリアクセスで失敗する場合は、そのプロセスに `DOTNET_CLI_TELEMETRY_OPTOUT=1` を渡します。
+継続して必要な端末では、ローカル設定例の `shell_environment_policy.set` から Codex 内のコマンドに渡せます。
+MSBuild サーバーへの接続にも失敗する場合は、対象のチェックアウトでビルドと起動を分けます。
+`$Project` は起動するプロジェクトのパスです。
+サーバー無効化と 1 ノード指定は、このビルドに適用します。
+
+```powershell
+dotnet build $Project -c Debug --disable-build-servers -m:1
+if ($LASTEXITCODE -eq 0) {
+    dotnet run --project $Project -c Debug --no-build
+}
+```
+
 ### Codex CLIの更新
 
 通常のCodex CLIはAquaで管理します。
