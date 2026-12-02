@@ -109,7 +109,7 @@ README.manual.md for the restore procedure.
 {{- range list "delegate-readonly-investigation" "wsl-codex-exec" "task-complete-notify" -}}
 {{-   $_ = set $skillOverrides . "off" -}}
 {{- end -}}
-{{- range list "openpoi" "unity-editor-build-log" "pink-elephant-guard" "rigorous-review" "task-continuity-cleanup" "cognitive-rhythm-writing" "japanese-tech-writing" "codex-rate-limits" "codex-project-roots" -}}
+{{- range list "openpoi" "unity-editor-build-log" "pink-elephant-guard" "task-continuity-cleanup" "cognitive-rhythm-writing" "japanese-tech-writing" "codex-rate-limits" "codex-project-roots" -}}
 {{-   $_ = set $skillOverrides . "user-invocable-only" -}}
 {{- end -}}
 {{- $_ = set $settings "skillOverrides" $skillOverrides -}}
