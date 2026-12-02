@@ -876,7 +876,7 @@ class InstructionTests(unittest.TestCase):
             VALIDATOR.references(self.root, source, (self.root / source).read_text(encoding="utf-8"))
 
     def test_repository_inventory_without_private_host_configuration(self) -> None:
-        """Run the current tracked/candidate tree from an unrelated CWD without overlays."""
+        """Validate the candidate tree without overlays and detect a missing required Skill reference."""
         root = VALIDATOR.instruction_root(SCRIPT)
         with tempfile.TemporaryDirectory() as directory:
             checkout = Path(directory).resolve()
@@ -897,17 +897,19 @@ class InstructionTests(unittest.TestCase):
             result = subprocess.run([sys.executable, "-B", str(checkout / VALIDATOR.AGENTS / "tools/validate-instructions.py")],
                                     cwd=self.root, capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
-            architect = checkout / "link-targets/claude/agents/architect.md"
-            original = architect.read_text(encoding="utf-8")
-            self.assertIn("implementation-planning/SKILL.md", original)
-            architect.write_text(original.replace("implementation-planning/SKILL.md", "unreferenced-placeholder"), encoding="utf-8")
+            guide_path = f"{VALIDATOR.GUIDES}/github-cli-without-clone.md"
+            skill_path = f"{VALIDATOR.SKILLS}/github/SKILL.md"
+            guide = checkout / guide_path
+            original = guide.read_text(encoding="utf-8")
+            self.assertIn(skill_path, original)
+            guide.write_text(original.replace(skill_path, "unreferenced-placeholder"), encoding="utf-8")
             regression = subprocess.run(
                 [sys.executable, "-B", str(checkout / VALIDATOR.AGENTS / "tools/test-instructions.py"),
                  "InstructionTests.test_repository_dependency_and_model_composition"],
                 cwd=self.root, capture_output=True, text=True, check=False,
             )
             self.assertNotEqual(regression.returncode, 0)
-            self.assertIn("link-targets/claude/agents/architect.md", regression.stderr)
+            self.assertIn(guide_path, regression.stderr)
 
     def test_default_root_outside_cwd(self) -> None:
         """Run the real validator from an unrelated working directory."""
@@ -1517,7 +1519,6 @@ class InstructionTests(unittest.TestCase):
             for target in targets:
                 self.assertIn(f"{VALIDATOR.SKILLS}/{target}/SKILL.md", edges[f"{VALIDATOR.SKILLS}/{source}/SKILL.md"])
         source_routes = {
-            "link-targets/claude/agents/architect.md": {f"{VALIDATOR.SKILLS}/implementation-planning/SKILL.md"},
             f"{VALIDATOR.GUIDES}/github-cli-without-clone.md": {
                 f"{VALIDATOR.SKILLS}/github/SKILL.md", f"{VALIDATOR.SKILLS}/external-operation-authorization/SKILL.md"},
             "README.manual.md": {"codex-wsl/SETUP.md", "codex-wsl/CODEX_HOME.md", VALIDATOR.SKILLS},
