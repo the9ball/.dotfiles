@@ -36,7 +36,7 @@ When the request contains everything to judge and needs no further reading, disa
 
 ```powershell
 $ClaudeProcess = Start-Process -FilePath (Get-Command claude).Source `
-  -ArgumentList '--safe-mode --no-session-persistence --permission-mode plan --permission-prompts none --disallowedTools "*" --output-format stream-json --verbose --print' `
+  -ArgumentList '--safe-mode --no-session-persistence --permission-mode auto --permission-prompts none --disallowedTools "*" --output-format stream-json --verbose --print' `
   -RedirectStandardInput $ClaudeRequestFile `
   -RedirectStandardOutput $ClaudeResponseFile `
   -RedirectStandardError $ClaudeErrorFile `
@@ -46,7 +46,7 @@ $ClaudeExitCode = $ClaudeProcess.ExitCode
 
 - `--safe-mode` loads no customizations such as `CLAUDE.md`, plugins, or hooks, and keeps the normal authentication route.
 - `--disallowedTools "*"` removes every built-in and MCP tool.
-- `--permission-mode plan` and `--permission-prompts none` keep Claude from changing files through its permission system and from waiting for approval prompts. They are not an OS-level sandbox.
+- `--permission-mode auto` lets a classifier judge each action that still needs approval after the permission rules apply, and `--permission-prompts none` denies anything that would still prompt. Pass the mode explicitly: whether a `defaultMode` in the user's settings reaches a `--print` run, especially with `--safe-mode`, is not documented. If auto mode is unavailable, for example because of the model or a managed policy, report the call as incomplete instead of switching modes. Neither flag is an OS-level sandbox.
 - `--no-session-persistence` does not save the session.
 - `--output-format stream-json --verbose` streams events as JSON Lines so the call can be observed while it runs. Do not use `--output-format json`, which prints everything only at the end.
 - `Start-Process -Wait` waits for the CLI without a timeout of its own.
@@ -56,7 +56,8 @@ $ClaudeExitCode = $ClaudeProcess.ExitCode
 When Claude needs to read more than the request contains, keep the form above but replace `--disallowedTools "*"` with `--tools "Read,Grep,Glob,Agent" --disallowedTools "mcp__*"`, which limits Claude to reading tools and child agents.
 
 - `--tools` sets which built-in tools exist; `--allowedTools` sets which operations run without approval. Do not treat them as the same.
-- When the investigation must run commands, such as getting a Git diff, add `Bash` to `--tools` and list only the needed read-only operations in `--allowedTools`. Do not allow broad patterns such as `Bash(git *)`, which include changing operations, and do not disable permission checks. `plan` mode is not an OS-level read-only sandbox, so state the no-change rule and the read scope to child agents as well.
+- When the investigation must run commands, such as getting a Git diff, add `Bash` to `--tools` and list only the needed read-only operations in `--allowedTools`. Do not allow broad patterns such as `Bash(git *)`, which include changing operations, and do not disable permission checks. In auto mode, broad allow rules such as `Bash(*)` are dropped, narrow ones still apply, and the classifier judges each action that still needs approval after the permission rules, including deny rules, apply; unlike plan mode, it can approve a write it judges safe. So when Bash is enabled, add the changing operations the task must never run, such as `Bash(git push:*)` and `Bash(git commit:*)`, to `--disallowedTools`, because deny rules hold in every mode. Tell the child in the request to report a blocked action instead of working around it. A blocked action is skipped while the run continues, so check the result for skipped steps.
+- Before the call, record the target repository's state with `git --no-optional-locks` running `status --porcelain=v2 --untracked-files=all`, `diff`, `diff --cached`, `rev-parse HEAD`, `symbolic-ref -q HEAD`, and `show-ref`, and compare the same output after it. Exit code 1 from `symbolic-ref` on a detached HEAD is a valid record; any other failure of these commands makes the check incomplete. Treat any change the call was not allowed to make as a failed call: do not use its result, and report the change. This detects only changes in that repository that show in the listed outputs; it misses edits to files that were already untracked or ignored, configuration changes, changes outside the repository, external effects, and changes undone before the second record. Auto mode is not an OS-level read-only sandbox, so state the no-change rule and the read scope to child agents as well.
 - Builds and tests can write artifacts, so do not allow them as read-only commands without checking that the task authorizes them.
 - Use child agents only when the task and the host's delegation rules allow them. When a separate phase needs independence, start a new non-fork context and do not pass the parent's conversation or another phase's findings as initial input.
 - `--safe-mode` also disables custom Skills and agents. When a check needs them, choose a session-limited launch method from the official documentation and keep any needed settings in the call's temporary directory; never change existing settings automatically.
