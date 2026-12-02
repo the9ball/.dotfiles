@@ -14,7 +14,11 @@ from pathlib import Path, PurePosixPath
 AGENTS = "link-targets/agents"
 GUIDES = f"{AGENTS}/guides"
 SKILLS = f"{AGENTS}/skills"
-TERMINAL_REFERENCE_DIRECTORIES = ("docs",)
+TERMINAL_REFERENCE_DIRECTORIES = ("docs", "docker-ssh")
+AUTO_LOADED_INSTRUCTION_NAMES = {
+    "agents.md", "agents.local.md", "agents.override.md",
+    "claude.md", "claude.local.md", "skill.md",
+}
 ROUTER = "chezmoi/dot_claude/CLAUDE.md"
 HOST_LOCAL = f"{AGENTS}/AGENTS.local.md"
 LOGICAL_REFERENCE = re.compile(
@@ -344,12 +348,51 @@ def check_fallbacks(texts: dict[str, str], edges: dict[str, set[str]]) -> None:
         raise ValidationError(f"host alias mapping missing: {ROUTER}")
 
 
+def check_navigation(root: Path, texts: dict[str, str]) -> set[str]:
+    """Validate terminal navigation independently and return navigation-only paths."""
+    checked: set[str] = set()
+    pending = sorted(
+        path for path in texts if PurePosixPath(path).parts[0] in TERMINAL_REFERENCE_DIRECTORIES
+    )
+    while pending:
+        source = pending.pop()
+        if source in checked:
+            continue
+        checked.add(source)
+        if source in texts and PurePosixPath(source).parts[0] not in TERMINAL_REFERENCE_DIRECTORIES:
+            # The dependency pass has already validated this source's references.
+            continue
+        text = texts[source] if source in texts else read_source(root, source)
+        # A symlink can resolve to the private overlay after the lexical exclusion.
+        targets = references(root, source, text) - {HOST_LOCAL}
+        pending.extend(sorted(target for target in targets if target.endswith(".md") and target not in checked))
+    return checked - texts.keys()
+
+
 def validate(root: Path) -> tuple[dict[str, str], dict[str, set[str]]]:
     """Validate source-derived integrity and return evidence for regression checks."""
     root = root.resolve(strict=True)
     if instruction_root(root / AGENTS / "AGENTS.md") != root:
         raise ValidationError("requested root does not match canonical instruction root")
     paths = source_paths(root)
+    runbook_instruction_paths = {
+        path for path in paths
+        if PurePosixPath(path).parts[0] in TERMINAL_REFERENCE_DIRECTORIES
+        and PurePosixPath(path).name.casefold() in AUTO_LOADED_INSTRUCTION_NAMES
+    }
+    # Git can omit local overlays that the host would still load from disk.
+    for directory in TERMINAL_REFERENCE_DIRECTORIES:
+        runbook = root / directory
+        if runbook.is_dir():
+            resolve_target(root, directory)
+            runbook_instruction_paths.update(
+                path.relative_to(root).as_posix() for path in runbook.rglob("*")
+                if path.name.casefold() in AUTO_LOADED_INSTRUCTION_NAMES and path.is_file()
+            )
+    if runbook_instruction_paths:
+        raise ValidationError(
+            f"auto-loaded instruction in runbook directory: {min(runbook_instruction_paths)}"
+        )
     policy = read_source(root, f"{GUIDES}/README.md")
     retired, active_policy = retirement_record(policy)
     existing_names = {PurePosixPath(path).name for path in paths if (root / path).is_file()}
@@ -402,7 +445,7 @@ def validate(root: Path) -> tuple[dict[str, str], dict[str, set[str]]]:
         if source in texts:
             continue
         text = active_policy if source == f"{GUIDES}/README.md" else read_source(root, source)
-        # Operational docs are navigational leaves, not instruction loaders.
+        # Runbooks are dependency leaves. The navigation pass checks their outbound links.
         if PurePosixPath(source).parts[0] in TERMINAL_REFERENCE_DIRECTORIES:
             texts[source] = text
             edges[source] = set()
@@ -414,6 +457,7 @@ def validate(root: Path) -> tuple[dict[str, str], dict[str, set[str]]]:
         edges[source] = targets
         graph[source] = targets - exclusions
         pending.extend(target for target in targets if target.endswith(".md") and target not in texts)
+    check_navigation(root, texts)
     check_cycles(graph)
     check_fallbacks(texts, edges)
     for path, text in texts.items():

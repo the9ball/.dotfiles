@@ -328,6 +328,96 @@ class InstructionTests(unittest.TestCase):
         write(self.root, "README.manual.md", "[missing](docs/missing.md)\n")
         self.rejects("invalid Markdown target")
 
+    def test_docker_ssh_backlink_is_terminal(self) -> None:
+        """Allow a runbook backlink to its seed while keeping the runbook a leaf."""
+        source = "README.manual.md"
+        document = "docker-ssh/operations.md"
+        write(self.root, source, f"[operations]({document})\n")
+        write(self.root, document, f"[manual](../{source})\n")
+        texts, edges = VALIDATOR.validate(self.root)
+        self.assertIn(document, texts)
+        self.assertIn(document, edges[source])
+        self.assertEqual(edges[document], set())
+
+    def test_broken_terminal_outbound_link(self) -> None:
+        """Reject invalid outbound links from either runbook directory."""
+        for directory in ("docs", "docker-ssh"):
+            with self.subTest(directory=directory):
+                document = f"{directory}/operations.md"
+                write(self.root, "README.manual.md", f"[operations]({document})\n")
+                write(self.root, document, "[missing](missing.md)\n")
+                self.rejects(f"invalid Markdown target: {directory}/operations")
+
+    def test_terminal_to_terminal_navigation(self) -> None:
+        """Validate a second runbook reached only by navigation."""
+        write(self.root, "README.manual.md", "[operations](docs/operations.md)\n")
+        write(self.root, "docs/operations.md", "[details](../docker-ssh/details.md)\n")
+        document = "docker-ssh/details.md"
+        write(self.root, document, "[missing](missing.md)\n")
+        self.rejects("invalid Markdown target: docker-ssh/details")
+        write(self.root, document, "[operations](../docs/operations.md)\n")
+        texts, _ = VALIDATOR.validate(self.root)
+        self.assertNotIn(document, texts)
+
+    def test_terminal_to_non_terminal_navigation(self) -> None:
+        """Validate a root document reached only by navigation."""
+        write(self.root, "README.manual.md", "[operations](docs/operations.md)\n")
+        write(self.root, "docs/operations.md", "[details](../details.md)\n")
+        write(self.root, "details.md", "[missing](missing.md)\n")
+        self.rejects("invalid Markdown target: details")
+        write(self.root, "details.md", "# Details\n")
+        texts, edges = VALIDATOR.validate(self.root)
+        self.assertNotIn("details.md", texts)
+        self.assertNotIn("details.md", edges)
+
+        with self.subTest(target="private overlay alias"):
+            write(self.root, VALIDATOR.HOST_LOCAL, "[missing](missing.md)\n")
+            document = "docs/operations.md"
+            text = "[private](private-alias.md)\n"
+            # Model the resolved alias without requiring Windows symlink privileges.
+            with patch.object(VALIDATOR, "references", return_value={VALIDATOR.HOST_LOCAL}) as references:
+                self.assertEqual(VALIDATOR.check_navigation(self.root, {document: text}), set())
+                references.assert_called_once_with(self.root, document, text)
+
+    def test_root_markdown_dependency_cycle(self) -> None:
+        """Keep cycle detection for root Markdown reached from a seed."""
+        write(self.root, "README.manual.md", "[details](details.md)\n")
+        write(self.root, "details.md", "[manual](README.manual.md)\n")
+        self.rejects("dependency cycle")
+
+    def test_terminal_navigation_does_not_supply_guide_callers(self) -> None:
+        """Require a guide caller beyond direct or indirect runbook navigation."""
+        guide = "link-targets/agents/guides/orphan.md"
+        document = "docker-ssh/operations.md"
+        write(self.root, "README.manual.md", f"[operations]({document})\n")
+        write(self.root, guide, "# Orphan\n")
+        with self.subTest(route="direct"):
+            write(self.root, document, f"[guide](../{guide})\n")
+            self.rejects("no runtime caller or external consumer: .*orphan")
+        with self.subTest(route="indirect"):
+            write(self.root, document, "[details](../details.md)\n")
+            write(self.root, "details.md", f"[guide]({guide})\n")
+            self.rejects("no runtime caller or external consumer: .*orphan")
+
+    def test_runbook_auto_loaded_instructions_are_rejected(self) -> None:
+        """Reject host-loaded filenames even when the inventory omits them."""
+        inventory = VALIDATOR.source_paths(self.root)
+        cases = (
+            "docs/AGENTS.override.md", "docker-ssh/nested/Claude.md",
+            "docs/AGENTS.local.md", "docker-ssh/CLAUDE.local.md",
+            "docs/AGENTS.md", "docker-ssh/SKILL.md",
+        )
+        for path in cases:
+            with self.subTest(path=path):
+                candidate = write(self.root, path, "# Automatically loaded\n")
+                try:
+                    self.assertIn(path, VALIDATOR.source_paths(self.root))
+                    self.rejects(f"auto-loaded instruction in runbook directory: {path}")
+                    with patch.object(VALIDATOR, "source_paths", return_value=inventory):
+                        self.rejects(f"auto-loaded instruction in runbook directory: {path}")
+                finally:
+                    candidate.unlink()
+
     def test_annotation_cannot_manufacture_edge(self) -> None:
         """Reject an exemption with no independent source reference."""
         with (self.root / "link-targets/agents/guides/README.md").open("a", encoding="utf-8") as stream:
