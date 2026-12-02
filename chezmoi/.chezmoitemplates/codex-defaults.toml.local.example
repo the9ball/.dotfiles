@@ -6,10 +6,21 @@
 # modify template; Permission Profiles remain authoritative.
 # Do not put credentials here; keep authentication in CODEX_HOME/auth.json.
 
-# Example (replace the placeholder after copying):
-# [permissions.default-permissions.filesystem]
-# "<workspace-write-path>" = "write"
-# The permission path grants access; it does not select or recommend a checkout location.
+# Add only an exact checkout that needs writes from another workspace.
+# Replace the path after copying. The default profile applies its workspace rules
+# and protected-path safeguards to this root.
+# [permissions.default-permissions.workspace_roots]
+# '~/path/to/checkout' = true
+#
+# Optional for native Windows when MXC preference needs a legacy fallback.
+# [features]
+# prefer_mxc = true
+# [windows]
+# sandbox = "elevated"
+#
+# Optional when .NET CLI telemetry fails under the sandbox on this host.
+# [shell_environment_policy.set]
+# DOTNET_CLI_TELEMETRY_OPTOUT = "1"
 #
 # [mcp_servers.example]
 # url = "https://example.invalid/mcp"
