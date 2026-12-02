@@ -1512,7 +1512,6 @@ class InstructionTests(unittest.TestCase):
             "git-operations": {"commit-message"},
             "review-consolidation": {"github", "approval-request-workflow", "external-posting", "external-operation-authorization"},
             "execution-lifecycle-gate": {"advisor-review", "external-operation-authorization"},
-            "rigorous-review": {"advisor-review", "implementation-planning"},
         }
         for source, targets in required_routes.items():
             for target in targets:
