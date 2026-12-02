@@ -46,9 +46,6 @@ is Codex's job when the user passes it a plan file.
    - Dependencies and execution order (for example, whether a generation command must run first)
    - Risks and precautions (such as not editing generated products directly, backward compatibility, and impact scope)
    - Verification method (tests to run, operational checks, and logs or screens to inspect)
-     - If verification commands may produce a large output, such as a full build or test suite, redirect the output to a temporary file (for example, under `$TEMP`/`%TEMP%`, created with `mktemp`) instead of reading it directly, and then use `grep` to extract and inspect only the terms you need, such as errors, failures, and warnings.
-     - Specify that the log file itself is kept for follow-up investigation and that its path is recorded in the verification results.
-     - Do not add this procedure for checks known to produce little output, such as simple Read/Grep checks.
 4. Only when creating a new plan file, use Bash to obtain the following metadata (do not use Bash for any other purpose except the read-only `git check-ignore` required by step 5; see "Restrictions on tool usage").
    - Current date and time
    - If the repository is under Git management, obtain the current commit SHA with `git rev-parse HEAD` (commit messages and other incidental information are unnecessary). Omit this if the repository is not under Git management.
@@ -134,7 +131,6 @@ The final plan file will generally have the following structure. Make the openin
 - ...
 - Concise operational checks, preferring authorized autonomous Claude operations; required user actions and project-required PR screenshots
 - For operations such as load tests: target, scale, time window, abort conditions, monitoring, and cleanup; separate external/shared-environment authorization is required
-- (Example when the output can be large) Redirect the log to a temporary file, such as `dotnet build ... > $TEMP/xxx-build.log 2>&1`, and check only the necessary lines with `grep -i "error\|warning"` or similar. Record the log file path in the verification results so it can be used for follow-up investigation.
 
 ## Risks and precautions
 - ...
