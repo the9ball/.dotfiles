@@ -82,6 +82,10 @@ Desktop のプロジェクトには、ビルドするチェックアウトその
 別のワークスペースからも同じチェックアウトへの書き込みが必要な場合は、[仕事用のローカル設定例](chezmoi/.chezmoitemplates/codex-defaults.toml.local.example) に沿って、許可するチェックアウトの絶対パスを `permissions.default-permissions.workspace_roots` に追加します。
 追加したルートにも `.git` などの保護が適用されます。[Codex の権限プロファイル](https://learn.chatgpt.com/docs/permissions)
 
+chezmoi は既存の設定をマージするため、ローカル設定からエントリを消しても、生成済みの `~/.codex/config.toml` には残ります。
+`filesystem` の書き込み許可を移行するときや、追加した `workspace_roots` を取り消すときは、対象の旧エントリを両方のファイルから削除します。
+反映後は、有効な権限プロファイルの書き込み範囲を確認します。
+
 Desktop で書き込みが拒否された場合は、CLI で作業ディレクトリと権限プロファイルを明示し、管理設定を含めてコマンドの起動を確認できます。
 `$Checkout` には対象チェックアウトの絶対パスを指定します。
 
