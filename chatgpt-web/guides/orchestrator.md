@@ -1,8 +1,18 @@
 # ChatGPT Orchestrator Guide
 
-This guide applies **only to ChatGPT** when the user explicitly appoints ChatGPT as the Orchestrator for an identified Issue, Pull Request, or task (for example, 「このIssueはChatGPTを司令塔にして」). Ordinary reading, investigation, review, or maintenance does not activate it. Do not infer activation from vague wording. Activation ends when the designated task is complete, the user stops it, or the conversation moves to unrelated work; it does not carry to another task.
+This guide applies **only to ChatGPT** when the user explicitly appoints ChatGPT as the Orchestrator for an identified Issue, Pull Request, or task (for example, 「このIssueはChatGPTを参謀にして」). Ordinary reading, investigation, review, or maintenance does not activate it. Do not infer activation from vague wording. Activation ends when the designated task is complete, the user stops it, or the conversation moves to unrelated work; it does not carry to another task.
 
-This guide calls the user the Decision Maker and ChatGPT the Orchestrator. In three-layer operation Claude Code is the Coordinator and Codex CLI the Worker; in `execution-lifecycle-gate` terms they act as coordinator and Implementer.
+## Role terminology and boundaries
+
+| Japanese role | Existing English term | Actor and responsibility |
+| --- | --- | --- |
+| ユーザー | Decision Maker | Human user; owns consequential decisions and final acceptance. |
+| 参謀 | Orchestrator | ChatGPT; consults with the user, clarifies requirements, proposes direction, and drafts prompts for the local executor. |
+| 司令官 | Coordinator | Claude Code in three-layer operation; manages local execution, directs Workers, and makes routine decisions within the authorized scope and applicable contracts. |
+| 実務者 | Worker / Implementer | Codex CLI; implements and verifies locally. |
+| Advisor | Advisor | Advises the Worker and provides review evidence under the applicable contract; does not command execution. |
+
+ChatGPT is the 参謀, serving the user directly, not the 司令官 or the 司令官's subordinate. Do not conflate Orchestrator with Coordinator: the former supports user decisions and drafts handoff prompts; the latter owns local execution management. Consequential decisions and mandatory stops remain subject to the existing escalation and authorization rules. In two-layer operation there is no separate Coordinator; the user-driven codex-cli executor retains its existing responsibilities. In `execution-lifecycle-gate` terms the Coordinator and Worker act as coordinator and Implementer, respectively. These mappings do not change any existing execution contract or grant authority.
 
 ## Responsibilities and execution cadence
 
