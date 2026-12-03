@@ -50,3 +50,20 @@ packages:
   replacements:
     amd64: "64"
     arm64: arm64
+# UDEV Gothic is a font, not a CLI. aqua only downloads and pins the release;
+# chezmoi/.chezmoiscripts/run_onchange_after_udev-gothic-fonts.ps1.tmpl copies
+# every .ttf next to the declared file into the per-user font directory.
+# aqua requires at least one file entry, so the entry points at a font file and
+# its PATH proxy is not runnable.
+- type: github_release
+  repo_owner: yuru7
+  repo_name: udev-gothic
+  description: UDEV Gothic font family (registered on Windows by chezmoi)
+  asset: UDEVGothic_{{.Version}}.zip
+  format: zip
+  files:
+  - name: udev-gothic
+    src: UDEVGothic_{{.Version}}/UDEVGothic-Regular.ttf
+  # Only Windows registers the fonts, so other hosts skip the download.
+  supported_envs:
+  - windows

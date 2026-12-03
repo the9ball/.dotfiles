@@ -41,7 +41,9 @@ Codex Desktopのプロジェクトと関連フォルダーの設定は、アプ�
 - 設定ファイルの変更前に`aqua-policy.yaml`のSHA-256を検証し、固定した確認済みの値と一致する場合だけ`aqua policy allow`を実行する。
 - `aqua install`：`aqua.yaml`に定義されたCLIを導入する。
 - `uv python install`と`uv pip install`：Python 3.13とPyYAML 6.0.3を導入する。
-- Windows：`winget import`で`winget.json`に定義されたAWS CLI、aws-vault、WinMerge、CPU-Z、Cryptomator、WinFspを導入する。
+- Windows：`winget import`で`winget.json`に定義されたAWS CLI、aws-vault、WinMerge、CPU-Z、Cryptomator、WinFsp、SourceGitを導入する。
+- Windows：aquaで取得したUDEV Gothicを、ユーザー単位のフォントとして登録する。
+- Windows：SourceGitの外観設定を`%APPDATA%\SourceGit\preference.json`へ反映する。
 - `prek install`：Git hookを設定する。
 - `.bashrc`、`.bashrc.interactive`、`.gitconfig`をホームディレクトリへ配置する。
 - `link-targets/agents`、`link-targets/agents/skills`、`link-targets/claude/agents`、`link-targets/claude/mods`を、それぞれ`~/.agents`、`~/.claude/skills`、`~/.claude/agents`、`~/.claude/mods`へ共有リンクとして公開する。`link-targets/agents/skills`と`link-targets/claude/agents`は、`~/.claude-personal/skills`と`~/.claude-personal/agents`にも公開する。`link-targets/claude/agents`と公開先の`~/.claude/agents`・`~/.claude-personal/agents`は、エージェント定義の廃止に伴い旧構成となった。リンクは互換性のために残す。
@@ -385,6 +387,19 @@ Add-Type -AssemblyName System.Security
 Windows x64ではAWS CLIとaws-vaultがAquaの対象外になるため、wingetで導入します。
 AquaにないGUIアプリのWinMerge、CPU-Z、Cryptomatorも、Windowsではwingetで導入します。
 WinFspは、CryptomatorがWindowsで保管庫をドライブとしてマウントするために使うため、あわせて導入します。
+
+SourceGitもAquaにないGUIアプリのため、wingetで導入します。
+設定は`chezmoi/AppData/Roaming/SourceGit/modify_preference.json`で、設定画面の「Appearance」タブにある項目だけを管理します。
+差分表示のフォント（`MonospaceFontFamily`）はUDEV Gothicです。
+リポジトリ一覧、ワークスペース、ウィンドウ配置、Gitやターミナルのパス、AIサービスの認証情報、更新確認の状態、テーマ上書きファイルのパスは端末ごとの値として残します。
+SourceGitは終了時に設定ファイルをメモリ上の値で上書きするため、`chezmoi apply`の前にSourceGitを終了してください。
+
+UDEV Gothicは`aqua-registry.yaml`のローカル定義で`yuru7/udev-gothic`のGitHub Releasesから取得し、`aqua.yaml`でバージョンを固定します。フォントのバイナリはGit管理しません。
+aquaはフォントを導入する仕組みを持たないため、`chezmoi/.chezmoiscripts/run_onchange_after_udev-gothic-fonts.ps1.tmpl`が取得済みの`.ttf`を`%LOCALAPPDATA%\Microsoft\Windows\Fonts`へコピーし、`HKCU`のフォント登録を更新します。
+管理者権限は不要です。`aqua.yaml`のバージョンを更新すると、次の`chezmoi apply`で差し替わります。
+aquaは宣言した1ファイルに対して`udev-gothic`というコマンド名のプロキシをPATHに作りますが、実体はフォントなので実行できません。
+フォントを使用中のアプリがあると差し替えに失敗します。その場合はアプリを終了して`chezmoi apply`を再実行してください。
+Nerd Fonts版（`UDEVGothic_NF`）とHS版は対象外です。
 Linux、macOSではwingetを実行せず、AWS系も含めてAquaで導入します。
 
 WSL版Codex Remote Controlを使う場合は、[`codex-wsl/SETUP.md`](codex-wsl/SETUP.md)を上から順番に実行します。
