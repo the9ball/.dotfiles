@@ -13,3 +13,5 @@ packages:
   registry: local
 - name: chawyehsu/nano-for-windows
   registry: local
+- name: yuru7/udev-gothic
+  registry: local

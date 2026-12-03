@@ -1,0 +1,46 @@
+{{- /* chezmoi:modify-template */ -}}
+{{- /*
+
+Manage only the SourceGit settings on the Preferences > Appearance tab.
+SourceGit rewrites the whole preference.json whenever a setting changes, so the
+existing file is parsed and only these values are overlaid. Repository lists,
+workspaces, window layout, tool paths, AI service credentials, update state, and
+the ThemeOverrides file path stay machine-local.
+
+MonospaceFontFamily is the font of the diff and text views. When the managed
+values are already correct, return the original input verbatim so chezmoi does
+not report a formatting-only diff. SourceGit overwrites this file from memory
+when it exits, so close it before chezmoi apply.
+
+*/ -}}
+{{- $managedPreferences := dict
+      "Theme" "Default"
+      "DefaultFontFamily" "UDEV Gothic"
+      "MonospaceFontFamily" "UDEV Gothic"
+      "DefaultFontSize" 13
+      "EditorFontSize" 13
+      "EditorTabWidth" 4
+      "UseFixedTabWidth" true
+      "UseAutoHideScrollBars" true
+      "UseSystemWindowFrame" false
+-}}
+
+{{- $preferences := dict -}}
+{{- if .chezmoi.stdin -}}
+{{-   $preferences = fromJson .chezmoi.stdin -}}
+{{- end -}}
+{{- if not (kindIs "map" $preferences) -}}
+{{-   fail "SourceGit preference.json must contain a JSON object" -}}
+{{- end -}}
+{{- $originalPreferences := $preferences | toJson -}}
+
+{{- range $name, $value := $managedPreferences -}}
+{{-   $_ := set $preferences $name $value -}}
+{{- end -}}
+
+{{- $modifiedPreferences := $preferences | toJson -}}
+{{- if and .chezmoi.stdin (eq $originalPreferences $modifiedPreferences) -}}
+{{-   .chezmoi.stdin -}}
+{{- else -}}
+{{-   $preferences | toPrettyJson -}}
+{{- end -}}

@@ -1,0 +1,153 @@
+{{ if eq .chezmoi.os "windows" -}}
+# udev-gothic package: {{ include "../aqua.yaml" | regexFind "yuru7/udev-gothic@\\S+" }}
+# Runs after run_onchange_after_tools (alphabetical order) so aqua has already
+# downloaded the pinned UDEV Gothic release.
+$ErrorActionPreference = 'Stop'
+
+$repoRoot = Split-Path -Parent '{{ .chezmoi.sourceDir }}'
+$aquaConfig = Join-Path $repoRoot 'aqua.yaml'
+$aqua = (Get-Command aqua -ErrorAction Stop).Source
+$declaredFont = (& $aqua -c $aquaConfig which udev-gothic | Out-String).Trim()
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $declaredFont -PathType Leaf)) {
+    throw "aqua could not resolve the installed UDEV Gothic release (exit code: $LASTEXITCODE); run aqua install --config `"$aquaConfig`""
+}
+$sourceFonts = @(Get-ChildItem -LiteralPath (Split-Path -Parent $declaredFont) -Filter '*.ttf' -File)
+
+# Per-user fonts need no administrator rights; Windows reads them from this
+# directory through the HKCU registration below.
+$fontDirectory = Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\Fonts'
+$fontRegistryKey = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Fonts'
+New-Item -ItemType Directory -Path $fontDirectory -Force | Out-Null
+if (-not (Test-Path -LiteralPath $fontRegistryKey)) {
+    New-Item -Path $fontRegistryKey -Force | Out-Null
+}
+
+Add-Type -AssemblyName PresentationCore
+Add-Type -Namespace Dotfiles -Name FontNative -MemberDefinition @'
+[DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
+public static extern int AddFontResourceW(string fileName);
+[DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
+public static extern bool RemoveFontResourceW(string fileName);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+public static extern IntPtr SendMessageTimeoutW(IntPtr window, uint message, UIntPtr wParam, IntPtr lParam, uint flags, uint timeout, out UIntPtr result);
+'@
+
+function Get-FontRegistryName {
+    <#
+    .SYNOPSIS
+    Builds the HKCU font registry value name for a TrueType font file.
+    .PARAMETER Path
+    The font file to read.
+    .OUTPUTS
+    A name such as "UDEV Gothic Regular (TrueType)".
+    #>
+    param([string]$Path)
+
+    $englishCulture = [Globalization.CultureInfo]::GetCultureInfo('en-US')
+    $glyphTypeface = [Windows.Media.GlyphTypeface]::new([Uri]$Path)
+    return '{0} {1} (TrueType)' -f $glyphTypeface.Win32FamilyNames[$englishCulture], $glyphTypeface.Win32FaceNames[$englishCulture]
+}
+
+function Install-FontFile {
+    <#
+    .SYNOPSIS
+    Copies one font into the per-user font directory and registers it.
+    .PARAMETER SourceFont
+    The font file from the aqua package.
+    .OUTPUTS
+    $true when the file or its registration changed, otherwise $false.
+    .NOTES
+    Throws when the existing file is locked by an application that uses it.
+    #>
+    param([IO.FileInfo]$SourceFont)
+
+    $targetPath = Join-Path $fontDirectory $SourceFont.Name
+    $registryName = Get-FontRegistryName -Path $SourceFont.FullName
+    $changed = $false
+
+    $sourceHash = (Get-FileHash -LiteralPath $SourceFont.FullName).Hash
+    $targetExists = Test-Path -LiteralPath $targetPath -PathType Leaf
+    if (-not $targetExists -or (Get-FileHash -LiteralPath $targetPath).Hash -ne $sourceHash) {
+        # Staging next to the target keeps the swap a same-volume replace, so a
+        # failed update never leaves a truncated font behind.
+        $stagedPath = "$targetPath.new"
+        Copy-Item -LiteralPath $SourceFont.FullName -Destination $stagedPath -Force
+        try {
+            if ($targetExists) {
+                # Unloading from this session releases the handle that the font
+                # registration itself holds; applications may still lock the file.
+                [void][Dotfiles.FontNative]::RemoveFontResourceW($targetPath)
+                # PowerShell passes $null to a string parameter as "", which
+                # File.Replace rejects; NullString means "no backup file".
+                [IO.File]::Replace($stagedPath, $targetPath, [NullString]::Value)
+            } else {
+                [IO.File]::Move($stagedPath, $targetPath)
+            }
+        }
+        catch {
+            Remove-Item -LiteralPath $stagedPath -Force -ErrorAction SilentlyContinue
+            if ($targetExists) {
+                [void][Dotfiles.FontNative]::AddFontResourceW($targetPath)
+            }
+            throw "Could not replace $targetPath; close applications that use UDEV Gothic and run chezmoi apply again: $_"
+        }
+        $changed = $true
+    }
+
+    # Font names can change between releases while file names stay the same, so
+    # values that point at this file under another name are stale.
+    $registeredValues = (Get-ItemProperty -LiteralPath $fontRegistryKey).PSObject.Properties |
+        Where-Object { $_.Name -notlike 'PS*' -and $_.Value -is [string] }
+    foreach ($registeredValue in $registeredValues) {
+        $pointsToTarget = [string]::Equals($registeredValue.Value, $targetPath, [StringComparison]::OrdinalIgnoreCase) -or
+            [string]::Equals($registeredValue.Value, $SourceFont.Name, [StringComparison]::OrdinalIgnoreCase)
+        if ($pointsToTarget -and $registeredValue.Name -ne $registryName) {
+            Remove-ItemProperty -LiteralPath $fontRegistryKey -Name $registeredValue.Name
+            $changed = $true
+        }
+    }
+    $currentValue = (Get-ItemProperty -LiteralPath $fontRegistryKey -Name $registryName -ErrorAction SilentlyContinue).$registryName
+    if ($currentValue -ne $targetPath) {
+        Set-ItemProperty -LiteralPath $fontRegistryKey -Name $registryName -Value $targetPath -Type String
+        $changed = $true
+    }
+
+    if ($changed) {
+        # Makes the font usable in this logon session without signing out.
+        [void][Dotfiles.FontNative]::AddFontResourceW($targetPath)
+    }
+    return $changed
+}
+
+if ($sourceFonts.Count -eq 0) {
+    throw "No .ttf files were found next to $declaredFont"
+}
+
+$changedCount = 0
+$failures = @()
+foreach ($sourceFont in $sourceFonts) {
+    try {
+        if (Install-FontFile -SourceFont $sourceFont) {
+            $changedCount++
+        }
+    }
+    catch {
+        # Continue with the other files so one locked font does not block the rest.
+        $failures += "$($sourceFont.Name): $_"
+    }
+}
+
+if ($changedCount -gt 0) {
+    $broadcastWindow = [IntPtr]0xffff
+    $fontChangeMessage = 0x001D
+    $abortIfHung = 0x0002
+    $broadcastResult = [UIntPtr]::Zero
+    [void][Dotfiles.FontNative]::SendMessageTimeoutW($broadcastWindow, $fontChangeMessage, [UIntPtr]::Zero, [IntPtr]::Zero, $abortIfHung, 1000, [ref]$broadcastResult)
+}
+
+if ($failures.Count -gt 0) {
+    # Failing keeps this run_onchange script pending, so the next apply retries.
+    throw "UDEV Gothic installation failed for $($failures.Count) file(s):`n$($failures -join "`n")"
+}
+Write-Host "UDEV Gothic: $($sourceFonts.Count) font file(s) checked, $changedCount updated"
+{{- end }}
