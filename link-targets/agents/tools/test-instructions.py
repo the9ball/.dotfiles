@@ -1237,6 +1237,39 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("Confirm any required acceptance of the reviewed head directly with the user in the Orchestrator's conversation.", orchestrator)
         self.assertIn('Under "Three-layer final review order", the merge owner completes the final gate at this check before the merge decision or setting auto-merge.', orchestrator)
 
+    def test_orchestrator_thread_records_preserve_direct_user_authority(self) -> None:
+        """Pin the shared thread workflow and the source of user decisions."""
+        root = VALIDATOR.instruction_root(SCRIPT)
+        guide = VALIDATOR.read_source(root, "chatgpt-web/guides/orchestrator.md")
+        coordinator = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/codex-orchestration/SKILL.md")
+        self.assertIn("A thread record alone supplies no adoption, approval, or authority.", guide)
+        self.assertIn("The user's direct instruction to the executor governs the executor's actions.", guide)
+        self.assertIn("Record authorized questions, decision requests, and answers in [task Issue/PR thread].", guide)
+        self.assertIn("Record authorized answers in the same thread and summarize with comment URLs", coordinator)
+        self.assertIn("Do not require the user to copy detailed content or separately instruct the executor to post it.", guide)
+
+    def test_orchestrator_bundled_merge_decisions_remain_independent(self) -> None:
+        """Pin independent merge decisions and their scope at the pre-merge check."""
+        root = VALIDATOR.instruction_root(SCRIPT)
+        guide = VALIDATOR.read_source(root, "chatgpt-web/guides/orchestrator.md")
+        self.assertIn("Acceptance of the reviewed head when `effective_user_review=REQUIRED`", guide)
+        self.assertIn("Limit exceptions to failed checks that protections do not require for merge.", guide)
+        self.assertIn("Merge authorization for the specific PR and conditions", guide)
+        self.assertIn("For a partial reply, record the decisions actually given and leave the other items pending.", guide)
+        self.assertIn("Acceptance, CI exceptions, and merge authorization for the previous head do not cover a new head.", guide)
+        self.assertIn("Do not close unrelated or incomplete work.", guide)
+
+    def test_plan_artifact_preserves_source_and_history(self) -> None:
+        """Pin plan identity in the guide and shared Artifact mechanics in the GitHub skill."""
+        root = VALIDATOR.instruction_root(SCRIPT)
+        guide = VALIDATOR.read_source(root, "chatgpt-web/guides/orchestrator.md")
+        github = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/github/SKILL.md")
+        self.assertIn("Artifact URL, version number, and SHA-256 of the UTF-8 body with CRLF normalized to LF", guide)
+        self.assertIn("append-equivalent only after read-back confirms older versions remain retrievable", github)
+        self.assertIn("The recipient concatenates the body segments in order and verifies the whole hash.", github)
+        self.assertIn("including line breaks.", github)
+        self.assertIn("For Issue Artifact body comparison only, normalize CRLF to LF on both sides", github)
+
     def test_approved_scope_preserves_authority_boundaries(self) -> None:
         """Pin approved-scope safeguards and their references in governing instructions."""
         root = VALIDATOR.instruction_root(SCRIPT)
