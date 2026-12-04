@@ -177,7 +177,7 @@ Contents API, ref update, Git Data API, and PR creation are each treated as inde
 
 Instead of treating it as complete just by a successful response, check the external effects by reading back the remote state corresponding to the logical operation, such as the target file SHA, ref SHA, commit, PR, etc. For timeout and unknown responses, the outcome is ambiguous, and the same write is not retransmitted until it is confirmed that it has not been applied. Do not retransmit successful logical operations.
 
-The details of authorization boundary recording, consumption, retry budget, ambiguous outcome, and post-operation recording are defined canonically in `link-targets/agents/skills/external-operation-authorization/SKILL.md` and are not duplicated in this guide.
+The details of authorization boundary recording, consumption, evidence-based retry, ambiguous outcome, and post-operation recording are defined canonically in `link-targets/agents/skills/external-operation-authorization/SKILL.md` and are not duplicated in this guide.
 
 ## Precautions
 

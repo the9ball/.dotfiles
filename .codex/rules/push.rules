@@ -1,5 +1,5 @@
 prefix_rule(
     pattern=["git", "push"],
     decision="allow",
-    justification="このリポジトリでは git push を常時承認する（範囲は external-operation-authorization の Repository standing push approval に従う）",
+    justification="このリポジトリでは git push をツール上は確認なしで実行できる（意味上の認可ではない。可否と範囲は external-operation-authorization の Standing task authorization と Push special rule に従う）",
 )

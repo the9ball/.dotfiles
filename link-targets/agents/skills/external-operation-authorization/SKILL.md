@@ -20,59 +20,144 @@ Only when this skill is discovered, the self-contained guide below will be appli
 
 ## Guide
 
-Applies to authorization boundary confirmation before execution and lifecycle recording after execution for logical operations with external effects.
+Applies to logical operations within a delegated task. Use the boundary and lifecycle below for operations with external effects.
 
-### Explicit instruction and local policy kernel
+### Authorization layers
 
-- Push, creating and updating PRs and issues, sending to external services, publishing, sharing, deploying, changing permissions, and creating, updating, moving, and deleting external data are performed only when there is an explicit user instruction, except for a push covered by "Repository standing push approval" below. Approval of local file changes does not serve as approval of external operations.
+Keep four independent conditions. No layer supplies another layer's authorization.
+
+1. Semantic operation authorization comes from explicit user instructions and applicable policy, including "Standing task authorization" and more specific rules.
+2. Publication content authorization is governed by the `external-posting` Skill.
+3. Runtime tool permission (allow, deny, ask, approval policy, and sandbox) determines technical execution. Honor those controls even when the operation is semantically authorized.
+4. Account and API permissions establish technical access only. Do not bypass missing permissions.
+
+Approval of local file changes does not serve as approval of external operations.
 - The target of external operation, logical operation, semantic content range, reflection destination, disclosure range, execution entity, and authority are fixed before execution. Do not interpret mere consent to operating procedures as approval for publication.
-- Before the authority boundaries for external operations are determined, only locally closed edits, builds, tests, branch creation, and commits can be performed. Commit reversibility is not a substitute for external approval.
-- Push is executed only when the target repository, remote, sending ref, and execution conditions are unique, and the actual sending range and command match the instructions, or for a push under "Repository standing push approval" below, its conditions. Check the range and conditions immediately before pushing, and stop if there is a commit outside the approved range.
-- Outside "Repository standing push approval" below, force push is performed only when there is an explicit instruction that names the option and the target ref. Under an explicit instruction, a non-force push retry is limited to the same remote/ref/commit range/authority that has been confirmed to have no external effect; a different remote/ref, additional push, or permission change requires a new instruction. Under the standing approval, each additional push is a new logical operation that must satisfy all of its conditions again.
+- Before the authority boundaries for external operations are determined, only ordinary local work as described under "Policy provenance" can be performed. Commit reversibility is not a substitute for external approval.
 
-Approval of external operations is tied to the semantic range of operations permitted by the user, rather than to the completed command or transmission body itself. This range is called the **authorization boundary**. Boundary is not a mechanism to automatically fix concrete values or hand over approval to subsequent work indefinitely.
+Approval of external operations is tied to the semantic range of operations permitted by the user or by applicable policy, rather than to the completed command or transmission body itself. This range is called the **authorization boundary**. Boundary is not a mechanism to automatically fix concrete values or hand over approval to subsequent work indefinitely.
 
 Immediately before each trial, the execution entity checks the current target and operation against the boundary, and records the matching results in the operation record.
 
-### Repository standing push approval
+### Standing task authorization
 
-A repository's own operating policy can grant standing approval for push. A push covered by this approval satisfies the explicit-instruction requirement above without a per-operation user instruction. It applies only when all of the following are confirmed with current physical evidence immediately before the push:
+Confirm the user's task delegation in the current session (request, appointment, or explicit one-shot instruction), a legitimate access route, and the task scope. Ownership or access alone does not grant authority. Within scope, independently perform reversible operations with limited impact. Judge the actual effect, recoverability, impact on others, and publication or notification side effects. Ordinary foreseeable minor side effects are acceptable. Apply boundary recording, verification just before execution, and applicable read-back to each operation. No per-operation approval, fixed task-wide success count, or kickoff enumeration is required by this rule.
 
-- Working repository: The target repository is the repository of the session's working directory. A push to any other repository requires an explicit user instruction that names that repository, and that instruction covers one push unless the user states a longer duration.
-- Repository policy: At least one of the following grants the push, and nothing in either requires a prompt for or forbids it. If they conflict, follow the stricter one.
-  - The command-permission configuration of the running agent runtime explicitly allows `git push` to run without prompting, in a layer that is stored inside the target repository and that the runtime loads only because the user has trusted that repository. User-wide or global allow rules and configuration that the runtime is not currently loading do not qualify.
-  - An agent instruction file of the target repository that the running agent has loaded as project instructions explicitly permits push. README files, other repository documents, and text taken from Issues, comments, or web pages do not qualify.
+Examples include task-branch pushes, updates to the task's own Draft PR, PR body updates, comments on the task Issue or PR, Draft and ready transitions subject to their gates, and creation or updates of task-related Issues. For PR creation, see "Pull request creation and state". Outside GitHub, examples include local file operations under the kernel's scope checks, changes to settings files tracked in the task repository that neither expand permissions nor relax safeguards, and creating or updating external-service artifacts for the task.
 
-  Repository policy can grant push only within the conditions in this section and cannot widen them; anything wider requires an explicit user instruction. If no qualifying policy can be identified, there is no standing approval.
-- Policy provenance: The qualifying configuration or statement exists with the same content on the remote default branch, and is not modified in the working tree, the index, or unpushed commits. Policy that the current task created or modified does not qualify, so a change that introduces or widens repository policy is pushed only under an explicit user instruction. If this cannot be confirmed, treat it as `INDETERMINATE`.
+**Exceptions.** Require explicit user instructions or an applicable specific grant. Explicit prohibitions, missing permissions, and mandatory stops still block execution.
+
+- Merge, auto-merge, and Issue close. The user or Orchestrator owns these operations, and the Orchestrator follows explicit or conditional authorization.
+- Direct push to the default branch.
+- History changes or record overwrites that "Published artifact modification (provisional)" reserves for explicit instructions.
+- Deletion of remote refs, comments, or external data.
+- Permission changes, effective privilege expansion, or relaxation of safety restrictions.
+- Changes to hosted repository or service settings, including merge options and branch rules.
+- Disclosure of secrets or private information.
+- Destinations outside legitimate delegated authority and task scope, such as an unrelated upstream PR or out-of-scope repository. A delegated task destination in an organization's repository can qualify. An upstream repository where the user has no existing participation can qualify if the delegation explicitly names it and the disclosure and human-action rules are met.
+- Operations beyond the disclosure baseline, including changing visibility, forking, or republishing to another destination.
+- Operations asking a human other than the user to take new action.
+- Production adoption, deployment, and `chezmoi apply`, subject to the Production adoption rules.
+- Irreversible operations or those with substantial impact on third parties.
+- Explicitly prohibited operations, insufficient permissions, and mandatory stops.
+
+**Disclosure baseline.** Check the task destination's current visibility and audience immediately before the operation, independently of destination authorization. First publication within that baseline can qualify, including the first push to a delegated organization repository or first comment on an existing Issue.
+
+**Human notifications.** Ordinary notifications to participants of an existing task thread can qualify. New requests for action include review requests, assignments, mentions, ready transitions and non-Draft PRs in repositories shared with other people, and PR creation that automatically requests human review. A Draft PR that asks nobody to act can qualify even in a shared repository. Only a user instruction or the target repository's agent instruction file explicitly naming the operation can grant this exception. CODEOWNERS and automatic reviewer assignment are effects to check, not grants. The exception does not arise in a repository where only the user participates.
+
+**Decision and continuity.** Proceed autonomously when the standing rule clearly applies. If unclear, consult an available local Coordinator or Advisor for advice, or assess it directly if none is available. Escalate unresolved material risk or authority uncertainty to the user. The standing policy lasts until changed or revoked. In a new session rediscover its source, confirm current task delegation, and determine scope again. Apply "Suspension/resume and non-inheritance of approval"; an Issue does not substitute for delegation.
+
+**Policy provenance.** Any provision in the governing instruction set that grants or widens authority in any layer is valid only in its default-branch version. This includes standing task authorization, "Posting content (provisional)" in `external-posting`, the kernel's "Task-commit rewrite exception", "Push special rule" including its force-push conditions, "Approved scope and duplicate approval" in `execution-lifecycle-gate`, PR-creation and initial-state grants in the target repository's agent instruction file (checked against that repository's remote default branch), one-shot and appointment scope in `execution-lifecycle-gate` and `codex-orchestration`, guides, and the ChatGPT custom instructions and Orchestrator guide.
+
+A differing working-tree, index, or unmerged version grants no authority to any task, including the task that created or changed it.
+
+Ordinary local work, such as edits under the kernel's scope checks, builds, tests, branch creation and switching, local commits, logs, and `.local/` artifacts, needs none of the remote evidence or routine checks below and does not stop when they are unavailable. A differing version still never widens the authority of that work. No routine comparison is required. When a provision is known to differ, for example because the task or branch changes it, apply the default-branch version, identified from the local remote-tracking ref of the default branch, such as `origin/<default>`. A local branch may hold unpublished commits and cannot serve as this source. If the remote-tracking ref does not exist, do not rely on the differing provision. Apply the narrower reading.
+
+Run the following checks immediately before any external operation and before a local operation that relies on an exception otherwise requiring explicit instructions, such as the kernel's "Task-commit rewrite exception":
+
+- Establish each governing repository's current remote default-branch SHA with current evidence, for example a read-only `git ls-remote <remote> refs/heads/<default>`. If current remote evidence cannot be obtained, mark provenance `INDETERMINATE`. If that SHA differs from the local remote-tracking ref, fetch to update only the local remote-tracking refs, or mark provenance `INDETERMINATE`. Confirm the local ref matches the observed SHA before comparing contents.
+- Check every governing file the decision relies on. Verify each policy path is clean using status and compare its loaded content against the verified default-branch revision. If a loaded version cannot be verified, use the verified default-branch version. If it cannot be consulted, mark provenance `INDETERMINATE`.
+
+An `INDETERMINATE` provenance result stops only the operations that rely on the provision.
+
+In another repository, resolve the `~/.agents` links to their actual policy repository. The user verifies ChatGPT custom instructions at deployment. The custom instructions reference the governing Skill and grant no additional authority. ChatGPT relies on the Skills it retrieves from the current `master` for authority, and that retrieval satisfies provenance for those Skills. Apply user narrowing or revocation immediately regardless of fetch state.
+
+**Delegation and precedence.** Subagents and child CLIs, including Advisors, evidence children, and Workers, have no independent standing authorization. They operate only within the scope explicitly passed by their parent. Specific Skills, repository instructions, and role restrictions take precedence. State the content, reason, and scope of additional restrictions. Revisit them when the applicable policy changes or causes operational friction. A fixed expiry or periodic audit is unnecessary. Obtain user approval before expanding privileges or relaxing safeguards. An approved scope under `execution-lifecycle-gate` "Approved scope and duplicate approval" supplies that approval for the content of a rule change. Actually changing permissions or settings remains an operation that needs authorization.
+
+### Push special rule
+
+Use "Standing task authorization" for a push that satisfies all conditions below. Honor any repository instruction or setting that requires a prompt or forbids the push.
+
+- Working repository: The destination repository is the task's working repository. An explicit push to another repository must name it and covers one push unless the user specifies a longer duration.
 - Remote: The push goes to the push remote of the current branch as Git resolves it (`branch.<name>.pushRemote`, then `remote.pushDefault`, then `branch.<name>.remote`), or to `origin` when none is set. Do not add a remote or change a remote URL to come within this approval.
 - Destination ref: The push creates or updates exactly one branch under `refs/heads/` that is not the remote's default branch. Determine the default branch from current remote evidence such as `git ls-remote --symref <remote> HEAD`, and the ref to be updated from an explicit `<src>:refs/heads/<dst>` refspec or from `git push --dry-run --porcelain` output for the same command. If either cannot be determined, treat it as `INDETERMINATE`. Tags, `--tags`, `--follow-tags`, `--all`, `--mirror`, `--push-option`, and pushes that update more than one ref are outside this approval.
-- Push mode: Force push to the destination branch is included. Prefer `--force-with-lease=refs/heads/<dst>:<sha>` with the remote value observed earlier in the current task, as a best effort. Deleting remote refs is outside this approval.
+- Push mode: Deleting remote refs is outside standing authorization. Force push qualifies only under the conditions below.
 - Sending range: The commits sent, `<remote>/<dst>..<src>` (or the commits after the merge base with the default branch for a new branch), are those created in the current task, those already on the remote default branch, or those the user asked to include. If the range contains commits whose origin cannot be explained, stop.
 
-Each push under the standing approval is one logical operation with one success and the default retry budget. Its boundary record states as the basis the path of the configuration layer or instruction file, the rule or statement that allows the push, and the default-branch revision that contains it; the disclosure range is the current visibility of the push remote. Reading the qualifying layer is how this approval is identified, not a reread of a plan or memo, so the non-inheritance rule in "Suspension/resume and non-inheritance of approval" does not exclude it.
+Immediately before any push, confirm the unique repository, remote, sending ref, execution conditions, actual range, command, and disclosure baseline against its authorization. Stop if any commit is outside the authorized range. Record and revalidate each additional push as a new logical operation. An explicit instruction must cover additional pushes or changed targets outside its recorded scope.
 
-The standing approval covers push only; it does not authorize creating or updating pull requests or any other external operation. A user instruction not to push, or the removal or narrowing of the qualifying policy, ends the standing approval for later pushes. Everything outside these conditions requires an explicit user instruction as above.
+For a standing force push, verify all of the following:
+
+- The destination is this task's own working branch and qualifies under "Published artifact modification (provisional)".
+- Every remote destination commit after the task-start fixed merge base with the default branch is recorded as created by this task. Shared history at or before that base is excluded from the ownership check.
+- Immediately before force push, recheck with current evidence that no human review is recorded. A check at local rewrite time is insufficient.
+- Verify reachability using the required ref set in "Published artifact modification (provisional)".
+- Use `--force-with-lease=refs/heads/<dst>:<sha>` with the destination SHA observed in the current task.
+
+Any other force push requires explicit user instructions naming the force option and target ref.
+
+### Pull request creation and state
+
+Working-branch push follows "Push special rule". PR creation and updates to the task's own Draft PR follow this subsection. Marking ready requires stage 2 and gate PASS for the head, or the ready check under "Three-layer final review order" in `execution-lifecycle-gate`. The final gate (gate PASS for the head under the standard order, or the merge owner's final gate under "Three-layer final review order"), merge, and auto-merge follow `execution-lifecycle-gate`. Merge and auto-merge require separate authorization.
+
+PR creation requires one of the following grants:
+
+- An explicit user instruction authorizing the PR creation, including a one-shot instruction that names it, such as `PR作成まで進めて`.
+- A plan the user actually approved in the current session that expressly names PR creation in the task repository as its completion state or an operation. A plan with omitted approval does not qualify. This grant covers only that PR creation and no other operation.
+- A standing grant in the target repository's agent instruction file, verified against its remote default branch under "Policy provenance".
+
+"Standing task authorization" alone does not authorize creating a PR. Apply user narrowing or revocation immediately.
+
+When authorized, create the PR and update the task's own Draft PR autonomously, including before stage 2 or the final gate, unless a mandatory stop or specific restriction applies. Early creation is optional; the executor, such as the Coordinator, decides when to create it. Do not request approval again when existing authorization covers the operation.
+
+Create PRs as Draft by default. The target repository's agent instruction file may set another default under "Policy provenance". Create a PR ready only if its head meets the applicable ready conditions and record the ready result with the full head SHA, as for marking ready. Otherwise create it as Draft. Also create it as Draft when a non-Draft PR would need a missing "Human notifications" grant.
+
+Apply "Disclosure baseline", "Human notifications", third-party impact limits, and "Published artifact modification (provisional)". A non-Draft PR or ready transition in a shared repository is a new request for human action and requires the grant specified under "Human notifications".
+
+### Published artifact modification (provisional)
+
+- Before human review is recorded, the task may edit its own posts and locally rewrite its published task commits. Any force push must also satisfy "Push special rule".
+- For the local rewrite, prove task ownership from the ledger and limit the rewrite to task commits after the fixed base. Require a clean working tree and index, no untracked files, and a recorded recovery procedure. In a link-published checkout, use only a worktree-free rewrite with an identical tree under the kernel's "Task-commit rewrite exception".
+- Verify the rewrite range is unreachable from all other refs, including the default branch, other branches, tags, and different PRs' service-managed head refs. Use the following required ref set and evidence for both local rewrite and force push.
+  - Local evidence includes every local ref, including local branches, local tags, and remote-tracking refs of all remotes.
+  - Use a read-only `git ls-remote` of the destination remote to list all `refs/heads/*`, `refs/tags/*`, and `refs/pull/*/head`, including refs absent from the local fetch configuration. Obtain this listing before deciding on a local rewrite and immediately before any push under this exception.
+  - Exclude only refs representing this task's own branch: its local branch, its remote-tracking refs, the destination's `refs/heads/<task branch>`, and its own PR head.
+  - A missing object may be retrieved through a read-only fetch by SHA that leaves branches and tags untouched, or into a temporary non-branch namespace such as `refs/tmp/...`. Delete any temporary evidence refs before judging reachability from the required ref set. If the required ref set cannot be established or a required object still cannot be obtained, stop as `INDETERMINATE`.
+  - Forks with no linked PR cannot be enumerated. This is an accepted residual risk.
+- After a human review, add corrections by appending or creating follow-up commits. Rewriting reviewed commits, force-pushing such a rewrite, or overwriting or deleting reviewed records requires explicit instructions. This includes editing a comment a human reviewed or replied to and deleting or replacing reviewed judgments, verification evidence, or acceptance conditions in a PR body.
+- A separately labeled current-status portion of the PR body may be updated, including progress, latest candidate SHA, and verification status. Correct existing reviewed records by appending. Replacing the whole body must preserve those records.
+- Reviews, comments, approvals, and replies from service-typed accounts (GitHub `Bot` type, `[bot]` accounts, or GitHub Apps) or accounts the user has designated as agents are agent reviews and do not trigger this boundary. For every other account, including the user's, count a post as recorded human review unless the task ledger records its comment or review ID as posted by an agent. The execution lifecycle independently determines review-evidence validity. Explicit prohibitions retain precedence.
+- After formal adoption or release, such as a merge into the default branch, a release or tag, or a deployment, modifying the adopted or released artifacts, including rewriting or force-pushing their history and overwriting or deleting their records, requires explicit instructions even when no human review is recorded. Make later corrections through new commits or PRs under the normal rules. Updating the labeled current-status portion of a PR body, such as a final status note after merge, remains allowed.
 
 ### Boundary record
 
-When approval is obtained, record at least the following items in one boundary record.
+When approval is obtained or standing authorization is applied, record at least the following items in one boundary record.
 
 * `authorization_id`
-* Basis of user instructions and time of acquisition
+* Basis of user instructions and time of acquisition, plan approval (plan identity and section) for PR creation under "Pull request creation and state", or for standing authorization, policy default-branch SHA and section plus current task delegation
 * the purpose
 * target or safe target selector
-* Allowed logical operations, number of successful applications, upper limit of target set
+* Allowed logical operations and upper limit of target set; record the explicitly instructed count and scope, or one success per logical operation under standing authorization
 * semantic content range
 * Reflection target and disclosure range
 * User entity, account, permission route, authority limit
 * Preconditions and explicit exclusions
 * Completion, cancellation, revocation, and revalidation conditions
-* finite retry budget
+* Any explicit retry limits, plus the failure cause and evidence of improvement for each proposed retry
 
 ### Suspension/resume and non-inheritance of approval
 
-Plans, issue texts, REVIEW-SUMMARY, HANDOFF, and task-continuity memos are not substitutes for boundary records. Merely rereading those documents will not generate, extend, or reinstate the authorization.
+Plans, issue texts, REVIEW-SUMMARY, HANDOFF, and task-continuity memos are not substitutes for boundary records. For the limited PR-creation grant from current-session plan approval, see "Pull request creation and state". Merely rereading those documents will not generate, extend, or reinstate the authorization.
 
 After suspending, resuming, or moving the environment, ensure that the original user instructions and unconsumed operational state can be reapplied to the current target.
 
@@ -83,7 +168,7 @@ Even if the specific values differ from those at the time of approval, the metho
 - The items to be compared for identity are the specified target or selector, actor, account, path, reflection destination, public scope, and upper limit of authority.
 - Each target expanded from a selector is compared for membership in the set allowed by the selector. Membership determination of a selector is limited to enumerable physical identity evidence, and semantic inclusion is not the basis for granting membership.
 - Items to be compared for semantic inclusion are purpose, permitted operation, semantic content, and transmission body.
-- The items to compare the remaining number are the upper limit of the target set, the number of targets actually expanded, the number of successful applications, and the retry budget.
+- Compare the target-set limit, expanded targets, and successful applications against their bounds. Recheck the conditions and evidence for any retry.
 
 Immediately before each publication attempt, verify with current physical evidence that the actual destination and the audience able to access the content remain within the approved destination and disclosure scope. Prior approval and user-provided content do not replace this verification. If any confirmed destination or audience is broader than authorized, stop as `OUTSIDE_BOUNDARY`; otherwise, if either cannot be confirmed, stop as `INDETERMINATE`. Do not publish in either state.
 
@@ -114,7 +199,7 @@ Distinguish between the following states for each logical operation:
 * `OUTCOME_AMBIGUOUS`: Success or failure cannot be determined.
 * `INVALIDATED`: boundary or prerequisite has expired.
 
-Logical operations that are confirmed to be successful are not retransmitted. A failure that is confirmed to have occurred before sending, or that had no external effect, can be retried if the same logical operation, side effect, target, subject, authority, and boundary remain. The default retry budget is the total of the first attempt and one automatic retry.
+Each logical operation has one success. Logical operations that are confirmed to be successful are not retransmitted. Retry only when no external effect occurred, or the observed effect is accounted for and will not be duplicated. Keep the logical operation, side effects, target, actor, authority, route, account, and boundary the same. Require evidence that retry can improve the result, such as a correction addressing the cause or resolution of a transient fault. Stop on repeated identical failures without new evidence.
 
 Timeout and unknown responses are treated as `OUTCOME_AMBIGUOUS` and are not retransmitted until it is confirmed that they are not applied through read-back, ID verification, and remote state verification. If it cannot be confirmed by read-back that it has not been applied, stop even if authorization remains.
 
@@ -133,12 +218,12 @@ Do not change targets, services, accounts, credentials, permissions, remotes, re
 | Current destination or audience access is confirmed broader than the approved disclosure scope | `OUTSIDE_BOUNDARY` | Do not publish; resolve the authorization boundary and revalidate current evidence |
 | A semantically similar target that is outside the enumeration set, or whose identity cannot be confirmed | `OUTSIDE_BOUNDARY` or `INDETERMINATE` | Do not use similarity as a basis for permission, and stop it as out of scope or unconfirmable |
 | Both known out-of-bounds and unconfirmed items | `OUTSIDE_BOUNDARY` (supersedes `INDETERMINATE`) | Pause until new approval and also obtain evidence of unconfirmed items |
-| Retry budget remains for the same operation after confirming that there is no external effect | One automatic retry of the same operation from `FAILED_NO_EFFECT` | Consumes only when retry is successful, no additional automatic retry |
+| Confirmed no external effect, same boundary, and evidence the cause has cleared | Retry from `FAILED_NO_EFFECT` | Consume on success; stop repeating an unchanged failure without new evidence |
 | Unable to check non-application with read-back after timeout | `OUTCOME_AMBIGUOUS` | Stop without retransmitting |
 | credential, scope, remote, ref, actor, or permission changes | `OUTSIDE_BOUNDARY` or `INVALIDATED` | Do not retry, pause until new approval |
-| Boundary remains unchanged, but review evidence changes in meaning | Authorization remains, review/verification remains in old state | Not executed until new review or verification is completed |
+| Boundary remains unchanged, but review evidence changes in meaning | Authorization remains, review/verification remains in old state | Not executed until new review or verification is completed. Operations that `execution-lifecycle-gate` step 13 allows before that review, such as working-branch push and authorized Draft PR creation or updates, may proceed without claiming the pending review status; mandatory stops and ready and final-gate requirements still apply. |
 | Only the specific final body of the REVIEW-SUMMARY changes, no important statements are added | `WITHIN_BOUNDARY`, important claims checked | Does not require pre-approval of the final text and records artifacts and read-backs after posting |
-| The result of removing invalid CLI options remains the same operation and same boundary without any external effect | `FAILED_NO_EFFECT` | Re-execute within the budget of the initial attempt plus one automatic retry; stop if success or failure is unknown |
+| Removing invalid CLI options addresses the cause, with no external effect and the same operation and boundary | `FAILED_NO_EFFECT` | Revalidate and retry; use read-back for an unknown result |
 
 ### Separation from review evidence
 
@@ -147,7 +232,7 @@ Authorization boundaries and review evidence tied to targets or epochs are treat
 | Authorization boundary | Review evidence | Treatment |
 | --- | --- | --- |
 | Valid and unchanged | Unchanged | Can be executed after revalidation at runtime |
-| Valid and unchanged | Significant changes | Approval can be maintained, but will not run until a new review or verification epoch is completed |
+| Valid and unchanged | Significant changes | Approval can be maintained, but will not run until a new review or verification epoch is completed. Operations that `execution-lifecycle-gate` step 13 allows before that review, such as working-branch push and authorized Draft PR creation or updates, may proceed without claiming the pending review status; mandatory stops and ready and final-gate requirements still apply. |
 | `OUTSIDE_BOUNDARY` | Unchanged | New approval required |
 | `OUTSIDE_BOUNDARY` | Changed | New approval and new review or verification required |
 | `INDETERMINATE` | Unchanged | Stop; resolve missing evidence or unclear authorization scope as above. If confirmed `OUTSIDE_BOUNDARY`, obtain new approval; execute only after revalidation yields `WITHIN_BOUNDARY` |
@@ -156,9 +241,13 @@ Authorization boundaries and review evidence tied to targets or epochs are treat
 
 Do not map boundary to `USER_AUTHORIZED`, `PASS_WITH_USER_AUTHORIZATION`, target/epoch evidence. Execution lifecycle fail-closed identities, review contracts, ledgers, and regular review requirements are maintained as separate contracts.
 
+Standing authorization does not waive convergence decisions, mandatory stops, or SHA-bound review gates.
+
 ### Discretion of express delegation
 
-Even if there is an explicit delegation such as `対応して`, `保守して`, "respond", or "maintain", discretion is limited to materialization within the established authorization boundary. Confirmed facts, performed work, verification results, faithful summaries of existing judgments, and ordinary writing quality and presentation adjustments can be determined only within that boundary. Editorial discretion does not establish target identity or selector membership, enlarge disclosure scope, or authorize a new operation.
+Even if there is an explicit delegation such as `対応して`, `保守して`, "respond", or "maintain", discretion is limited to materialization within the established authorization boundary. Editorial discretion does not establish target identity or selector membership, enlarge disclosure scope, or authorize a new operation. For publication content, apply "Posting content (provisional)" in the `external-posting` Skill.
+
+### New commitments and judgments on the user's behalf
 
 If the agent newly creates any of the following on the user's behalf (in the user's name or voice), additional confirmation is required.
 
@@ -192,3 +281,33 @@ The validity, consumption, retry, and post-execution recording of that boundary 
 ## Instruction-layout authoring rule
 
 Place only the minimum authorization boundaries necessary at all times in AGENTS.md. This is a mandatory authoring rule when maintaining the instruction layout, not an additional external-operation runtime step. The Guide above retains the runtime ownership and application rules.
+
+## Design (nonruntime)
+
+| Restriction | Disposition | Reason and scope |
+| --- | --- | --- |
+| Merge, auto-merge, Issue close, default-branch push | Kept | These change integration or disposition for other users. Merge and close remain with the user or Orchestrator. |
+| History changes and overwrites | Adjusted | Protect human-reviewed records and adopted or released artifacts. Permit bounded pre-review modification under the provisional rule. |
+| Deletion, irreversible actions, and substantial third-party effects | Kept | Recovery or limiting downstream effects may be impossible. Applies to remote refs, comments, external data, and other operations with those effects. |
+| Permission changes, privilege expansion, safety relaxation, and missing permissions | Kept | Capability changes and technical access require independent authority. |
+| Secrets, private information, and expanded audience | Kept | Disclosure is hard to undo. Applies to visibility changes and replication as well as content. |
+| Destinations outside delegation or scope | Kept | Authority must cover the actual destination. |
+| Ownership and repository push opt-in as authorization criteria | Removed | Current delegation, scope, and impact supply the semantic basis, including in shared repositories. |
+| Human action requests | Kept | Review requests and other new requests impose work on people, including via repository automation. |
+| Production adoption, deployment, and `chezmoi apply` | Kept | They change the live environment under the separate adoption contract. |
+| Prohibitions and mandatory stops | Kept | Specific restrictions and review gates remain independent of permission to perform the operation. |
+| Push technical conditions | Kept | Target, ref, reachability, and range checks constrain the actual remote write. The force push rule additionally requires current review evidence and an explicit SHA lease. |
+| Worker role and ChatGPT plugin limits | Kept | Workers have bounded implementation authority and the ChatGPT GitHub plugin remains read-only. |
+| Prior UI approval | Kept | UI automation uses the user's signed-in session even for read-only actions. |
+| Worktree approval | Kept | Worktree creation affects the shared checkout arrangement. |
+| File-scope and pre-existing untracked file approval | Kept | Protects out-of-scope and unmanaged user files. |
+| GitHub read-only diagnostic retry | Kept | The single diagnostic retry has no external write effect and follows the GitHub Skill. |
+| Personal Codex read scope | Kept | Separates permitted personal data access from general task delegation. |
+| Workflow-specific grants and restrictions | Kept | The particular workflow's authority and consequences take precedence within its scope. |
+| Repeated explicit approvals and kickoff lists for PR and Issue operations | Adjusted | In-scope reversible operations on existing task PRs and Issues can use standing authorization once the per-operation checks pass. PR creation needs one grant under "Pull request creation and state" and no repeated approval once granted. |
+| Universal user-supplied posting requirement | Adjusted | The provisional content rule covers verified task work and attributed inference while retaining publication exceptions. |
+| Fixed external write retry budget | Removed | Retry decisions depend on verified effects, the cause, and evidence of improvement. |
+
+## Contract validation (nonruntime)
+
+Use [standing authorization tabletop cases](tests/standing-authorization.md) to check the policy decisions and their counterexamples.

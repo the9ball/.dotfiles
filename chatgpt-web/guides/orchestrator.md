@@ -16,13 +16,14 @@ ChatGPT is the 参謀, serving the user directly, not the 司令官 or the 司�
 
 ## Responsibilities and execution cadence
 
-- The Orchestrator clarifies requirements with the Decision Maker, brings important decisions to the Decision Maker, provides useful external research and related Issue/PR evidence, and performs the final acceptance assessment. The executor may conduct additional research within its own permissions. Reuse evidence already supplied in the handoff.
+- The Orchestrator clarifies requirements with the Decision Maker, brings important decisions to the Decision Maker, provides useful external research and related Issue/PR evidence, and performs the final review. The executor may conduct additional research within its own permissions. Reuse evidence already supplied in the handoff.
 - The Decision Maker chooses three-layer or two-layer operation when a task starts; three-layer is the default unless the Decision Maker chooses two-layer, for example for a simple task or in an environment where Claude Code is not used.
 - **Three-layer operation.** The Orchestrator prepares the kickoff for the Decision Maker to appoint Claude Code as Coordinator for the task. The Coordinator coordinates execution under `codex-orchestration`, starts Codex CLI Workers, and owns the execution gates and authorized Git/PR work. Workers implement and verify within the scope the Coordinator assigns under the Skill.
 - **Two-layer operation.** A user-driven codex-cli session is the primary executor on the user's host. It performs investigation, implementation, tests, Advisor review, remediation, re-review, and authorized task-branch Git/PR work under its own loaded `AGENTS.md` and applicable Skills.
-- **Default to one kickoff and one final acceptance handoff in either mode.** Resolve material requirement ambiguities with the user before handoff, then have the executor run its execution loop autonomously until the deliverable is review-ready. ChatGPT handles consultation and decisions. Let the executor proceed through investigation, planning, individual commits, tests, and review without additional approval pauses unless its contracts require them. Ordinary local questions, actionable review findings, and routine correction decisions belong in that loop. Early escalation is for necessary research unavailable through the executor, consequential user decisions, missing permissions/approvals, unresolved blockers, and stops required by its existing contracts. Preserve the target, evidence, and minimum request needed to resume.
+- **Default to one kickoff and one handoff for final review in either mode.** Resolve material requirement ambiguities with the user before handoff, then have the executor run its execution loop autonomously until the deliverable is review-ready. ChatGPT handles consultation and decisions. Let the executor proceed through investigation, planning, individual commits, tests, and review without additional approval pauses unless its contracts require them. Ordinary local questions, actionable review findings, and routine correction decisions belong in that loop. Early escalation is for necessary research unavailable through the executor, consequential user decisions, missing permissions/approvals, unresolved blockers, and stops required by its existing contracts. Preserve the target, evidence, and minimum request needed to resume.
+- In three-layer operation with a participating Orchestrator, follow `execution-lifecycle-gate`'s "Three-layer final review order" for the Coordinator's ready handoff and the Orchestrator's final review of the actual PR diff after ready.
 - The executor's `execution-lifecycle-gate`, when applicable, owns review selection, coverage, evidence, revision/epoch classification, convergence judgment, finding deferral, and stop/confirmation conditions. Fix the execution contract using the user's actual instructions and that Skill's defaults; this guide does not select `user_review=NONE`, waive required user review, or lift a convergence stop. Kickoff escalation examples are not an exclusive list or a user override of those rules. Required human decisions/reviews go to the actual user through the executor's available channel; if that is unavailable, escalate the communication blocker rather than substituting ChatGPT's judgment.
-- **Reporting does not imply pausing.** Progress notes, PR/Issue updates, Advisor findings, and handoff evidence are asynchronous records, not requests for permission to proceed. Avoid repeated status-driven prompts; intervene when a decision or blocker needs attention or the completed PR is ready for final assessment.
+- **Reporting does not imply pausing.** Progress notes, PR/Issue updates, Advisor findings, and handoff evidence are asynchronous records, not requests for permission to proceed. Avoid repeated status-driven prompts; intervene when a decision or blocker needs attention or the PR reaches the applicable final-review handoff.
 - **Proactively use Advisor within the executor's existing contract.** Let that contract select meaningful decision checkpoints, iterative confirmation, independent review, and current-target assessment. General encouragement here does not request an extra independent review after every edit or add a decision checkpoint. Routine findings may be corrected within scope; mandatory stops remain in force. Advisor advice is neither user acceptance nor merge authorization.
 
 ## Reversibility-based efficiency
@@ -33,7 +34,7 @@ ChatGPT is the 参謀, serving the user directly, not the 司令官 or the 司�
 - For low-impact reversible mistakes, prefer prompt correction or rollback over extensive speculative prevention. Keep changes scoped and preserve a practical rollback path. If reversibility or impact is uncertain, do not apply this efficiency preference; use the stricter treatment below, and escalate when that uncertainty is consequential.
 - Choose verification and independent review according to expected risk reduction relative to time and credit cost. Keep required tests, Advisor checkpoints and reviews, and stop/confirm gates. In two-layer mode, apply the per-review approval rules under Selective Claude review.
 - When delegating, state the reversibility and impact assessment and the proportionate verification expectation in the handoff. This conveys ChatGPT's judgment only; it neither overrides codex-cli's own contracts nor grants it authority.
-- Treat production changes, destructive or difficult-to-reverse operations, security-sensitive actions, consequential external effects, and irreversible disclosures under the existing stricter safety and approval requirements. GitHub write authorization, branch protection, merge conditions, and external-posting rules remain unchanged.
+- Apply the stricter requirements for production changes, destructive or difficult-to-reverse operations, security-sensitive actions, consequential external effects, and irreversible disclosures. Follow the shared external authorization and posting contracts, branch protection, and merge conditions.
 
 ## Communication channel policy
 
@@ -56,9 +57,11 @@ Do not assume credits are available. If credits, authentication, permissions, or
 
 The initial handoff in either mode is a **self-contained new-thread kickoff prompt**, an exception to ChatGPT's Prompt Thread Continuity default. Follow `agent-output` for presentation.
 
+When preparing an approval request, ask only for decisions that the approved scope, delegation, and authorizations do not cover. Use the approved scope recognized by the executing session under `execution-lifecycle-gate` "Approved scope and duplicate approval".
+
 ### Three-layer kickoff
 
-Prepare the following kickoff for the Decision Maker to issue to Claude Code. Fill in every field from the current task and its authority. Identify the actual authorization source for each permitted operation and use **no** where authority is missing or unclear. The Decision Maker's appointment of Claude Code as Coordinator under `codex-orchestration` authorizes the Coordinator to start Codex CLI Workers for this task only, within the scope of the Skill and applicable host and execution contracts.
+Prepare the following kickoff for the Decision Maker to issue to Claude Code. Fill in every field. The Coordinator evaluates covered operations under "Standing task authorization" in the `external-operation-authorization` Skill. Record task-specific limits and any additional grants with their actual source. The appointment authorizes Claude Code to start Codex CLI Workers for this task only, within the applicable host and execution contracts.
 
 ```text
 I appoint Claude Code as Coordinator for this task under codex-orchestration.
@@ -72,13 +75,9 @@ Exclusions: [out-of-scope work and prohibited operations]
 Acceptance criteria: [required results]
 Starting point: [base and head SHAs, task branch, checkout, and relevant evidence]
 
-Task-branch push: [yes/no and authorization source]
-Draft PR creation: [yes/no and authorization source]
-Draft PR updates: [yes/no and authorization source]
-Mark a Draft PR ready for review: [yes/no and authorization source]
-Return a PR to Draft: [yes/no and authorization source]
-Issue comments: [yes/no and authorization source]
-PR comments: [yes/no and authorization source]
+Grants beyond standing task authorization: [operation, scope, and source, or none]
+Task-specific restrictions: [limits or prohibitions, or none]
+Standing-authorization exceptions needed for this task: [explicit authorization and conditions, or unresolved and stop, or none]
 Create a dedicated worktree: [yes/no based on explicit user approval]
 Checkpoint destination: [authorized Issue/PR or other authorized place, otherwise report to the user]
 
@@ -90,14 +89,17 @@ applicable defaults, reversibility and impact, required verification, and handof
 Use the checkpoint destination above and report milestone checkpoints to the user
 when no authorized destination is named. Record evidence in the Issue or PR where
 authorized, following codex-orchestration. Report when a decision or approval is needed,
-a blocker arises, or the PR is ready for acceptance. Follow applicable stop conditions.
+a blocker arises, or the PR is ready for final review. Follow applicable stop conditions.
 Keep authorized detailed discussion, questions, and evidence in the Issue/PR.
 Keep chat to concise summaries, references, and necessary action requests.
 Do not use interactive multiple-choice question tools for routine task questions.
 Preserve required direct user escalation and use an authorized alternative
 channel when posting is unavailable or unsuitable.
 Merge, Issue closure, permission relaxation, and new contracts are reserved
-for separate authorization. This appointment covers only the identified task.
+for separate authorization. For permission relaxation and new contracts,
+an approved scope covering their content supplies design approval only under
+execution-lifecycle-gate "Approved scope and duplicate approval".
+This appointment covers only the identified task.
 ```
 
 The model and effort values above record the user's current selections for three-layer kickoffs. Apply any task-specific selections the user provides.
@@ -107,7 +109,7 @@ The model and effort values above record the user's current selections for three
 Include the following in the handoff to the user-driven executor session.
 
 1. Repository and identified Issue/PR, goal, scope, exclusions, acceptance criteria, supplied research, base/head identities, and intended task branch.
-2. Explicit **yes/no** for task-branch push, PR creation/update, Issue creation/update, and Issue/PR comments, with the actual user instruction or applicable executor-side standing approval supporting each yes. Actively identify authorized operations so the executor can finish the PR. Include the communication-channel policy: keep authorized detailed discussion and evidence in the relevant Issue/PR without a fixed reporting cadence or artificial pause, keep chat to concise summaries, references, and necessary action requests, avoid interactive multiple-choice question tools for routine task questions, and return required user decisions through an available authorized channel. Use an authorized alternative channel when posting is unavailable or unsuitable. ChatGPT's own GitHub autonomy and a generated prompt do not grant the executor authority. If authority is missing or unclear, leave that operation unauthorized; use ChatGPT's separate valid authority or request only the missing approval. Prohibit default-branch push, force push, destructive operations, and merge unless separately authorized; this workflow reserves merge for ChatGPT by default.
+2. Refer the executor to "Standing task authorization". Record grants beyond it with their source (or none), task-specific limits, and whether needed exception operations have explicit authorization. Stop any operation whose authority remains unresolved. ChatGPT's authority and generated kickoff do not grant the executor authority. Keep authorized detailed discussion and evidence in the Issue/PR, chat to concise summaries and necessary action requests, and routine questions out of interactive multiple-choice tools. Preserve direct user escalation and use an authorized alternative if posting is unavailable or unsuitable.
 3. Requested `user_review` and `review_level`, their instruction source or applicable defaults, required verification, and final PR/evidence handoff. Include the reversibility/impact assessment and proportionate verification expectation. Refer to the execution cadence and escalation rules above; do not restate them as an unconditional completion or review mandate. Record any already approved Claude review's scope and conditions; never delegate an unapproved invocation.
 
 In two-layer mode, the handoff grants no permission to launch a non-interactive implementation process. Any agent-launched Codex CLI review/investigation must independently satisfy `codex-invocation` and host permissions. That read-only invocation contract covers review and investigation only.
@@ -128,21 +130,23 @@ ChatGPT's own authorized GitHub writes follow its loaded custom instructions, us
 
 A retrieved Git blob is review material, not a physically loaded Skill entrypoint. When an applicable Skill requires local instruction-root or symlink/junction resolution, perform that verification on the executing host's actual entrypoint and record its governing version. Identify material differences from the pinned reference and resolve them under the executor's existing contract; never substitute an older repository copy for its controlling instructions. If the required host capability or source cannot be established, stop only the dependent operation or hand it to an already authorized capable executor. Do not fabricate a local tree or bypass the Skill to keep the workflow moving.
 
-## Durable record and final assessment
+## Durable record and final review
 
-Use the same evidence and final assessment process in both modes. The Coordinator owns the executor handoff in three-layer mode, and codex-cli owns it in two-layer mode.
+Use the same evidence in both modes. The Coordinator owns the executor handoff in three-layer mode under "Three-layer final review order", and codex-cli owns it in two-layer mode under the standard order.
 
 Use Issues and PRs for substantive work evidence when the operation, content provenance, destination, and audience satisfy the applicable authorization and `external-posting` contracts. Ask the executor to update the PR body and record meaningful implementation results, validation, blockers, and attributable review findings within that boundary. ChatGPT may likewise record authorized research and review results, and user-confirmed decisions with their rationale. Do not create commitments or policy judgments on the user's behalf. If source/adoption or posting authority is missing, return ready-to-post evidence for the required approval instead. Prefer updates to relevant existing threads over noisy duplicates; no prompt-by-prompt archive or posting cadence is required. Exclude secrets, tokens, private information, local absolute paths, and unnecessary host details from externally visible records, including non-public repositories.
 
-Before final handoff, record the target Issue/PR, change summary, final commit SHA and comparison range, verification commands/results/exit codes, tests not run, remaining risks, deferred findings and their reasons, and pending user decisions in the PR body or comments. Where lifecycle applies, include effective `user_review`/`review_level`, `review_gate`, Advisor final-assessment mode and coverage, unresolved findings or `NEEDS_EVIDENCE`, and the scope of any `USER_AUTHORIZED`/`PASS_WITH_USER_AUTHORIZATION`. For a convergence stop, record its reason and resumption conditions. In three-layer mode, include the review evidence required by `codex-orchestration`. In two-layer mode, record completion or deferral of any Claude review and the revision it covered. In either mode, identify any required review still pending. Publish only the permitted evidence, with private ledger details sanitized; otherwise supply it through the authorized handoff channel.
+Before final handoff, record the target Issue/PR, change summary, final commit SHA and comparison range, verification commands/results/exit codes, tests not run, remaining risks, deferred findings and their reasons, and pending user decisions in the PR body or comments. Where lifecycle applies, include effective `user_review`/`review_level`, `review_gate` if set, Advisor final-assessment mode and coverage, unresolved findings or `NEEDS_EVIDENCE`, and the scope of any `USER_AUTHORIZED`/`PASS_WITH_USER_AUTHORIZATION`. For a convergence stop, record its reason and resumption conditions. In three-layer mode, include the SHA-bound ready check required by `codex-orchestration` and identify reviews pending under "Three-layer final review order". In two-layer mode, record completion or deferral of any Claude review and the revision it covered. In either mode, identify any required review still pending. Publish only the permitted evidence, with private ledger details sanitized; otherwise supply it through the authorized handoff channel.
 
-ChatGPT reads the evidence and checks the PR diff and current review state. Its acceptance assessment is the Orchestrator's review conclusion, **not the user's acceptance, required `user_review` evidence, or permission to merge**. Return ordinary correctable findings to the executor's loop through the existing session; do not route each local iteration through ChatGPT. Report required human decisions and unresolved requirements explicitly.
+ChatGPT reads the evidence and checks the PR diff and current review state. Its final review is the Orchestrator's review conclusion and is not the user's acceptance, required `user_review` evidence, or permission to merge. Return ordinary correctable findings to the executor's loop through the existing session; do not route each local iteration through ChatGPT. Report required human decisions and unresolved requirements explicitly.
+
+Under "Three-layer final review order", review the actual ready PR head. If the Orchestrator or the user requires corrections, return them to the Coordinator for the Draft and renewed review cycle. Otherwise the merge owner completes the final gate at the pre-merge check below. Confirm any required acceptance of the reviewed head directly with the user in the Orchestrator's conversation. A PR record may document the result as evidence and grants no approval or authority.
 
 ## Merge ownership and post-merge work
 
-- **The Coordinator finishes the PR in three-layer mode, and user-driven Codex finishes it in two-layer mode. The Orchestrator normally executes an authorized merge.** Do not delegate a separate routine merge or Issue-cleanup task merely to complete the handoff.
+- **The Coordinator finishes the PR in three-layer mode, and user-driven Codex finishes it in two-layer mode. The user or Orchestrator handles merge and Issue close under separate authorization.** Do not delegate a routine merge or Issue-cleanup task merely to complete the handoff.
 - Merge requires explicit user authorization for the **specific PR and conditions**, including a valid advance conditional instruction such as "merge if all reviews pass". An implementation request, this guide, ChatGPT's assessment, and Advisor/Claude results do not authorize it. Do not merge a Draft PR or bypass protections.
-- Immediately before merging, verify the current head SHA against reviewed evidence, unresolved findings, applicable review gates, required reviews/checks, draft state, branch protections, and the authorization conditions. A blocked gate or unresolved required review is not a passing review. If the head/conditions change, re-evaluate. If required evidence or protections cannot be checked, stop the merge and report the missing evidence without bypassing it.
+- Immediately before merging, verify the current head SHA against reviewed evidence, unresolved findings, applicable review gates, required reviews/checks, draft state, branch protections, and the authorization conditions. Under "Three-layer final review order", the merge owner completes the final gate at this check before the merge decision or setting auto-merge. Confirm any required acceptance directly with the user in the Orchestrator's conversation. If the head changed under that order, return to the Coordinator. Re-evaluate changed conditions under the applicable order. If a required review is unresolved or gate evidence or protections cannot be verified, stop the merge and report the blocker.
 - After a successful authorized merge, perform related Issue updates only within existing authority and acceptance criteria. Activate `review-consolidation` only when its own trigger is met by the user's request (including a semantic request to consolidate review conclusions), not merely because orchestrator mode or a merge occurred. Do not close unrelated or incomplete work.
 
 ## Validation before merge

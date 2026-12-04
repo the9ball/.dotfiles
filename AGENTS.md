@@ -32,4 +32,10 @@
 
 ## Issue・Pull Request 運用
 
+- このリポジトリでは、タスク範囲内の Pull Request 作成を常時許可する。これは `external-operation-authorization` の「Pull request creation and state」によるリポジトリ固有の継続認可とする。
+- 初期状態は Ready とする。ただし、作成する head が `execution-lifecycle-gate` step 13 の Ready 化の条件（stage 2 とゲート PASS、または三層構成の ready check）を満たしていない場合は Draft とする。
+- 早期作成は義務ではなく、作成時期は実行主体が判断する。
+- この付与は、他者がいる場合の非 Draft PR・Ready 化に必要な「Human notifications」の付与を兼ねない。
+- マージ、auto-merge、Issue のクローズは別途の認可を要する。
+
 - Issue / Pull Request に散在するレビュー情報を現在の work plan と review state へ集約する作業は、対象 Issue / PR に対する「保守」「レビュー保守」または `review-consolidation` の明示指定、もしくはレビュー論点の集約・レビュー結論に基づく現行計画や状態の更新が明確に求められた場合に `review-consolidation` Skill を使用する。単なる閲覧・レビュー確認・個別返信・無関係な修正では起動せず、外部操作の認可は別途確認する。

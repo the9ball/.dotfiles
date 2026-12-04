@@ -68,6 +68,67 @@ GUIDE_RUNTIME_RULES = {
 }
 EXTERNAL_OPERATION_RULES = {
     "external-operation-authorization": (
+        "Keep four independent conditions. No layer supplies another layer's authorization.",
+        "Semantic operation authorization comes from explicit user instructions and applicable policy",
+        "Publication content authorization is governed by the `external-posting` Skill.",
+        "Runtime tool permission (allow, deny, ask, approval policy, and sandbox) determines technical execution.",
+        "Account and API permissions establish technical access only. Do not bypass missing permissions.",
+        "Require explicit user instructions or an applicable specific grant.",
+        "Merge, auto-merge, and Issue close.",
+        "Direct push to the default branch.",
+        'History changes or record overwrites that "Published artifact modification (provisional)" reserves for explicit instructions.',
+        "Deletion of remote refs, comments, or external data.",
+        "Permission changes, effective privilege expansion, or relaxation of safety restrictions.",
+        "Changes to hosted repository or service settings, including merge options and branch rules.",
+        "Disclosure of secrets or private information.",
+        "Destinations outside legitimate delegated authority and task scope",
+        "Operations beyond the disclosure baseline, including changing visibility, forking, or republishing to another destination.",
+        "Operations asking a human other than the user to take new action.",
+        "Production adoption, deployment, and `chezmoi apply`, subject to the Production adoption rules.",
+        "Irreversible operations or those with substantial impact on third parties.",
+        "Explicitly prohibited operations, insufficient permissions, and mandatory stops.",
+        "Any provision in the governing instruction set that grants or widens authority in any layer is valid only in its default-branch version.",
+        '"Push special rule" including its force-push conditions, "Approved scope and duplicate approval" in `execution-lifecycle-gate`,',
+        "Check every governing file the decision relies on.",
+        "A differing working-tree, index, or unmerged version grants no authority to any task, including the task that created or changed it.",
+        "Ordinary local work, such as edits under the kernel's scope checks, builds, tests, branch creation and switching, local commits, logs, and `.local/` artifacts, needs none of the remote evidence or routine checks below and does not stop when they are unavailable.",
+        "No routine comparison is required. When a provision is known to differ, for example because the task or branch changes it, apply the default-branch version, identified from the local remote-tracking ref of the default branch, such as `origin/<default>`. A local branch may hold unpublished commits and cannot serve as this source. If the remote-tracking ref does not exist, do not rely on the differing provision. Apply the narrower reading.",
+        'Run the following checks immediately before any external operation and before a local operation that relies on an exception otherwise requiring explicit instructions, such as the kernel\'s "Task-commit rewrite exception":',
+        "Verify each policy path is clean using status and compare its loaded content against the verified default-branch revision.",
+        "If a loaded version cannot be verified, use the verified default-branch version. If it cannot be consulted, mark provenance `INDETERMINATE`.",
+        "Establish each governing repository's current remote default-branch SHA with current evidence",
+        "If current remote evidence cannot be obtained, mark provenance `INDETERMINATE`.",
+        "If that SHA differs from the local remote-tracking ref, fetch to update only the local remote-tracking refs, or mark provenance `INDETERMINATE`.",
+        "Confirm the local ref matches the observed SHA before comparing contents.",
+        "An `INDETERMINATE` provenance result stops only the operations that rely on the provision.",
+        "The user verifies ChatGPT custom instructions at deployment.",
+        "The custom instructions reference the governing Skill and grant no additional authority.",
+        "ChatGPT relies on the Skills it retrieves from the current `master` for authority, and that retrieval satisfies provenance for those Skills.",
+        "Apply user narrowing or revocation immediately regardless of fetch state.",
+        "Subagents and child CLIs, including Advisors, evidence children, and Workers, have no independent standing authorization.",
+        "They operate only within the scope explicitly passed by their parent.",
+        "Specific Skills, repository instructions, and role restrictions take precedence.",
+        'An approved scope under `execution-lifecycle-gate` "Approved scope and duplicate approval" supplies that approval for the content of a rule change. Actually changing permissions or settings remains an operation that needs authorization.',
+        'The destination is this task\'s own working branch and qualifies under "Published artifact modification (provisional)".',
+        "Every remote destination commit after the task-start fixed merge base with the default branch is recorded as created by this task.",
+        "Immediately before force push, recheck with current evidence that no human review is recorded.",
+        "Local evidence includes every local ref, including local branches, local tags, and remote-tracking refs of all remotes.",
+        "Use a read-only `git ls-remote` of the destination remote to list all `refs/heads/*`, `refs/tags/*`, and `refs/pull/*/head`, including refs absent from the local fetch configuration.",
+        "Obtain this listing before deciding on a local rewrite and immediately before any push under this exception.",
+        "Exclude only refs representing this task's own branch: its local branch, its remote-tracking refs, the destination's `refs/heads/<task branch>`, and its own PR head.",
+        "A missing object may be retrieved through a read-only fetch by SHA that leaves branches and tags untouched, or into a temporary non-branch namespace such as `refs/tmp/...`.",
+        "Delete any temporary evidence refs before judging reachability from the required ref set.",
+        "If the required ref set cannot be established or a required object still cannot be obtained, stop as `INDETERMINATE`.",
+        "Forks with no linked PR cannot be enumerated. This is an accepted residual risk.",
+        "Reviews, comments, approvals, and replies from service-typed accounts (GitHub `Bot` type, `[bot]` accounts, or GitHub Apps) or accounts the user has designated as agents are agent reviews and do not trigger this boundary.",
+        "For every other account, including the user's, count a post as recorded human review unless the task ledger records its comment or review ID as posted by an agent.",
+        "- After formal adoption or release, such as a merge into the default branch, a release or tag, or a deployment, modifying the adopted or released artifacts, including rewriting or force-pushing their history and overwriting or deleting their records, requires explicit instructions even when no human review is recorded. Make later corrections through new commits or PRs under the normal rules. Updating the labeled current-status portion of a PR body, such as a final status note after merge, remains allowed.",
+        "Use `--force-with-lease=refs/heads/<dst>:<sha>` with the destination SHA observed in the current task.",
+        "Any other force push requires explicit user instructions naming the force option and target ref.",
+        "Verify the rewrite range is unreachable from all other refs, including the default branch, other branches, tags, and different PRs' service-managed head refs.",
+        "Each logical operation has one success. Logical operations that are confirmed to be successful are not retransmitted.",
+        "Stop on repeated identical failures without new evidence.",
+        "Standing authorization does not waive convergence decisions, mandatory stops, or SHA-bound review gates.",
         "`INDETERMINATE` never permits execution.",
         "Obtain all required physical evidence for identity, selector membership, remaining quantities, boundary validity, and execution outcomes; neither existing nor new approval can substitute for that evidence.",
         "before execution, revalidate all required items against the new boundary and obtain `WITHIN_BOUNDARY`.",
@@ -88,6 +149,10 @@ EXTERNAL_OPERATION_RULES = {
         "| User-provided content and publication approval exist, but current destination or audience access cannot be verified | `INDETERMINATE` | Do not publish; obtain current physical evidence before revalidation |",
         "| Current destination or audience access is confirmed broader than the approved disclosure scope | `OUTSIDE_BOUNDARY` | Do not publish; resolve the authorization boundary and revalidate current evidence |",
     ),
+    "codex-orchestration": (
+        'When plan approval is omitted under `execution-lifecycle-gate` "Approved scope and duplicate approval", that form of appointment does not arise, the approved scope is not an appointment form, and a valid appointment of another existing form must cover the task under its existing input, grant, worktree, and fallback rules.',
+        'For permission relaxation and new contracts, an approved scope covering the content supplies only design approval under `execution-lifecycle-gate` "Approved scope and duplicate approval". The operations themselves remain subject to operation authorization.',
+    ),
     "external-posting": (
         "If an existing explicit instruction already covers that inclusion, destination, and disclosure scope, do not request the same confirmation again.",
         "Merely providing local information does not instruct the agent to publish it.",
@@ -95,16 +160,20 @@ EXTERNAL_OPERATION_RULES = {
         "the user has supplied the information, and an explicit user instruction authorizes publishing that information to the identified destination and disclosure scope.",
         "Supplying the information alone is not publication authorization; publication authorization alone does not supply the information.",
         "Publication authorization does not establish factual accuracy.",
-        "For every external publication, the content must be user-provided information and an explicit user instruction must authorize the publication content, destination, and disclosure scope.",
-        "If user-provided provenance is absent or uncertain, do not publish. All editorial discretion below is subject to these prerequisites.",
-        "User-provided information includes information supplied directly by the user and the contents of materials the user explicitly designates as sources.",
-        "Faithful extraction or summarization of those contents retains that provenance; distinguish it from hypotheses or conclusions independently inferred by the agent.",
-        "Such independently inferred, unverified hypotheses or conclusions are not user-provided information unless the user explicitly adopts them.",
-        "Preserve their source, attribution as agent inference, and uncertainty even after adoption.",
+        "User-provided information includes direct user input and material the user explicitly designates as a source.",
+        "Faithful extraction and summarization retain that provenance.",
+        "Independent hypotheses remain agent inferences unless the user explicitly adopts them",
+        "Identify independent reasoning as agent inference, give its source, and state its uncertainty.",
+        "Keep these distinctions even if the user adopts an inference.",
         "Adoption does not itself authorize publication or establish factual accuracy.",
+        "The following require explicit user instructions covering the content, destination, and disclosure scope:",
+        "New commitments or judgments attributed to the user",
+        "Information without publication authority, including private or personal information supplied by the user and third-party confidential information.",
+        'Local environment information, under "Handling of local environment information".',
+        "Unless explicitly instructed by the user, do not include information specific to the local environment in text posted where other users can see it.",
         "Designating a material does not authorize publishing all its contents.",
         "Neither material designation nor publication permission overrides third-party confidentiality, applicable authority limits, or other independent restrictions.",
-        "If user-provided status, adoption, permitted content, destination, disclosure scope, or compliance with applicable restrictions is indeterminate, do not publish; request the clarification needed to resolve that uncertainty.",
+        "If provenance needed for an exception, permitted content, destination, disclosure scope, or compliance with applicable restrictions is indeterminate, do not publish; request the clarification needed to resolve that uncertainty.",
         'These content prerequisites do not replace the authorization contract\'s "Verification just before execution"',
     ),
     "github": (
@@ -1085,6 +1154,138 @@ class InstructionTests(unittest.TestCase):
         texts, _ = VALIDATOR.validate(root)
         self.assert_external_operation_rules(texts)
 
+    def test_pull_request_creation_and_state(self) -> None:
+        """Pin PR grants, publication timing, and the SHA-bound ready conditions."""
+        root = VALIDATOR.instruction_root(SCRIPT)
+        authorization = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/external-operation-authorization/SKILL.md")
+        guide = guide_section(authorization)
+        creation = guide.split("\n### Pull request creation and state\n", 1)[1].split("\n### ", 1)[0]
+        self.assertIn('Working-branch push follows "Push special rule". PR creation and updates to the task\'s own Draft PR follow this subsection.', creation)
+        self.assertIn('Marking ready requires stage 2 and gate PASS for the head, or the ready check under "Three-layer final review order"', creation)
+        self.assertIn("An explicit user instruction authorizing the PR creation, including a one-shot instruction that names it", creation)
+        self.assertIn("A plan the user actually approved in the current session that expressly names PR creation in the task repository as its completion state or an operation. A plan with omitted approval does not qualify. This grant covers only that PR creation and no other operation.", creation)
+        self.assertIn('A standing grant in the target repository\'s agent instruction file, verified against its remote default branch under "Policy provenance".', creation)
+        self.assertIn('"Standing task authorization" alone does not authorize creating a PR. Apply user narrowing or revocation immediately.', creation)
+        self.assertIn("When authorized, create the PR and update the task's own Draft PR autonomously, including before stage 2 or the final gate, unless a mandatory stop or specific restriction applies. Early creation is optional; the executor, such as the Coordinator, decides when to create it.", creation)
+        self.assertIn('Create PRs as Draft by default. The target repository\'s agent instruction file may set another default under "Policy provenance". Create a PR ready only if its head meets the applicable ready conditions and record the ready result with the full head SHA, as for marking ready. Otherwise create it as Draft.', creation)
+        self.assertIn('A non-Draft PR or ready transition in a shared repository is a new request for human action and requires the grant specified under "Human notifications".', creation)
+        self.assertIn("PR-creation and initial-state grants in the target repository's agent instruction file (checked against that repository's remote default branch)", guide)
+        self.assertIn('plan approval (plan identity and section) for PR creation under "Pull request creation and state"', guide)
+        self.assertIn('For the limited PR-creation grant from current-session plan approval, see "Pull request creation and state".', guide)
+
+    def test_pull_request_operation_timing_and_policy_references(self) -> None:
+        """Pin lifecycle timing and the repository and ChatGPT policy references."""
+        root = VALIDATOR.instruction_root(SCRIPT)
+        lifecycle = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/execution-lifecycle-gate/SKILL.md")
+        step = lifecycle.split("\n13. ", 1)[1].splitlines()[0]
+        self.assertIn('may occur before stage 2 under "Push special rule" and "Pull request creation and state", respectively', step)
+        self.assertIn('Marking ready or creating a PR ready requires stage 2 and gate PASS for the head, or the ready check under "Three-layer final review order". Merge and auto-merge require the final gate (gate PASS for the head under the standard order, or the merge owner\'s final gate under "Three-layer final review order") and separate authorization.', step)
+        self.assertIn('plan approval alone does not supply it except for the plan carve-out in "Pull request creation and state".', step)
+        self.assertIn('For the limited operation grant from plan approval, see the plan carve-out in "Pull request creation and state" in that Skill.', lifecycle)
+        self.assertIn("When rewriting published history is not permitted, add corrections as new commits, record autosquash as `SKIPPED` with the reason, and recommend squash at merge.", lifecycle)
+        orchestration = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/codex-orchestration/SKILL.md")
+        self.assertIn('Recording external operations in a plan does not authorize them except for the plan carve-out in "Pull request creation and state"', orchestration)
+        repository = VALIDATOR.read_source(root, "AGENTS.md")
+        self.assertIn("このリポジトリでは、タスク範囲内の Pull Request 作成を常時許可する。これは `external-operation-authorization` の「Pull request creation and state」によるリポジトリ固有の継続認可とする。", repository)
+        self.assertIn("初期状態は Ready とする。ただし、作成する head が `execution-lifecycle-gate` step 13 の Ready 化の条件（stage 2 とゲート PASS、または三層構成の ready check）を満たしていない場合は Draft とする。", repository)
+        custom_instructions = VALIDATOR.read_source(root, "chatgpt-web/custom-instructions.md")
+        self.assertIn("updates to the task's own Draft PR, PR creation where authorized, and Issue work", custom_instructions)
+        self.assertIn("A completion-state label or an unapproved plan listing grants no authority.", lifecycle)
+        self.assertIn("Stop before PR creation, including an early Draft PR, before marking ready", lifecycle)
+        self.assertIn("この付与は、他者がいる場合の非 Draft PR・Ready 化に必要な「Human notifications」の付与を兼ねない。", repository)
+        self.assertIn("listing them in a plan is not that authorization, except the plan carve-out", VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/implementation-planning/SKILL.md"))
+        self.assertIn("in this continuation, push waits for that point despite step 13.", lifecycle)
+        self.assertIn("An instruction that names PR creation, such as `PR作成まで進めて`, is an explicit user instruction for that PR creation.", lifecycle)
+        self.assertIn("An instruction that names an operation, such as PR creation, remains an explicit instruction for that operation under that Skill.", orchestration)
+        self.assertIn("may precede stage 2, subject to mandatory stops and specific restrictions.", orchestration)
+        authorization = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/external-operation-authorization/SKILL.md")
+        standing_examples = authorization.split("### Standing task authorization", 1)[1].split("**Exceptions.**", 1)[0]
+        self.assertNotIn("Draft PR creation and updates", standing_examples)
+        self.assertIn('Also create it as Draft when a non-Draft PR would need a missing "Human notifications" grant.', authorization)
+        self.assertEqual(authorization.count("Operations that `execution-lifecycle-gate` step 13 allows before that review, such as working-branch push and authorized Draft PR creation or updates, may proceed without claiming the pending review status"), 2)
+        posting = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/external-posting/SKILL.md")
+        self.assertIn('Within standing task authorization or another applicable operation grant (for a new PR, a grant under `external-operation-authorization` "Pull request creation and state")', posting)
+
+    def test_three_layer_final_review_order(self) -> None:
+        """Pin the scoped ready sequence and current-head acceptance safeguards."""
+        root = VALIDATOR.instruction_root(SCRIPT)
+        lifecycle = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/execution-lifecycle-gate/SKILL.md")
+        order = lifecycle.split("\n#### Three-layer final review order\n", 1)[1].split("\n### ", 1)[0]
+        self.assertIn("This order applies to PRs under `codex-orchestration` three-layer operation with a participating ChatGPT Orchestrator. Orchestrator-less Coordinator operation, two-layer operation, and other runs follow the standard order.", order)
+        self.assertIn("Conduct selected user review (`effective_user_review=REQUIRED`) on the current PR head after marking the PR ready.", order)
+        self.assertIn("Neither review is a prerequisite for stage 2, the ready check, or marking the PR ready.", order)
+        self.assertIn("The ready check requires all Completion conditions except the post-ready Orchestrator and user reviews to hold for the current PR head.", order)
+        self.assertIn("The Coordinator's gate ends at the ready check. Record the check with the full PR head SHA and leave `review_gate` unset pending the final gate.", order)
+        self.assertIn("or a decision outside scope, to the user before ready.", order)
+        self.assertIn("If the Orchestrator or the user requires corrections, return them to the Coordinator. The Coordinator returns the PR to Draft under the applicable authorization before pushing a new head", order)
+        self.assertIn("the merge owner must confirm the user's explicit acceptance of the current reviewed head directly with the user before completing the final gate.", order)
+        self.assertIn("When the Coordinator sets an instruction-named auto-merge after the merge owner completes the final gate, it may rely on a ledger entry recording the user's direct statement of acceptance.", order)
+        self.assertIn("if the Coordinator's appointment has ended, the Decision Maker decides under the handover rules in `codex-orchestration`.", order)
+        self.assertIn("Record only acceptance actually stated by the user", order)
+        self.assertIn("A PR record serves only as a pointer and evidence log and grants no approval, merge authorization, or other authority.", order)
+        self.assertIn("A new head requires new acceptance.", order)
+        self.assertIn("neither that authorization nor the Orchestrator's final review substitutes for user review.", order)
+        self.assertIn("At the pre-merge check, the merge owner (the user or the Orchestrator acting under the user's merge authorization) completes the final gate before the merge decision or setting auto-merge, even when `effective_user_review=NONE`.", order)
+        self.assertIn("If the head changed, hold the final gate and return to the Coordinator;", order)
+        self.assertIn("append corrections as new commits and record autosquash as `SKIPPED` with that reason, and recommend squash at merge, unless explicitly instructed otherwise.", order)
+        self.assertIn("When it completes the final gate, the merge owner records the `review_gate` value with the full head SHA in the PR or ledger.", order)
+        coordinator = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/codex-orchestration/SKILL.md")
+        self.assertIn('apply `execution-lifecycle-gate`\'s "Three-layer final review order" to ready', coordinator)
+        self.assertIn('Apply the correction loop in "Three-layer final review order" if the Orchestrator or the user requires corrections.', coordinator)
+        orchestrator = VALIDATOR.read_source(root, "chatgpt-web/guides/orchestrator.md")
+        self.assertIn("is not the user's acceptance, required `user_review` evidence, or permission to merge.", orchestrator)
+        self.assertIn("Confirm any required acceptance of the reviewed head directly with the user in the Orchestrator's conversation.", orchestrator)
+        self.assertIn('Under "Three-layer final review order", the merge owner completes the final gate at this check before the merge decision or setting auto-merge.', orchestrator)
+
+    def test_approved_scope_preserves_authority_boundaries(self) -> None:
+        """Pin approved-scope safeguards and their references in governing instructions."""
+        root = VALIDATOR.instruction_root(SCRIPT)
+        texts, _ = VALIDATOR.validate(root)
+        kernel = texts[f"{VALIDATOR.AGENTS}/AGENTS.md"]
+        self.assertIn('scope expansion beyond the approved scope (see `execution-lifecycle-gate` "Approved scope and duplicate approval"), new permissions', kernel)
+        lifecycle = texts[f"{VALIDATOR.SKILLS}/execution-lifecycle-gate/SKILL.md"]
+        self.assertIn('5. When "Approved scope and duplicate approval" requires user plan approval, present eligible deferred plan-review findings', lifecycle)
+        self.assertIn('Otherwise, record the omission as specified in "Approved scope and duplicate approval".', lifecycle)
+        self.assertIn('Do not request approval again for items covered under "Approved scope and duplicate approval".', lifecycle.split("\n11. ", 1)[1].split("\n12. ", 1)[0])
+        self.assertIn('| Starting an Implementer | Only the implementer designated in a user-approved plan or explicit appointment, or, when plan approval is omitted under "Approved scope and duplicate approval", the implementer designated by a valid existing appointment or named in the user\'s request, subject to applicable appointment requirements |', lifecycle)
+        self.assertIn(
+            "A plan specification that lowers `user_review` or `review_level` below its applicable default takes effect only in a plan the user approved. "
+            "When plan approval is omitted, disregard such a specification and use the applicable default or the value set by an explicit user instruction or goal contract. "
+            'Seek any needed user decision under "Approved scope and duplicate approval".',
+            lifecycle,
+        )
+        planning = texts[f"{VALIDATOR.SKILLS}/implementation-planning/SKILL.md"]
+        self.assertIn('When plan approval is omitted under `execution-lifecycle-gate` "Approved scope and duplicate approval", the task delegation authorizes the later reviews.', planning)
+        self.assertIn('Do not list an item whose only approval need is design approval that the approved scope covers under `execution-lifecycle-gate` "Approved scope and duplicate approval". Keep operations that need permission unless an existing operation authorization covers them.', planning)
+        orchestrator = VALIDATOR.read_source(root, "chatgpt-web/guides/orchestrator.md")
+        self.assertIn('When preparing an approval request, ask only for decisions that the approved scope, delegation, and authorizations do not cover. Use the approved scope recognized by the executing session under `execution-lifecycle-gate` "Approved scope and duplicate approval".', orchestrator)
+        heading = "## Approved scope and duplicate approval\n"
+        self.assertIn(heading, lifecycle)
+        approved_scope = lifecycle.split(heading, 1)[1].split("\n## ", 1)[0]
+        for rule in (
+            "Content edited after adoption and additions an agent makes to an Issue or plan on its own stay outside the approved scope until the user adopts them.",
+            "A matching posting account is not evidence of adoption. A new session does not inherit the approved scope.",
+            'Apply the continuation rules in the shared `AGENTS.md` "Precedence between skills and user instructions", `external-operation-authorization` "Suspension/resume and non-inheritance of approval", and the resume rules in `codex-orchestration`.',
+            "Treat concretization and implementation within the approved scope as approved. Do not request approval again at plan approval, at candidate review, or in a separate request only because an item relaxes a safeguard or expands authority.",
+            "An item beyond the approved scope needs user approval. If coverage is unclear, confirm with the user before the dependent work.",
+            "Design approval approves the content of a rule, contract, or other change, including content that relaxes permissions and new contracts. The approved scope supplies it.",
+            "Operation authorization permits performing an operation, including applying changed rules, actually relaxing runtime, Worker, or sandbox permissions, changing settings, merging, and closing Issues.",
+            "Editing a tracked file that directly controls runtime permissions, such as a host permission settings file, counts as changing settings.",
+            'Design approval does not supply it, and a candidate rule authorizes nothing under `external-operation-authorization` "Policy provenance".',
+            'Approved scope does not supply the file-change approvals required by the shared `AGENTS.md` "Scope confirmation before file changes" for files outside the project, pre-session untracked files, or files with uncommitted changes not added in the session, unless the user\'s approval expressly lists those paths and meets that section\'s requirements.',
+            "Review gates, including plan review, Advisor and Codex reviews, the selected user review, and the gate verdict, stay in force.",
+            'This rule does not relax explicit-instruction requirements for operations, including the exceptions under "Standing task authorization", modifications of reviewed records, and modifications after formal adoption or release.',
+            "Always run the plan review. Request plan approval only when the plan needs an additional user decision: design beyond the approved scope or of unclear coverage, an unresolved premise decision, a `REQUIRES_USER_DECISION` or `BLOCKED` plan-review result, a finding ineligible for deferral, a lighter plan or result review, a plan specification that sets `user_review` or `review_level` below its applicable default when neither an explicit user instruction nor a goal contract sets that review setting, or an appointment, worktree, or operation that existing approvals, delegation, and authorizations do not cover.",
+            "Otherwise omit plan approval, record in the ledger the approved scope, delegation, and authorizations that cover the plan, and share the plan as a progress record.",
+            "A plan whose approval was omitted does not count as an approved plan under rules that require plan approval or an approved plan.",
+            "When plan approval is omitted, the task delegation, such as the request, appointment, or one-shot instruction, authorizes the flow's slice, detailed, and correction reviews.",
+            "Judge the following independently of plan approval.",
+            "Without plan approval, present eligible deferrals with their reasons at the next selected user review, or in the completion report under `effective_user_review=NONE`. A finding ineligible for deferral needs correction or a user decision.",
+            "The approved scope is not an appointment form, and an omitted plan approval establishes no appointment. Otherwise request the appointment.",
+            "Worktree use: an existing explicit approval of its creation covers it. Otherwise request approval only when isolation is genuinely required.",
+        ):
+            self.assertIn(rule, approved_scope)
+
     def test_external_operation_rules_reject_missing_or_nonruntime_safeguards(self) -> None:
         """Reject deletion or nonruntime relocation of each required execution safeguard."""
         root = VALIDATOR.instruction_root(SCRIPT)
@@ -1162,8 +1363,7 @@ class InstructionTests(unittest.TestCase):
         root = VALIDATOR.instruction_root(SCRIPT)
         texts, _ = VALIDATOR.validate(root)
         mutations = (
-            ("external-posting", "For every external publication, the content must be user-provided information", "For sensitive external publication, the content must be user-provided information"),
-            ("external-posting", "are not user-provided information unless the user explicitly adopts them", "are user-provided information"),
+            ("external-posting", "remain agent inferences unless the user explicitly adopts them", "are user-provided information"),
             ("external-posting", "Adoption does not itself authorize publication or establish factual accuracy.", "Adoption authorizes publication."),
             ("external-posting", "Designating a material does not authorize publishing all its contents.", "Designating a material authorizes publishing its contents."),
             ("external-operation-authorization", "Prior approval and user-provided content do not replace this verification.", "Prior approval replaces this verification."),

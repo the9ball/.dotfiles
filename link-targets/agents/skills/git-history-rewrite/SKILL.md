@@ -23,8 +23,8 @@ Do not skip verification (3). A rewrite accident cannot be noticed until you loo
 
 ## 0. Prior confirmation
 
-Eligibility for the unpublished-task-commit rewrite exception is defined in `link-targets/agents/AGENTS.md`. Verify every condition before each operation; the exception covers amend, `git reset --hard`, `git branch -f`, and reflection to the original branch. In a checkout published through links, it covers only worktree-free replay (step 2-1) whose result keeps the tree of `<orig>`, reflected with `git update-ref` (step 4). Otherwise retain explicit user approval.
-Record the task-ledger SHAs, publication-record and all-remote-tracking-ref reachability checks with freshness evidence, clean index/tree and absence of untracked files, whether the checkout is published through links (and, if it is, that the result keeps the tree of `<orig>`), pre-rewrite SHA, and recovery procedure. Missing or doubtful evidence disables the exception; do not infer ownership from author identity.
+Local authorization is governed by "Task-commit rewrite exception" in `link-targets/agents/AGENTS.md`. If the task commits were published, apply "Published artifact modification (provisional)" in the `external-operation-authorization` Skill. Verify every condition before each operation; the exception covers amend, `git reset --hard`, `git branch -f`, and reflection to the original branch. In a checkout published through links, it covers only worktree-free replay (step 2-1) whose result keeps the tree of `<orig>`, reflected with `git update-ref` (step 4). Otherwise retain explicit user approval.
+Record the task-ledger SHAs, publication status and the applicable review and reachability checks with freshness evidence, clean index/tree and absence of untracked files, whether the checkout is published through links (and, if it is, that the result keeps the tree of `<orig>`), pre-rewrite SHA, and recovery procedure. Missing or doubtful evidence disables the exception; do not infer ownership from author identity.
 The exception does not authorize a role forbidden to write Git or external operations. The push and `--force-with-lease` rules below remain independent.
 
 ```bash
@@ -41,7 +41,7 @@ git log --no-show-signature --oneline --no-decorate <base>..HEAD
 - `<base>` is the starting point of the rewrite. If you do not know it, do not guess: suggest candidates using
   `git merge-base HEAD origin/main` or similar and ask the user.
 - Check whether the original branch has been pushed (`git rev-parse --abbrev-ref '@{upstream}'`).
-  If it has, tell the user first that the later reflection will involve a force push.
+  Record and report a planned force push and verify its authority before execution. Reporting is informational for a push within standing authorization. Outside that authorization, require an explicit user instruction.
 
 ## 1. Choice of means
 
@@ -195,10 +195,10 @@ The old value `<orig>` makes `git update-ref` fail if the branch has moved since
 
 If the trees differ, `git update-ref` would leave the working tree and index behind the branch. Do not use it; outside a checkout published through links, reflect with `git reset --hard <new>` under that authorization, and in a checkout published through links, obtain explicit instruction first.
 
-Push only on explicit user instruction covering the repository, remote, sending ref, actual sending range, and execution conditions. For rewritten history on an already-pushed branch, require explicit instruction naming `--force-with-lease` and the target ref. Never use plain `--force`. Apply the `external-operation-authorization` contract immediately before execution.
+Apply "Push special rule" in the `external-operation-authorization` Skill immediately before publishing rewritten history. Outside standing authorization, require explicit instructions naming `--force-with-lease` and the target ref and covering the repository, remote, sending ref, actual range, and execution conditions. Never use plain `--force`.
 
 ```bash
-git push --force-with-lease origin <original branch>
+git push --force-with-lease=refs/heads/<dst>:<sha> <remote> <src>:refs/heads/<dst>
 ```
 
 ## 5. Clean up
@@ -217,7 +217,7 @@ git branch -d rewrite/<original branch name>
 - Skip verification (step 3) and reflect/push.
 - Run `git branch -f` or `git reset --hard` without explicit user approval or verified eligibility under the step 0 exception.
 - Move the checked-out branch with `git update-ref` to a commit whose tree differs from that of `<orig>`.
-- Push without the user's explicit instruction, or use plain `--force`.
+- Push outside the applicable authorization, or use plain `--force`.
 - Do not use `git cherry-pick --skip` unless the user has explicitly approved dropping that identified commit, either in the existing rewrite scope or by a subsequent instruction. A conflict or empty pick does not itself establish that approval.
 - Start rewriting the history when the work tree is dirty.
 

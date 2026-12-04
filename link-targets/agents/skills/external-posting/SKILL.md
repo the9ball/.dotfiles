@@ -36,23 +36,29 @@ If necessary, replace such information with an expression that is meaningful to 
 
 If it is necessary to include information specific to the local environment to understand, reproduce, or resolve the issue, obtain the user's explicit instruction authorizing that information's inclusion before posting. An affirmative answer to a request identifying the information, its posting destination, and disclosure scope can supply that instruction. If an existing explicit instruction already covers that inclusion, destination, and disclosure scope, do not request the same confirmation again. Merely providing local information does not instruct the agent to publish it.
 
-### Content to create as a user
+### Posting content (provisional)
 
 External postings are materialized within the authorization boundary of `link-targets/agents/skills/external-operation-authorization/SKILL.md`.
 
-For every external publication, the content must be user-provided information and an explicit user instruction must authorize the publication content, destination, and disclosure scope. If user-provided provenance is absent or uncertain, do not publish. All editorial discretion below is subject to these prerequisites.
+Within standing task authorization or another applicable operation grant (for a new PR, a grant under `external-operation-authorization` "Pull request creation and state"), publish confirmed facts, work and verification results, faithful summaries of existing judgments, and sourced review findings, questions, or hypotheses to a task destination within its disclosure baseline, including a new PR or Issue in the task repository. The same content categories and exceptions apply when the posting operation is explicitly instructed or otherwise specifically granted.
 
-Subject to those prerequisites, the following can be materialized within the established authorization boundary: confirmed facts, performed work, verification results, faithful summaries of existing judgments, and ordinary writing quality and presentation adjustments. This editorial discretion does not enlarge the authorized target, operation, content, or disclosure scope.
+Identify independent reasoning as agent inference, give its source, and state its uncertainty. Keep these distinctions even if the user adopts an inference. Adoption does not itself authorize publication or establish factual accuracy.
 
-For promises, deadlines, support responsibilities, risk acceptance, legal/compliance/financial/security policies, external evaluations, recommendations, criticism, project policies, priorities, and termination decisions attributed to the user, apply the substantive-addition and confirmation rules in the authorization contract's "Discretion of express delegation" section. New wording for a faithful summary is not itself a new user commitment or judgment.
+Ordinary writing and presentation adjustments are allowed within the established boundary. This editorial discretion does not enlarge the authorized target, operation, content, or disclosure scope.
 
-Include unpublished information, personal experiences, intentions, feelings, or unverified facts only when both conditions hold: the user has supplied the information, and an explicit user instruction authorizes publishing that information to the identified destination and disclosure scope. Supplying the information alone is not publication authorization; publication authorization alone does not supply the information. Do not assume a general instruction to post covers personal or unpublished information merely present in the conversation. An existing explicit instruction covering the information and its publication satisfies the confirmation requirement without a second request.
+The following require explicit user instructions covering the content, destination, and disclosure scope:
 
-User-provided information includes information supplied directly by the user and the contents of materials the user explicitly designates as sources. Faithful extraction or summarization of those contents retains that provenance; distinguish it from hypotheses or conclusions independently inferred by the agent. Such independently inferred, unverified hypotheses or conclusions are not user-provided information unless the user explicitly adopts them. Preserve their source, attribution as agent inference, and uncertainty even after adoption. Adoption does not itself authorize publication or establish factual accuracy.
+- New commitments or judgments attributed to the user, as defined in "New commitments and judgments on the user's behalf" in the authorization contract.
+- Information without publication authority, including private or personal information supplied by the user and third-party confidential information. For user-provided private or personal information, both conditions must hold: the user has supplied the information, and an explicit user instruction authorizes publishing that information to the identified destination and disclosure scope.
+- Local environment information, under "Handling of local environment information".
+
+Supplying the information alone is not publication authorization; publication authorization alone does not supply the information. A general instruction to post does not cover personal or unpublished information merely present in the conversation. Reuse an explicit instruction that already covers the information and its publication.
+
+User-provided information includes direct user input and material the user explicitly designates as a source. Faithful extraction and summarization retain that provenance. Independent hypotheses remain agent inferences unless the user explicitly adopts them, and their origin and uncertainty remain relevant after adoption.
 
 Designating a material does not authorize publishing all its contents. Neither material designation nor publication permission overrides third-party confidentiality, applicable authority limits, or other independent restrictions. Do not publish content that would violate those restrictions or fall outside the approved content and disclosure boundary.
 
-If user-provided status, adoption, permitted content, destination, disclosure scope, or compliance with applicable restrictions is indeterminate, do not publish; request the clarification needed to resolve that uncertainty.
+If provenance needed for an exception, permitted content, destination, disclosure scope, or compliance with applicable restrictions is indeterminate, do not publish; request the clarification needed to resolve that uncertainty.
 
 Publication authorization does not establish factual accuracy. Verify claims as required, preserve their source and uncertainty, and do not present unverified information as confirmed fact.
 
