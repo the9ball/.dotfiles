@@ -59,6 +59,8 @@ The plan review points out matters that, if not determined before implementation
 
 The plan review also points out an unresolved premise decision (see "Premise decisions before drafting"), including one left in `承認候補` (Approval Candidates), an open-issues list, or an assumption without the attribution that section requires.
 
+The plan review also points out a missing `周辺影響チェック` section. In reviewing that section, identify affected areas left outside the plan and findings left without a disposition. Check nearby areas independently of the planner's recorded ranges. Use the same materiality criteria above for findings from that check, including whether deciding after implementation would risk a requirement violation, serious rework, or inability to verify.
+
 In the post-implementation review, the requirements conformance, actual behavior, regression, danger, and verification results of the fixed implementation target are determined, not the density of descriptions in the plan. The existence of a post-implementation review should not be used as a reason to postpone necessary judgments or significant uncertainties before implementation.
 
 ### Premise decisions before drafting
@@ -73,6 +75,26 @@ Premise decisions are clarification questions, not approval items. An answer fix
 - An explicit one-shot instruction such as `そのまま実行して` ("just run it") delegates premise choices within its stated bounds; record recommendations as delegated rather than inventing user approval. It does not authorize worktrees, UI, environment operations, or unnamed external operations, and does not permit lighter reviews.
 - While a premise decision is unresolved, the plan is not complete: do not present it as complete or submit it to plan review.
 - When updating a plan, apply the same rules to premise decisions that the update raises or that arise because an agreed premise no longer holds, before revising the affected parts. A premise decision that surfaces during execution is handled by the existing execution gates.
+
+### 周辺影響チェック
+
+Check slightly beyond the explicit requirements for surrounding impacts and missing requirements while gathering planning evidence. Finish the check before completing the plan. Choose the read scope for each plan based on what the proposed change touches. Record why that scope was sufficient. The following bullets are examples of what to consider.
+
+- Consider direct users, callers, and dependencies of the change.
+- Consider other places that describe the same rule, behavior, or value, including documentation, configuration, Skills, and tests.
+- Consider implicit requirements such as failure behavior, compatibility, existing data, environment differences, and tests or documentation that need to change alongside the implementation.
+
+Stay within existing read authority. Bound the target, scope, budget, and stop conditions under the common research rules, in proportion to the plan's scale and risk. Stop when further reading is unlikely to reveal an impact or omission.
+
+Include findings necessary to achieve the goal in scope. Handle requirement or scope changes that need the user's judgment as premise decisions. Record operations that need permission in `承認候補`. Record other findings as exclusions or out-of-scope items without automatically expanding the plan.
+
+Every plan has a `周辺影響チェック` section recording:
+
+- The scope checked and why it was sufficient.
+- The findings and their dispositions. Use `なし` if there are no findings, and still record the scope checked. `なし` attests only to the check performed.
+- Unconfirmed peripheral ranges and their reasons.
+
+Preserve this section when the Issue or PR body serves as an implementation plan or runbook under `review-consolidation`. Keep the existing format for maintenance limited to summarizing review findings. On plan updates, repeat the check for the affected portions.
 
 ### `承認候補` (Approval Candidates)
 

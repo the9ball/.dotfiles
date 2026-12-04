@@ -11,7 +11,7 @@ description: For explicit or semantically requested GitHub Issue/PR review maint
 
 - Positive trigger: For an identifiable GitHub Issue/PR, the user requests 「保守」, 「レビュー保守」, or `review-consolidation`, or clearly requests consolidation of review discussion points or updating the current plan/review state from review conclusions. Judge semantic requests by the intended outcome, not keywords alone.
 - Negative trigger: Mere reading/status checks, individual review replies, HANDOFF, unrelated edits or code fixes, quoted trigger words, and discussion or review of this Skill itself. Do not interpret 「保守」 outside GitHub Issue/PR context as a trigger. If the intended outcome cannot be resolved from context, ask only then.
-- Conditional dependency: The corresponding Skills for GitHub service, authorization, approval request, and external posting are resolved only when their responsibilities arise.
+- Conditional dependency: The corresponding Skills for GitHub service, authorization, approval request, and external posting are resolved only when their responsibilities arise. Resolve `implementation-planning` when updating an Issue or PR body that serves as an implementation plan or runbook and the update affects the sections that Skill requires.
 - Failure mode: If a conditional dependency or target history cannot be resolved, stop in a fail-safe manner without guessing or silent fallback to another route.
 
 ## Runtime contract
@@ -37,7 +37,8 @@ Discovery or invocation does not authorize external changes. Apply existing oper
 
 #### Work plan and body
 
-- A fixed section schema in the body is not required. Aim for a state in which the current work plan is self-contained and understandable, and if necessary, reorganize the entire work plan to eliminate duplicates and obsolete descriptions.
+- A fixed section schema in the body is not required beyond the applicable plan sections below. Aim for a state in which the current work plan is self-contained and understandable, and if necessary, reorganize the entire work plan to eliminate duplicates and obsolete descriptions.
+- When reorganizing an Issue or PR body that serves as an implementation plan or runbook, preserve the sections that `link-targets/agents/skills/implementation-planning/SKILL.md` requires every plan to carry (currently `周辺影響チェック` and `承認候補`). Read that Skill when the update affects those sections. For maintenance limited to summarizing review findings, keep the existing format.
 - Leave in the body only the reasons necessary for execution and design, and send the discussion history to REVIEW-SUMMARY. Undefined matters are also clearly indicated in the body as the current work state.
 - At the start of maintenance, check the semantic consistency of the body and the latest checkpoint. If there is no new review judgment and only the body is old, only body repair is performed and a new Summary is not created.
 
@@ -108,4 +109,4 @@ The basic order is as follows.
 1. Strictly resolve the loaded Skill entrypoint through every symlink/junction to its existing final file; enumerate its real ancestors whose last two components are `link-targets/agents` and which contain both `AGENTS.md` and `guides/README.md`; require exactly one candidate, with the entrypoint and both sentinels still contained after real-path resolution, and use that candidate's grandparent as the instruction root. Stop on a missing, broken, escaping, malformed, or ambiguous location; never substitute CWD, the work root, `.git`, home defaults, or a machine-specific absolute path. Resolve requested logical paths against this fixed root and verify existence and real-path containment before reading. Fix the work root and Git target from the request and current Git state, independently of the instruction root.
 2. Apply `link-targets/agents/skills/github/SKILL.md` when dealing with GitHub service/API. Apply `link-targets/agents/skills/external-operation-authorization/SKILL.md` for external effects, `link-targets/agents/skills/approval-request-workflow/SKILL.md` for permission/judgment, and `link-targets/agents/skills/external-posting/SKILL.md` for user-visible posting only when necessary.
 3. Do not unnecessarily pour a large amount of raw comments / API responses into the main context. The use of subagents for acquisition, extraction, and organization is optional, and the main agent is responsible for final coverage and judgment.
-4. Do not add a fixed taxonomy, fixed body schema, comment-ID ledger, persistent snapshot, or phase state, and if the state is suspicious, reread the history and converge to the same semantic state.
+4. Do not add a fixed taxonomy, a fixed body schema beyond the sections required by `implementation-planning` for an implementation plan or runbook, a comment-ID ledger, a persistent snapshot, or phase state. If the state is suspicious, reread the history and converge to the same semantic state.
