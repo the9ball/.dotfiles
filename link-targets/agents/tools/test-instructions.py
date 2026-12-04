@@ -1202,7 +1202,7 @@ class InstructionTests(unittest.TestCase):
         standing_examples = authorization.split("### Standing task authorization", 1)[1].split("**Exceptions.**", 1)[0]
         self.assertNotIn("Draft PR creation and updates", standing_examples)
         self.assertIn('Also create it as Draft when a non-Draft PR would need a missing "Human notifications" grant.', authorization)
-        self.assertIn("Operations that `execution-lifecycle-gate` step 13 allows before that review, such as working-branch push and authorized Draft PR creation or updates, may proceed without claiming the pending review status", authorization)
+        self.assertEqual(authorization.count("Operations that `execution-lifecycle-gate` step 13 allows before that review, such as working-branch push and authorized Draft PR creation or updates, may proceed without claiming the pending review status"), 2)
         posting = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/external-posting/SKILL.md")
         self.assertIn('Within standing task authorization or another applicable operation grant (for a new PR, a grant under `external-operation-authorization` "Pull request creation and state")', posting)
 
