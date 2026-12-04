@@ -112,7 +112,7 @@ Working-branch push follows "Push special rule". PR creation and updates to the 
 
 PR creation requires one of the following grants:
 
-- An explicit user instruction authorizing the PR creation.
+- An explicit user instruction authorizing the PR creation, including a one-shot instruction that names it, such as `PR作成まで進めて`.
 - A plan the user actually approved in the current session that expressly names PR creation in the task repository as its completion state or an operation. A plan with omitted approval does not qualify. This grant covers only that PR creation and no other operation.
 - A standing grant in the target repository's agent instruction file, verified against its remote default branch under "Policy provenance".
 
@@ -304,7 +304,7 @@ Place only the minimum authorization boundaries necessary at all times in AGENTS
 | GitHub read-only diagnostic retry | Kept | The single diagnostic retry has no external write effect and follows the GitHub Skill. |
 | Personal Codex read scope | Kept | Separates permitted personal data access from general task delegation. |
 | Workflow-specific grants and restrictions | Kept | The particular workflow's authority and consequences take precedence within its scope. |
-| Repeated explicit approvals and kickoff lists for PR and Issue operations | Removed | In-scope reversible operations can use standing authorization once the per-operation checks pass. |
+| Repeated explicit approvals and kickoff lists for PR and Issue operations | Adjusted | In-scope reversible operations on existing task PRs and Issues can use standing authorization once the per-operation checks pass. PR creation needs one grant under "Pull request creation and state" and no repeated approval once granted. |
 | Universal user-supplied posting requirement | Adjusted | The provisional content rule covers verified task work and attributed inference while retaining publication exceptions. |
 | Fixed external write retry budget | Removed | Retry decisions depend on verified effects, the cause, and evidence of improvement. |
 

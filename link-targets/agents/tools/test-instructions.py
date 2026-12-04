@@ -1162,7 +1162,7 @@ class InstructionTests(unittest.TestCase):
         creation = guide.split("\n### Pull request creation and state\n", 1)[1].split("\n### ", 1)[0]
         self.assertIn('Working-branch push follows "Push special rule". PR creation and updates to the task\'s own Draft PR follow this subsection.', creation)
         self.assertIn('Marking ready requires stage 2 and gate PASS for the head, or the ready check under "Three-layer final review order"', creation)
-        self.assertIn("An explicit user instruction authorizing the PR creation.", creation)
+        self.assertIn("An explicit user instruction authorizing the PR creation, including a one-shot instruction that names it", creation)
         self.assertIn("A plan the user actually approved in the current session that expressly names PR creation in the task repository as its completion state or an operation. A plan with omitted approval does not qualify. This grant covers only that PR creation and no other operation.", creation)
         self.assertIn('A standing grant in the target repository\'s agent instruction file, verified against its remote default branch under "Policy provenance".', creation)
         self.assertIn('"Standing task authorization" alone does not authorize creating a PR. Apply user narrowing or revocation immediately.', creation)
@@ -1190,6 +1190,9 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("初期状態は Ready とする。ただし、作成する head が `execution-lifecycle-gate` の Ready 条件を満たしていない場合は Draft とする。", repository)
         custom_instructions = VALIDATOR.read_source(root, "chatgpt-web/custom-instructions.md")
         self.assertIn("updates to the task's own Draft PR, PR creation where authorized, and Issue work", custom_instructions)
+        self.assertIn("A completion-state label or an unapproved plan listing grants no authority.", lifecycle)
+        self.assertIn("Stop before PR creation, including an early Draft PR, before marking ready", lifecycle)
+        self.assertIn("この付与は、他者がいる場合の非 Draft PR・Ready 化に必要な「Human notifications」の付与を兼ねない。", repository)
 
     def test_three_layer_final_review_order(self) -> None:
         """Pin the scoped ready sequence and current-head acceptance safeguards."""
