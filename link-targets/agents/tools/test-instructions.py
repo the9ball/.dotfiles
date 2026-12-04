@@ -1247,6 +1247,7 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("Record authorized questions, decision requests, and answers in [task Issue/PR thread].", guide)
         self.assertIn("Record authorized answers in the same thread and summarize with comment URLs", coordinator)
         self.assertIn("Do not require the user to copy detailed content or separately instruct the executor to post it.", guide)
+        self.assertIn("When documenting a user decision, record only what the user actually stated and identify its source.", guide)
 
     def test_orchestrator_bundled_merge_decisions_remain_independent(self) -> None:
         """Pin independent merge decisions and their scope at the pre-merge check."""
@@ -1258,6 +1259,7 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("For a partial reply, record the decisions actually given and leave the other items pending.", guide)
         self.assertIn("Acceptance, CI exceptions, and merge authorization for the previous head do not cover a new head.", guide)
         self.assertIn("Do not close unrelated or incomplete work.", guide)
+        self.assertIn("Verify that each check covered by a CI exception is still non-required under the current protections.", guide)
 
     def test_plan_artifact_preserves_source_and_history(self) -> None:
         """Pin plan identity in the guide and shared Artifact mechanics in the GitHub skill."""
@@ -1269,6 +1271,7 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("The recipient concatenates the body segments in order and verifies the whole hash.", github)
         self.assertIn("including line breaks.", github)
         self.assertIn("For Issue Artifact body comparison only, normalize CRLF to LF on both sides", github)
+        self.assertIn("stop and report to the user, and send no further update or replacement Artifact.", github)
 
     def test_approved_scope_preserves_authority_boundaries(self) -> None:
         """Pin approved-scope safeguards and their references in governing instructions."""
