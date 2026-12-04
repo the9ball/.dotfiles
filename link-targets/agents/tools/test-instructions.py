@@ -1179,7 +1179,7 @@ class InstructionTests(unittest.TestCase):
         lifecycle = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/execution-lifecycle-gate/SKILL.md")
         step = lifecycle.split("\n13. ", 1)[1].splitlines()[0]
         self.assertIn('may occur before stage 2 under "Push special rule" and "Pull request creation and state", respectively', step)
-        self.assertIn('Marking ready or creating a PR ready requires stage 2 and gate PASS for the head, or the ready check under "Three-layer final review order". Merge and auto-merge require the final gate and separate authorization.', step)
+        self.assertIn('Marking ready or creating a PR ready requires stage 2 and gate PASS for the head, or the ready check under "Three-layer final review order". Merge and auto-merge require the final gate (gate PASS for the head under the standard order, or the merge owner\'s final gate under "Three-layer final review order") and separate authorization.', step)
         self.assertIn('plan approval alone does not supply it except for the plan carve-out in "Pull request creation and state".', step)
         self.assertIn('For the limited operation grant from plan approval, see the plan carve-out in "Pull request creation and state" in that Skill.', lifecycle)
         self.assertIn("When rewriting published history is not permitted, add corrections as new commits, record autosquash as `SKIPPED` with the reason, and recommend squash at merge.", lifecycle)
@@ -1187,12 +1187,14 @@ class InstructionTests(unittest.TestCase):
         self.assertIn('Recording external operations in a plan does not authorize them except for the plan carve-out in "Pull request creation and state"', orchestration)
         repository = VALIDATOR.read_source(root, "AGENTS.md")
         self.assertIn("このリポジトリでは、タスク範囲内の Pull Request 作成を常時許可する。これは `external-operation-authorization` の「Pull request creation and state」によるリポジトリ固有の継続認可とする。", repository)
-        self.assertIn("初期状態は Ready とする。ただし、作成する head が `execution-lifecycle-gate` の Ready 条件を満たしていない場合は Draft とする。", repository)
+        self.assertIn("初期状態は Ready とする。ただし、作成する head が `execution-lifecycle-gate` step 13 の Ready 化の条件（stage 2 とゲート PASS、または三層構成の ready check）を満たしていない場合は Draft とする。", repository)
         custom_instructions = VALIDATOR.read_source(root, "chatgpt-web/custom-instructions.md")
         self.assertIn("updates to the task's own Draft PR, PR creation where authorized, and Issue work", custom_instructions)
         self.assertIn("A completion-state label or an unapproved plan listing grants no authority.", lifecycle)
         self.assertIn("Stop before PR creation, including an early Draft PR, before marking ready", lifecycle)
         self.assertIn("この付与は、他者がいる場合の非 Draft PR・Ready 化に必要な「Human notifications」の付与を兼ねない。", repository)
+        self.assertIn("listing them in a plan is not that authorization, except the plan carve-out", VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/implementation-planning/SKILL.md"))
+        self.assertIn("in this continuation, push waits for that point despite step 13.", lifecycle)
 
     def test_three_layer_final_review_order(self) -> None:
         """Pin the scoped ready sequence and current-head acceptance safeguards."""
@@ -1215,7 +1217,7 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("neither that authorization nor the Orchestrator's final review substitutes for user review.", order)
         self.assertIn("At the pre-merge check, the merge owner (the user or the Orchestrator acting under the user's merge authorization) completes the final gate before the merge decision or setting auto-merge, even when `effective_user_review=NONE`.", order)
         self.assertIn("If the head changed, hold the final gate and return to the Coordinator;", order)
-        self.assertIn("append corrections as new commits and record autosquash as `SKIPPED` with that reason unless explicitly instructed otherwise.", order)
+        self.assertIn("append corrections as new commits and record autosquash as `SKIPPED` with that reason, and recommend squash at merge, unless explicitly instructed otherwise.", order)
         self.assertIn("When it completes the final gate, the merge owner records the `review_gate` value with the full head SHA in the PR or ledger.", order)
         coordinator = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/codex-orchestration/SKILL.md")
         self.assertIn('apply `execution-lifecycle-gate`\'s "Three-layer final review order" to ready', coordinator)

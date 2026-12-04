@@ -33,7 +33,7 @@
 ## Issue・Pull Request 運用
 
 - このリポジトリでは、タスク範囲内の Pull Request 作成を常時許可する。これは `external-operation-authorization` の「Pull request creation and state」によるリポジトリ固有の継続認可とする。
-- 初期状態は Ready とする。ただし、作成する head が `execution-lifecycle-gate` の Ready 条件を満たしていない場合は Draft とする。
+- 初期状態は Ready とする。ただし、作成する head が `execution-lifecycle-gate` step 13 の Ready 化の条件（stage 2 とゲート PASS、または三層構成の ready check）を満たしていない場合は Draft とする。
 - 早期作成は義務ではなく、作成時期は実行主体が判断する。
 - この付与は、他者がいる場合の非 Draft PR・Ready 化に必要な「Human notifications」の付与を兼ねない。
 - マージ、auto-merge、Issue のクローズは別途の認可を要する。

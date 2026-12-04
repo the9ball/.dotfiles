@@ -108,7 +108,7 @@ Any other force push requires explicit user instructions naming the force option
 
 ### Pull request creation and state
 
-Working-branch push follows "Push special rule". PR creation and updates to the task's own Draft PR follow this subsection. Marking ready requires stage 2 and gate PASS for the head, or the ready check under "Three-layer final review order" in `execution-lifecycle-gate`. The final gate, merge, and auto-merge follow `execution-lifecycle-gate`. Merge and auto-merge require separate authorization.
+Working-branch push follows "Push special rule". PR creation and updates to the task's own Draft PR follow this subsection. Marking ready requires stage 2 and gate PASS for the head, or the ready check under "Three-layer final review order" in `execution-lifecycle-gate`. The final gate (gate PASS for the head under the standard order, or the merge owner's final gate under "Three-layer final review order"), merge, and auto-merge follow `execution-lifecycle-gate`. Merge and auto-merge require separate authorization.
 
 PR creation requires one of the following grants:
 
@@ -120,7 +120,7 @@ PR creation requires one of the following grants:
 
 When authorized, create the PR and update the task's own Draft PR autonomously, including before stage 2 or the final gate, unless a mandatory stop or specific restriction applies. Early creation is optional; the executor, such as the Coordinator, decides when to create it. Do not request approval again when existing authorization covers the operation.
 
-Create PRs as Draft by default. The target repository's agent instruction file may set another default under "Policy provenance". Create a PR ready only if its head meets the applicable ready conditions and record the ready result with the full head SHA, as for marking ready. Otherwise create it as Draft.
+Create PRs as Draft by default. The target repository's agent instruction file may set another default under "Policy provenance". Create a PR ready only if its head meets the applicable ready conditions and record the ready result with the full head SHA, as for marking ready. Otherwise create it as Draft. Also create it as Draft when a non-Draft PR would need a missing "Human notifications" grant.
 
 Apply "Disclosure baseline", "Human notifications", third-party impact limits, and "Published artifact modification (provisional)". A non-Draft PR or ready transition in a shared repository is a new request for human action and requires the grant specified under "Human notifications".
 
