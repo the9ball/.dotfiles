@@ -97,7 +97,7 @@ codex sandbox --include-managed-config --permission-profile default-permissions 
 
 MXC が使えるかを単発で確認するには、`sandbox` の前に `-c windows.sandbox=mxc` を追加します。
 Desktop の実行時の選択は端末の対応状況や管理ポリシーにも依存します。
-端末固有のフォールバックが必要なときは、ローカル設定例の `prefer_mxc` と `windows.sandbox` を参照してください。[Windows sandbox](https://learn.chatgpt.com/docs/windows/windows-sandbox)
+共有設定は `features.prefer_mxc = true` と `windows.sandbox = "elevated"` を指定し、端末と管理ポリシーが MXC に対応していれば MXC を、対応していなければ elevated を選びます。[Windows sandbox](https://learn.chatgpt.com/docs/windows/windows-sandbox)
 
 .NET CLI がビルド前にテレメトリのレジストリアクセスで失敗する場合は、そのプロセスに `DOTNET_CLI_TELEMETRY_OPTOUT=1` を渡します。
 継続して必要な端末では、ローカル設定例の `shell_environment_policy.set` から Codex 内のコマンドに渡せます。
