@@ -1271,6 +1271,7 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("Merge approval and the Orchestrator's final review cannot substitute for user review.", guide)
         self.assertIn("Stop and report if approval conditions change, including changes to head or base, CI results or detections, new findings, protections or required checks, or a stop notice.", guide)
         self.assertIn("Continue without a status-only handoff or repeat approval request.", guide)
+        self.assertIn('When all required decisions are in place and conditions still hold, the merge owner proceeds from the pre-merge check through the authorized merge, read-back under `external-operation-authorization` "Consumption state and retry", and authorized Issue/PR maintenance.', guide)
         self.assertIn("Record each approved CI exception with the full head SHA as a `USER_AUTHORIZED` record under `execution-lifecycle-gate` and reflect its scope in the final gate value (`PASS_WITH_USER_AUTHORIZATION` where that contract requires it).", guide)
         self.assertIn("[ID] Authorize merging this PR under [conditions]. This also approves production adoption.", guide)
 
@@ -1291,6 +1292,7 @@ class InstructionTests(unittest.TestCase):
         self.assertIn('Permission, authentication, sandbox, and access failures stop under "Diagnosing access failure" and the shared kernel\'s "Permission errors and alternatives", without switching routes or using this fallback.', github)
         self.assertIn("append-equivalent only after read-back confirms older versions remain retrievable", github)
         self.assertIn("The recipient concatenates the body segments in order and verifies the whole hash.", github)
+        self.assertIn("After fallback, identify the authoritative copy for review by the ordered comment URLs and the whole LF-normalized SHA-256.", github)
         self.assertIn("including line breaks.", github)
         self.assertIn("For Issue Artifact body comparison only, normalize CRLF to LF on both sides", github)
         self.assertIn("stop and report to the user, and send no further update or replacement Artifact.", github)
