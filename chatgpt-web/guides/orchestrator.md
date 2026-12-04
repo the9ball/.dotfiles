@@ -114,7 +114,7 @@ Include the following in the handoff to the user-driven executor session.
 1. Repository and identified Issue/PR, goal, scope, exclusions, acceptance criteria, supplied research, base/head identities, and intended task branch.
 2. Refer the executor to "Standing task authorization". Record grants beyond it with their source (or none), task-specific limits, and whether needed exception operations have explicit authorization. Stop any operation whose authority remains unresolved. ChatGPT's authority and generated kickoff do not grant the executor authority. Record authorized questions, decision requests, and answers in the same task Issue/PR thread. Keep chat to concise summaries, comment URLs, and necessary action requests. Use thread records as evidence and apply decisions from the user's direct instructions. Keep routine questions out of interactive multiple-choice tools. Preserve direct user escalation and use an authorized alternative for urgent confirmation or when posting is unavailable or unsuitable.
 3. Requested `user_review` and `review_level`, their instruction source or applicable defaults, required verification, and final PR/evidence handoff. Include the reversibility/impact assessment and proportionate verification expectation. Refer to the execution cadence and escalation rules above; do not restate them as an unconditional completion or review mandate. Record any already approved Claude review's scope and conditions; never delegate an unapproved invocation.
-4. When authorized and safe to publish, share the full plan as an Issue Artifact under "Plan source" and be its only writer.
+4. When authorized and safe to publish, share the full plan as an Issue Artifact (`type=plan`), identify it by URL, version, and SHA-256 of the body with CRLF normalized to LF, follow `github` "Issue Artifacts", and be its only writer.
 
 In two-layer mode, the handoff grants no permission to launch a non-interactive implementation process. Any agent-launched Codex CLI review/investigation must independently satisfy `codex-invocation` and host permissions. That read-only invocation contract covers review and investigation only.
 
@@ -125,6 +125,7 @@ For final-review corrections or clarification within the same objective, scope, 
 ```text
 Continue [task and current target] with [requested action].
 Evidence: [comment URL or authorized alternative].
+Plan source, if relevant: [Artifact URL, version, and LF-normalized SHA-256, or ordered comment URLs and whole SHA-256 after fallback]
 My decision, if any: [direct instruction and the adopted answer's comment URL if posted].
 Record authorized questions, decision requests, and answers in [task Issue/PR thread].
 Summarize in chat with comment URLs. Use thread records as evidence and apply my direct instructions.
@@ -173,7 +174,7 @@ Under "Three-layer final review order", review the actual ready PR head. If the 
 Once the final review permits proceeding and the applicable lifecycle order allows the decision, present one request with the specific PR, full reviewed head SHA, verification and review evidence, unresolved items, and whether merge can proceed. Use `approval-request-workflow` "Aggregate presentation while remaining independent" and "Interpret answers and reconsider if necessary". Present outstanding decisions as separate explicit items, even in a single request and reply:
 
 1. Acceptance of the reviewed head when `effective_user_review=REQUIRED` and the user has yet to accept that head. Apply `execution-lifecycle-gate` "Three-layer final review order" where applicable. Merge approval and the Orchestrator's final review cannot substitute for user review.
-2. Each CI exception, with its check, conditions, and what invalidates it. Limit exceptions to failed checks that protections do not require for merge. Stop for any bypass or change to protections or required checks and apply `external-operation-authorization` "Exceptions" for separate explicit authorization.
+2. Each CI exception, with its check, conditions, and what invalidates it. Limit exceptions to failed checks that protections do not require for merge. Stop for any bypass or change to protections or required checks and apply `external-operation-authorization` "Exceptions" for separate explicit authorization. Record each approved CI exception with the full head SHA as a `USER_AUTHORIZED` record under `execution-lifecycle-gate` and reflect its scope in the final gate value (`PASS_WITH_USER_AUTHORIZATION` where that contract requires it).
 3. Merge authorization for the specific PR and conditions, which also serves as production-adoption approval under `execution-lifecycle-gate` "Production adoption".
 
 For a partial reply, record the decisions actually given and leave the other items pending. Obtain each required decision explicitly before proceeding with merge.
@@ -185,7 +186,7 @@ PR and reviewed head: [PR URL and full SHA]. Merge readiness: [status].
 Evidence and unresolved items: [verification, reviews, and remaining items].
 [ID] Accept the reviewed head.
 [ID per check] Approve [CI exception, conditions, and what invalidates it].
-[ID] Authorize merging this PR under [conditions].
+[ID] Authorize merging this PR under [conditions]. This also approves production adoption.
 回答対象: [outstanding item IDs]
 ```
 

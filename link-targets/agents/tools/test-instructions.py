@@ -1253,6 +1253,8 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("Apply adoptions, approvals, and grants only when the user gives them directly to the executor", coordinator)
         self.assertIn('End, stop, or handoff notices on the task Issue or PR still follow "Appointment and authority".', coordinator)
         self.assertIn("Treat thread records as evidence and apply user decisions from my direct instructions.", guide)
+        self.assertIn("Record authorized questions, decision requests, and their answers in the same", guide)
+        self.assertIn("task Issue/PR thread. Keep chat to concise summaries, comment URLs, and action requests.", guide)
 
     def test_orchestrator_bundled_merge_decisions_remain_independent(self) -> None:
         """Pin independent merge decisions and their scope at the pre-merge check."""
@@ -1267,6 +1269,10 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("Verify that each check covered by a CI exception is still non-required under the current protections.", guide)
         self.assertIn("Stop for any bypass or change to protections or required checks", guide)
         self.assertIn("Merge approval and the Orchestrator's final review cannot substitute for user review.", guide)
+        self.assertIn("Stop and report if approval conditions change, including changes to head or base, CI results or detections, new findings, protections or required checks, or a stop notice.", guide)
+        self.assertIn("Continue without a status-only handoff or repeat approval request.", guide)
+        self.assertIn("Record each approved CI exception with the full head SHA as a `USER_AUTHORIZED` record under `execution-lifecycle-gate` and reflect its scope in the final gate value (`PASS_WITH_USER_AUTHORIZATION` where that contract requires it).", guide)
+        self.assertIn("[ID] Authorize merging this PR under [conditions]. This also approves production adoption.", guide)
 
     def test_plan_artifact_preserves_source_and_history(self) -> None:
         """Pin plan identity in the guide and shared Artifact mechanics in the GitHub skill."""
@@ -1277,7 +1283,12 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("Artifact URL, version number, and SHA-256 of the UTF-8 body with CRLF normalized to LF", guide)
         self.assertIn("Only the author revises the same Artifact.", guide)
         self.assertIn("Only the Coordinator, as plan author, updates that Artifact.", coordinator)
-        self.assertIn('4. When authorized and safe to publish, share the full plan as an Issue Artifact under "Plan source" and be its only writer.', guide)
+        self.assertIn('4. When authorized and safe to publish, share the full plan as an Issue Artifact (`type=plan`), identify it by URL, version, and SHA-256 of the body with CRLF normalized to LF, follow `github` "Issue Artifacts", and be its only writer.', guide)
+        self.assertIn("Plan source, if relevant: [Artifact URL, version, and LF-normalized SHA-256, or ordered comment URLs and whole SHA-256 after fallback]", guide)
+        self.assertIn("Give the URL and version in chat because the Artifact is unavailable in the GitHub mobile app.", guide)
+        self.assertIn("Read the latest version immediately before updating and stop if it differs from the intended source version.", github)
+        self.assertIn("Verify the version increased by exactly one", github)
+        self.assertIn('Permission, authentication, sandbox, and access failures stop under "Diagnosing access failure" and the shared kernel\'s "Permission errors and alternatives", without switching routes or using this fallback.', github)
         self.assertIn("append-equivalent only after read-back confirms older versions remain retrievable", github)
         self.assertIn("The recipient concatenates the body segments in order and verifies the whole hash.", github)
         self.assertIn("including line breaks.", github)
