@@ -1154,6 +1154,43 @@ class InstructionTests(unittest.TestCase):
         texts, _ = VALIDATOR.validate(root)
         self.assert_external_operation_rules(texts)
 
+    def test_pull_request_creation_and_state(self) -> None:
+        """Pin PR grants, publication timing, and the SHA-bound ready conditions."""
+        root = VALIDATOR.instruction_root(SCRIPT)
+        authorization = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/external-operation-authorization/SKILL.md")
+        guide = guide_section(authorization)
+        creation = guide.split("\n### Pull request creation and state\n", 1)[1].split("\n### ", 1)[0]
+        self.assertIn('Working-branch push follows "Push special rule". PR creation and updates to the task\'s own Draft PR follow this subsection.', creation)
+        self.assertIn('Marking ready requires stage 2 and gate PASS for the head, or the ready check under "Three-layer final review order"', creation)
+        self.assertIn("An explicit user instruction authorizing the PR creation.", creation)
+        self.assertIn("A plan the user actually approved in the current session that expressly names PR creation in the task repository as its completion state or an operation. A plan with omitted approval does not qualify. This grant covers only that PR creation and no other operation.", creation)
+        self.assertIn('A standing grant in the target repository\'s agent instruction file, verified against its remote default branch under "Policy provenance".', creation)
+        self.assertIn('"Standing task authorization" alone does not authorize creating a PR. Apply user narrowing or revocation immediately.', creation)
+        self.assertIn("When authorized, create the PR and update the task's own Draft PR autonomously, including before stage 2 or the final gate, unless a mandatory stop or specific restriction applies. Early creation is optional; the executor, such as the Coordinator, decides when to create it.", creation)
+        self.assertIn('Create PRs as Draft by default. The target repository\'s agent instruction file may set another default under "Policy provenance". Create a PR ready only if its head meets the applicable ready conditions and record the ready result with the full head SHA, as for marking ready. Otherwise create it as Draft.', creation)
+        self.assertIn('A non-Draft PR or ready transition in a shared repository is a new request for human action and requires the grant specified under "Human notifications".', creation)
+        self.assertIn("PR-creation and initial-state grants in the target repository's agent instruction file (checked against that repository's remote default branch)", guide)
+        self.assertIn('plan approval (plan identity and section) for PR creation under "Pull request creation and state"', guide)
+        self.assertIn('For the limited PR-creation grant from current-session plan approval, see "Pull request creation and state".', guide)
+
+    def test_pull_request_operation_timing_and_policy_references(self) -> None:
+        """Pin lifecycle timing and the repository and ChatGPT policy references."""
+        root = VALIDATOR.instruction_root(SCRIPT)
+        lifecycle = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/execution-lifecycle-gate/SKILL.md")
+        step = lifecycle.split("\n13. ", 1)[1].splitlines()[0]
+        self.assertIn('may occur before stage 2 under "Push special rule" and "Pull request creation and state", respectively', step)
+        self.assertIn('Marking ready or creating a PR ready requires stage 2 and gate PASS for the head, or the ready check under "Three-layer final review order". Merge and auto-merge require the final gate and separate authorization.', step)
+        self.assertIn('plan approval alone does not supply it except for the plan carve-out in "Pull request creation and state".', step)
+        self.assertIn('For the limited operation grant from plan approval, see the plan carve-out in "Pull request creation and state" in that Skill.', lifecycle)
+        self.assertIn("When rewriting published history is not permitted, add corrections as new commits, record autosquash as `SKIPPED` with the reason, and recommend squash at merge.", lifecycle)
+        orchestration = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/codex-orchestration/SKILL.md")
+        self.assertIn('Recording external operations in a plan does not authorize them except for the plan carve-out in "Pull request creation and state"', orchestration)
+        repository = VALIDATOR.read_source(root, "AGENTS.md")
+        self.assertIn("このリポジトリでは、タスク範囲内の Pull Request 作成を常時許可する。これは `external-operation-authorization` の「Pull request creation and state」によるリポジトリ固有の継続認可とする。", repository)
+        self.assertIn("初期状態は Ready とする。ただし、作成する head が `execution-lifecycle-gate` の Ready 条件を満たしていない場合は Draft とする。", repository)
+        custom_instructions = VALIDATOR.read_source(root, "chatgpt-web/custom-instructions.md")
+        self.assertIn("updates to the task's own Draft PR, PR creation where authorized, and Issue work", custom_instructions)
+
     def test_three_layer_final_review_order(self) -> None:
         """Pin the scoped ready sequence and current-head acceptance safeguards."""
         root = VALIDATOR.instruction_root(SCRIPT)

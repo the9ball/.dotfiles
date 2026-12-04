@@ -30,7 +30,7 @@ Skill discovery does not authorize GitHub writes. Follow the applicable authoriz
 
 Retrieve `link-targets/agents/skills/external-operation-authorization/SKILL.md` from `the9ball/.dotfiles` on `master`. Apply "Standing task authorization" to GitHub writes. Confirm the user's current delegation, legitimate access, task scope, and limited, reversible effects. Stop if the governing policy cannot be verified.
 
-Proceed with covered task-branch pushes, Draft PR and Issue work, and task comments without routine approval. Apply `external-posting` for content and verify the actual destination and audience just before publishing.
+Proceed with covered task-branch pushes, task comments, updates to the task's own Draft PR, PR creation where authorized, and Issue work without routine approval. Apply `external-posting` for content and verify the actual destination and audience just before publishing.
 
 Verify the disclosure baseline and effects on other people independently of destination authority. An organization repository can qualify when delegated for the task. Require explicit instructions for destinations outside that delegation, such as an unrelated upstream PR, and apply the standing policy's visibility and human-action exceptions.
 

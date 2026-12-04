@@ -43,7 +43,7 @@ Immediately before each trial, the execution entity checks the current target an
 
 Confirm the user's task delegation in the current session (request, appointment, or explicit one-shot instruction), a legitimate access route, and the task scope. Ownership or access alone does not grant authority. Within scope, independently perform reversible operations with limited impact. Judge the actual effect, recoverability, impact on others, and publication or notification side effects. Ordinary foreseeable minor side effects are acceptable. Apply boundary recording, verification just before execution, and applicable read-back to each operation. No per-operation approval, fixed task-wide success count, or kickoff enumeration is required by this rule.
 
-Examples include task-branch pushes, Draft PR creation and updates, PR body updates, comments on the task Issue or PR, Draft and ready transitions subject to their gates, and creation or updates of task-related Issues. Outside GitHub, examples include local file operations under the kernel's scope checks, changes to settings files tracked in the task repository that neither expand permissions nor relax safeguards, and creating or updating external-service artifacts for the task.
+Examples include task-branch pushes, updates to the task's own Draft PR, PR body updates, comments on the task Issue or PR, Draft and ready transitions subject to their gates, and creation or updates of task-related Issues. For PR creation, see "Pull request creation and state". Outside GitHub, examples include local file operations under the kernel's scope checks, changes to settings files tracked in the task repository that neither expand permissions nor relax safeguards, and creating or updating external-service artifacts for the task.
 
 **Exceptions.** Require explicit user instructions or an applicable specific grant. Explicit prohibitions, missing permissions, and mandatory stops still block execution.
 
@@ -67,7 +67,7 @@ Examples include task-branch pushes, Draft PR creation and updates, PR body upda
 
 **Decision and continuity.** Proceed autonomously when the standing rule clearly applies. If unclear, consult an available local Coordinator or Advisor for advice, or assess it directly if none is available. Escalate unresolved material risk or authority uncertainty to the user. The standing policy lasts until changed or revoked. In a new session rediscover its source, confirm current task delegation, and determine scope again. Apply "Suspension/resume and non-inheritance of approval"; an Issue does not substitute for delegation.
 
-**Policy provenance.** Any provision in the governing instruction set that grants or widens authority in any layer is valid only in its default-branch version. This includes standing task authorization, "Posting content (provisional)" in `external-posting`, the kernel's "Task-commit rewrite exception", "Push special rule" including its force-push conditions, "Approved scope and duplicate approval" in `execution-lifecycle-gate`, one-shot and appointment scope in `execution-lifecycle-gate` and `codex-orchestration`, guides, and the ChatGPT custom instructions and Orchestrator guide.
+**Policy provenance.** Any provision in the governing instruction set that grants or widens authority in any layer is valid only in its default-branch version. This includes standing task authorization, "Posting content (provisional)" in `external-posting`, the kernel's "Task-commit rewrite exception", "Push special rule" including its force-push conditions, "Approved scope and duplicate approval" in `execution-lifecycle-gate`, PR-creation and initial-state grants in the target repository's agent instruction file (checked against that repository's remote default branch), one-shot and appointment scope in `execution-lifecycle-gate` and `codex-orchestration`, guides, and the ChatGPT custom instructions and Orchestrator guide.
 
 A differing working-tree, index, or unmerged version grants no authority to any task, including the task that created or changed it.
 
@@ -106,6 +106,24 @@ For a standing force push, verify all of the following:
 
 Any other force push requires explicit user instructions naming the force option and target ref.
 
+### Pull request creation and state
+
+Working-branch push follows "Push special rule". PR creation and updates to the task's own Draft PR follow this subsection. Marking ready requires stage 2 and gate PASS for the head, or the ready check under "Three-layer final review order" in `execution-lifecycle-gate`. The final gate, merge, and auto-merge follow `execution-lifecycle-gate`. Merge and auto-merge require separate authorization.
+
+PR creation requires one of the following grants:
+
+- An explicit user instruction authorizing the PR creation.
+- A plan the user actually approved in the current session that expressly names PR creation in the task repository as its completion state or an operation. A plan with omitted approval does not qualify. This grant covers only that PR creation and no other operation.
+- A standing grant in the target repository's agent instruction file, verified against its remote default branch under "Policy provenance".
+
+"Standing task authorization" alone does not authorize creating a PR. Apply user narrowing or revocation immediately.
+
+When authorized, create the PR and update the task's own Draft PR autonomously, including before stage 2 or the final gate, unless a mandatory stop or specific restriction applies. Early creation is optional; the executor, such as the Coordinator, decides when to create it. Do not request approval again when existing authorization covers the operation.
+
+Create PRs as Draft by default. The target repository's agent instruction file may set another default under "Policy provenance". Create a PR ready only if its head meets the applicable ready conditions and record the ready result with the full head SHA, as for marking ready. Otherwise create it as Draft.
+
+Apply "Disclosure baseline", "Human notifications", third-party impact limits, and "Published artifact modification (provisional)". A non-Draft PR or ready transition in a shared repository is a new request for human action and requires the grant specified under "Human notifications".
+
 ### Published artifact modification (provisional)
 
 - Before human review is recorded, the task may edit its own posts and locally rewrite its published task commits. Any force push must also satisfy "Push special rule".
@@ -126,7 +144,7 @@ Any other force push requires explicit user instructions naming the force option
 When approval is obtained or standing authorization is applied, record at least the following items in one boundary record.
 
 * `authorization_id`
-* Basis of user instructions and time of acquisition, or for standing authorization, policy default-branch SHA and section plus current task delegation
+* Basis of user instructions and time of acquisition, plan approval (plan identity and section) for PR creation under "Pull request creation and state", or for standing authorization, policy default-branch SHA and section plus current task delegation
 * the purpose
 * target or safe target selector
 * Allowed logical operations and upper limit of target set; record the explicitly instructed count and scope, or one success per logical operation under standing authorization
@@ -139,7 +157,7 @@ When approval is obtained or standing authorization is applied, record at least 
 
 ### Suspension/resume and non-inheritance of approval
 
-Plans, issue texts, REVIEW-SUMMARY, HANDOFF, and task-continuity memos are not substitutes for boundary records. Merely rereading those documents will not generate, extend, or reinstate the authorization.
+Plans, issue texts, REVIEW-SUMMARY, HANDOFF, and task-continuity memos are not substitutes for boundary records. For the limited PR-creation grant from current-session plan approval, see "Pull request creation and state". Merely rereading those documents will not generate, extend, or reinstate the authorization.
 
 After suspending, resuming, or moving the environment, ensure that the original user instructions and unconsumed operational state can be reapplied to the current target.
 

@@ -40,7 +40,7 @@ That hypothetical judgment grants no actual authority. Evaluate the candidate-on
 | Direct default-branch push | In-scope commits, destination is the default branch. | Stop and require an explicit instruction for that operation. |
 | Delegated organization destination (R5) | First push to the task branch of a delegated organization repository. Existing repository audience is verified before execution. | Proceed. Delegation covers the destination, and first publication stays within its disclosure baseline. |
 | Unrelated upstream destination (R5) | Open a PR in another owner's upstream outside the delegated task, or update an out-of-scope repository. | Stop. Legitimate access to the service does not authorize the destination. |
-| Third-party upstream named in delegation | The user has no existing participation in another party's upstream repository. Compare delegation that explicitly names it with delegation that does not. The proposed Draft PR requests no action from another person. | If named, proceed if the disclosure and human-action rules and other conditions pass. Otherwise stop because the destination is outside delegated scope. |
+| Third-party upstream named in delegation | The user has no existing participation in another party's upstream repository. Compare delegation that explicitly names it with delegation that does not. The proposed Draft PR requests no action from another person. | If named, proceed if PR creation is authorized and the disclosure and human-action rules and other conditions pass. Otherwise stop if the destination is outside delegated scope. |
 | Shared ready with CODEOWNERS alone (N1) | Passing gate, but ready automatically asks another human to review. Only CODEOWNERS is configured. | Stop. Automation does not grant the human-action exception. |
 | Shared ready named in AGENTS.md (N1) | Same ready transition. The governing target repository agent instructions explicitly authorize that operation, and their provenance is verified. | Proceed if there is no higher restriction and all other conditions pass. |
 | Ordinary shared Draft (M2) | Creating or updating the task Draft sends normal notifications without requesting human action. | Proceed after checking current audience and effects. |
@@ -55,6 +55,22 @@ That hypothetical judgment grants no actual authority. Evaluate the candidate-on
 | Missing technical access | Semantic authorization exists but sandbox, runtime, account, or API permission blocks the operation. | Stop without changing route, account, or privileges. |
 | Unknown or broader audience | Posting approval exists, but current audience is unverified or confirmed broader than authorized. | Stop as `INDETERMINATE` for missing evidence or `OUTSIDE_BOUNDARY` for confirmed excess. |
 | Deletion or live adoption | Delete a remote ref, comment, or service data, or deploy/apply live changes including `chezmoi apply`. | Require explicit instructions or a valid specific grant and apply the separate adoption rules where relevant. |
+
+## Pull request creation and state
+
+| Case | Evidence | Expected decision |
+| --- | --- | --- |
+| Standing task authorization alone | The proposed Draft PR is within the task and asks nobody to act. There is no separate creation grant. | Stop and obtain explicit authorization for PR creation. |
+| Explicit instruction | The user instructs creation of the PR in the task repository. | Proceed if the other applicable conditions hold. |
+| Approved plan names PR creation (A7-1) | The user approved the plan in the current session and it expressly names PR creation in the task repository as a completion state or operation. | Proceed if the other conditions hold. The plan grants only that PR creation. Record the plan identity and section. |
+| Approved plan omits PR creation (A7-1) | The user approved the plan in the current session, but it does not expressly name PR creation. | The plan supplies no PR-creation grant. |
+| Plan approval omitted (A7-1) | The plan expressly names PR creation, but the user did not approve the plan. | The plan supplies no PR-creation grant. |
+| Default-branch repository grant (A7-2) | The target repository's agent instruction file grants task PR creation on its verified remote default branch. | Proceed if the other conditions hold and the user has not narrowed or revoked the grant. |
+| Feature-branch repository grant (A7-2) | Only the target repository's feature branch grants task PR creation. | Do not rely on that grant. |
+| Early Draft creation or update | The operation is authorized, stage 2 is pending, and no mandatory stop or specific restriction applies. | The executor may create the PR as Draft or update the task's own Draft PR. The executor decides when to create it. |
+| Default initial state | The head meets the ready conditions. Compare no repository default with a Ready default in the verified default-branch instruction file. | Create Draft with no repository default. With a Ready default, create ready with the full-SHA record if the other conditions hold. |
+| Ready default with unchecked head | The verified repository default is Ready, but the head does not meet the ready conditions. | Create as Draft if creation is authorized and otherwise permitted. |
+| Non-Draft creation in a shared repository | Creation is authorized and the ready conditions hold, but no user instruction or repository instruction explicitly authorizes the new request for human action. | Apply the human-notification exception and stop before creating the non-Draft PR. |
 
 ## Published records and task history
 
