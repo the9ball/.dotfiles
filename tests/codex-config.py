@@ -84,7 +84,8 @@ class CodexConfigTests(unittest.TestCase):
         for profile in PROFILES:
             with self.subTest(profile=profile):
                 configuration = tomllib.loads(self.render(profile).stdout)
-                self.assertEqual(configuration["windows"]["sandbox"], "mxc")
+                self.assertEqual(configuration["windows"]["sandbox"], "elevated")
+                self.assertTrue(configuration["features"]["prefer_mxc"])
                 self.assertEqual(configuration["model"], "gpt-6.2-sol")
                 self.assertEqual(configuration["agents"]["default_subagent_model"], "gpt-6.2-sol")
                 self.assertTrue(configuration["features"]["network_proxy"])
@@ -118,7 +119,7 @@ class CodexConfigTests(unittest.TestCase):
                 self.assertEqual(configuration["projects"]["sample"]["trust_level"], "trusted")
                 self.assertTrue(configuration["hooks"]["state"]["accepted"])
                 self.assertEqual(configuration["mcp_servers"]["custom"]["command"], "custom-tool")
-                self.assertEqual(configuration["windows"], {"sandbox": "mxc", "custom_setting": True})
+                self.assertEqual(configuration["windows"], {"sandbox": "elevated", "custom_setting": True})
 
     def test_local_overrides_take_precedence(self):
         """Apply explicit local selections and nested overrides after portable defaults."""
@@ -126,7 +127,7 @@ class CodexConfigTests(unittest.TestCase):
         overrides = (
             'model = "local-model"\nmodel_reasoning_effort = "medium"\n'
             '[agents]\ndefault_subagent_model = "local-worker"\n'
-            '[windows]\nsandbox = "elevated"\n'
+            '[windows]\nsandbox = "mxc"\n'
         )
         for profile in PROFILES:
             with self.subTest(profile=profile):
@@ -134,7 +135,7 @@ class CodexConfigTests(unittest.TestCase):
                 self.assertEqual(configuration["model"], "local-model")
                 self.assertEqual(configuration["model_reasoning_effort"], "medium")
                 self.assertEqual(configuration["agents"]["default_subagent_model"], "local-worker")
-                self.assertEqual(configuration["windows"]["sandbox"], "elevated")
+                self.assertEqual(configuration["windows"]["sandbox"], "mxc")
 
     def test_legacy_cleanup_stays_personal_only(self):
         """Remove incompatible legacy keys and prevent work permissions leaking into Personal."""

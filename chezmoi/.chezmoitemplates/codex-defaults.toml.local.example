@@ -12,12 +12,6 @@
 # [permissions.default-permissions.workspace_roots]
 # '~/path/to/checkout' = true
 #
-# Optional for native Windows when MXC preference needs a legacy fallback.
-# [features]
-# prefer_mxc = true
-# [windows]
-# sandbox = "elevated"
-#
 # Optional when .NET CLI telemetry fails under the sandbox on this host.
 # [shell_environment_policy.set]
 # DOTNET_CLI_TELEMETRY_OPTOUT = "1"

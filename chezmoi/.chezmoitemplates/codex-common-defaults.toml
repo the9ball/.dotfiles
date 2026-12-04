@@ -28,6 +28,9 @@ js_repl = false
 multi_agent = true
 default_mode_request_user_input = true
 network_proxy = true
+# Native Windows: use MXC when the device and policy support it, otherwise the
+# legacy sandbox selected in [windows]. Unused on Linux and WSL.
+prefer_mxc = true
 
 [features.multi_agent_v2]
 enabled = true
@@ -39,9 +42,10 @@ max_wait_timeout_ms = 3_600_000
 [features.context_management]
 experimental_mode = true
 
-# Native Windows sandbox selection; unused on Linux and WSL.
+# Native Windows fallback when MXC is unavailable (see prefer_mxc above);
+# unused on Linux and WSL.
 [windows]
-sandbox = "mxc"
+sandbox = "elevated"
 
 [tui.keymap.global]
 select_transcript = ["ctrl-shift-s"]
