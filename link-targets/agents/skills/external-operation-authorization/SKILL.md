@@ -221,7 +221,7 @@ Do not change targets, services, accounts, credentials, permissions, remotes, re
 | Confirmed no external effect, same boundary, and evidence the cause has cleared | Retry from `FAILED_NO_EFFECT` | Consume on success; stop repeating an unchanged failure without new evidence |
 | Unable to check non-application with read-back after timeout | `OUTCOME_AMBIGUOUS` | Stop without retransmitting |
 | credential, scope, remote, ref, actor, or permission changes | `OUTSIDE_BOUNDARY` or `INVALIDATED` | Do not retry, pause until new approval |
-| Boundary remains unchanged, but review evidence changes in meaning | Authorization remains, review/verification remains in old state | Not executed until new review or verification is completed |
+| Boundary remains unchanged, but review evidence changes in meaning | Authorization remains, review/verification remains in old state | Not executed until new review or verification is completed. Operations that `execution-lifecycle-gate` step 13 allows before that review, such as working-branch push and authorized Draft PR creation or updates, may proceed without claiming the pending review status; mandatory stops and ready and final-gate requirements still apply. |
 | Only the specific final body of the REVIEW-SUMMARY changes, no important statements are added | `WITHIN_BOUNDARY`, important claims checked | Does not require pre-approval of the final text and records artifacts and read-backs after posting |
 | Removing invalid CLI options addresses the cause, with no external effect and the same operation and boundary | `FAILED_NO_EFFECT` | Revalidate and retry; use read-back for an unknown result |
 
@@ -232,7 +232,7 @@ Authorization boundaries and review evidence tied to targets or epochs are treat
 | Authorization boundary | Review evidence | Treatment |
 | --- | --- | --- |
 | Valid and unchanged | Unchanged | Can be executed after revalidation at runtime |
-| Valid and unchanged | Significant changes | Approval can be maintained, but will not run until a new review or verification epoch is completed |
+| Valid and unchanged | Significant changes | Approval can be maintained, but will not run until a new review or verification epoch is completed. Operations that `execution-lifecycle-gate` step 13 allows before that review, such as working-branch push and authorized Draft PR creation or updates, may proceed without claiming the pending review status; mandatory stops and ready and final-gate requirements still apply. |
 | `OUTSIDE_BOUNDARY` | Unchanged | New approval required |
 | `OUTSIDE_BOUNDARY` | Changed | New approval and new review or verification required |
 | `INDETERMINATE` | Unchanged | Stop; resolve missing evidence or unclear authorization scope as above. If confirmed `OUTSIDE_BOUNDARY`, obtain new approval; execute only after revalidation yields `WITHIN_BOUNDARY` |

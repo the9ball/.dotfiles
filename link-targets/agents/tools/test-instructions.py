@@ -1195,6 +1195,16 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("この付与は、他者がいる場合の非 Draft PR・Ready 化に必要な「Human notifications」の付与を兼ねない。", repository)
         self.assertIn("listing them in a plan is not that authorization, except the plan carve-out", VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/implementation-planning/SKILL.md"))
         self.assertIn("in this continuation, push waits for that point despite step 13.", lifecycle)
+        self.assertIn("An instruction that names PR creation, such as `PR作成まで進めて`, is an explicit user instruction for that PR creation.", lifecycle)
+        self.assertIn("An instruction that names an operation, such as PR creation, remains an explicit instruction for that operation under that Skill.", orchestration)
+        self.assertIn("may precede stage 2, subject to mandatory stops and specific restrictions.", orchestration)
+        authorization = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/external-operation-authorization/SKILL.md")
+        standing_examples = authorization.split("### Standing task authorization", 1)[1].split("**Exceptions.**", 1)[0]
+        self.assertNotIn("Draft PR creation and updates", standing_examples)
+        self.assertIn('Also create it as Draft when a non-Draft PR would need a missing "Human notifications" grant.', authorization)
+        self.assertIn("Operations that `execution-lifecycle-gate` step 13 allows before that review, such as working-branch push and authorized Draft PR creation or updates, may proceed without claiming the pending review status", authorization)
+        posting = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/external-posting/SKILL.md")
+        self.assertIn('Within standing task authorization or another applicable operation grant (for a new PR, a grant under `external-operation-authorization` "Pull request creation and state")', posting)
 
     def test_three_layer_final_review_order(self) -> None:
         """Pin the scoped ready sequence and current-head acceptance safeguards."""

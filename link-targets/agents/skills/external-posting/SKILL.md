@@ -40,7 +40,7 @@ If it is necessary to include information specific to the local environment to u
 
 External postings are materialized within the authorization boundary of `link-targets/agents/skills/external-operation-authorization/SKILL.md`.
 
-Within standing task authorization, publish confirmed facts, work and verification results, faithful summaries of existing judgments, and sourced review findings, questions, or hypotheses to a task destination within its disclosure baseline, including a new PR or Issue in the task repository. The same content categories and exceptions apply when the posting operation is explicitly instructed.
+Within standing task authorization or another applicable operation grant (for a new PR, a grant under `external-operation-authorization` "Pull request creation and state"), publish confirmed facts, work and verification results, faithful summaries of existing judgments, and sourced review findings, questions, or hypotheses to a task destination within its disclosure baseline, including a new PR or Issue in the task repository. The same content categories and exceptions apply when the posting operation is explicitly instructed or otherwise specifically granted.
 
 Identify independent reasoning as agent inference, give its source, and state its uncertainty. Keep these distinctions even if the user adopts an inference. Adoption does not itself authorize publication or establish factual accuracy.
 
