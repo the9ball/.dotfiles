@@ -75,7 +75,7 @@ packages:
   tags:
   - code-formatting
 - name: github/git-sizer@v1.6.0
-- name: helm/helm@v4.3.2
+- name: helm/helm@v4.3.3
 - name: PowerShell/PowerShell@v7.7.0
 - name: ip7z/7zip@26.06
 - name: koalaman/shellcheck@v0.12.0
