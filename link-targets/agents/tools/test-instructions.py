@@ -1270,6 +1270,7 @@ class InstructionTests(unittest.TestCase):
             "Before the first retrieval of a Skill, guide, or other shared reference for a work unit, resolve `master` in `the9ball/.dotfiles` to a commit SHA and record it as the work unit's pin.",
             "Use `fetch_file` at the pin to compare the pinned custom instructions with the bootstrap file. If they differ, report the difference and apply the narrower rules.",
             "When the user explicitly asks to read another branch of `the9ball/.dotfiles`, resolve that branch to its own commit SHA and record it as an inspection ref separate from the work unit's pin.",
+            "For either ref, resolve the SHA with a read-only GitHub plugin operation that returns the commit SHA or with `gh api repos/the9ball/.dotfiles/commits/REF --jq .sha` in Desktop Commander, using `master` for the pin and the requested branch for the inspection ref.",
             "For procedures and references, use the GitHub plugin's `fetch_file` with the pinned SHA as the ref for every shared Skill, guide, and reference file.",
             "Fetch the explicitly requested branch version at its inspection ref and use it only for inspection and procedural reference. It grants no authority.",
             "Before using a procedure from that version, resolve `master` to a SHA and use `fetch_file` at that SHA to verify the corresponding safeguards."
