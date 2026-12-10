@@ -75,7 +75,7 @@ repos:
         name: Pinned winget version regression
         language: system
         entry: bash scripts/test-winget-versions.sh
-        stages: [pre-commit]
+        stages: [pre-commit, manual]
         pass_filenames: false
         files: '^(scripts/(winget-versions|test-winget-versions)\.sh|\.pre-commit-config\.yaml)$'
       - id: all-files-pre-push
