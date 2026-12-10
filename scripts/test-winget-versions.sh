@@ -7,22 +7,26 @@ temporary_directory=$(mktemp -d)
 trap 'rm -rf -- "$temporary_directory"' EXIT
 cd -- "$temporary_directory"
 
-fixture_directory=$PWD
-if command -v cygpath >/dev/null; then
-    fixture_directory="/$(cygpath -m "$fixture_directory")"
-fi
+fixture_directory=${PWD//%/%25}
 export WINGET_VERSIONS_BASE_URL="file://${fixture_directory// /%20}"
+fixture_contents_url='https://fixtures.invalid/contents'
 export fixture_sha=1234567890123456789012345678901234567890
 export fixture_before=abcdefabcdefabcdefabcdefabcdefabcdefabcd
 
-# Use real file transfers by default; inject HTTP status responses without a server.
+# Simulate Contents API responses without allowing live HTTP requests.
 curl() {
-    printf '%s\n' "${*: -1}" >> requests
-    if [[ -z ${fixture_http:-} ]]; then
-        command curl "$@"
-        return
+    local url=${*: -1} path
+    printf '%s\n' "$url" >> requests
+    [[ $url == https://fixtures.invalid/contents/* && -n ${fixture_http:-} ]] || return 2
+    if [[ $fixture_http == 200 ]]; then
+        path=${url#https://fixtures.invalid/contents/}
+        if [[ ${fixture_entry:-file} == directory ]]; then
+            printf '[{"type":"file","path":"%s/child"}]' "$path"
+        else
+            printf '{"type":"file","path":"%s"}' "$path"
+        fi
     fi
-    printf '%s' "$fixture_http"
+    printf '\n%s' "$fixture_http"
 }
 
 # Emulate only the read-only Git queries used by the CI guard.
@@ -66,7 +70,7 @@ mkdir -p manifests/s/Sample/Installer/2.3.4.0 manifests/9/9sample/Singleton/1.2
 printf 'PackageIdentifier: Sample.Installer\n' > manifests/s/Sample/Installer/2.3.4.0/Sample.Installer.installer.yaml
 printf 'PackageIdentifier: 9sample.Singleton\n' > manifests/9/9sample/Singleton/1.2/9sample.Singleton.yaml
 write_manifest "$installer,$singleton"
-assert_check 'installer and singleton manifests' 0 '9sample.Singleton 1.2: pinned manifest exists' 3 check
+assert_check 'installer and singleton manifests' 0 '9sample.Singleton 1.2: pinned manifest exists' 0 check
 
 write_manifest '{"PackageIdentifier":"Sample/Invalid","Version":"1.2"}'
 assert_check 'invalid ID' 1 'Invalid winget package ID' 0 check
@@ -79,20 +83,27 @@ assert_check 'invalid version' 1 'Missing or invalid winget Version' 0 check
 write_manifest '{"PackageIdentifier":"Sample.Installer","Version":"7"}'
 assert_check 'one-component version' 1 'Missing or invalid winget Version' 0 check
 write_manifest '{"PackageIdentifier":"Sample.Installer","Version":"2.3.4"}'
-assert_check 'different pinned version is missing' 1 'pinned manifest not found' 2 check
+assert_check 'different pinned version is missing' 1 'pinned manifest not found' 0 check
+mkdir -p manifests/s/Sample/Installer/2.3.4/Sample.Installer.installer.yaml \
+    manifests/s/Sample/Installer/2.3.4/Sample.Installer.yaml
+assert_check 'file URL rejects a same-named directory' 1 'pinned manifest not found' 0 check
 
 write_manifest "$installer"
-fixture_http=404 assert_check 'HTTP 404 does not retry either manifest path' 1 'pinned manifest not found' 2 check
-fixture_http=503 assert_check 'HTTP 503 retries once and fails' 2 'retry request failed (HTTP 503' 2 check
-fixture_diff=$'M\twinget.json' assert_check 'PR change' 0 'pinned manifest exists' 1 check-if-changed pull_request '' "$fixture_sha"
+WINGET_VERSIONS_BASE_URL=$fixture_contents_url fixture_http=200 \
+    assert_check 'HTTP 200 file exists' 0 'pinned manifest exists' 1 check
+WINGET_VERSIONS_BASE_URL=$fixture_contents_url fixture_http=200 fixture_entry=directory \
+    assert_check 'HTTP 200 directory is not a manifest' 1 'pinned manifest not found' 2 check
+WINGET_VERSIONS_BASE_URL=$fixture_contents_url fixture_http=404 assert_check 'HTTP 404 does not retry either manifest path' 1 'pinned manifest not found' 2 check
+WINGET_VERSIONS_BASE_URL=$fixture_contents_url fixture_http=503 assert_check 'HTTP 503 retries once and fails' 2 'retry request failed (HTTP 503' 2 check
+fixture_diff=$'M\twinget.json' assert_check 'PR change' 0 'pinned manifest exists' 0 check-if-changed pull_request '' "$fixture_sha"
 assert_check 'unchanged PR' 0 'skipping pinned version checks' 0 check-if-changed pull_request '' "$fixture_sha"
-assert_check 'unknown checkout SHA' 0 'pinned manifest exists' 1 check-if-changed pull_request '' unknown
-fixture_diff_exit=128 assert_check 'missing PR parent' 0 'pinned manifest exists' 1 check-if-changed pull_request '' "$fixture_sha"
-fixture_diff=$'A\twinget.json' assert_check 'push change' 0 'pinned manifest exists' 1 check-if-changed push "$fixture_before" "$fixture_sha"
+assert_check 'unknown checkout SHA' 0 'pinned manifest exists' 0 check-if-changed pull_request '' unknown
+fixture_diff_exit=128 assert_check 'missing PR parent' 0 'pinned manifest exists' 0 check-if-changed pull_request '' "$fixture_sha"
+fixture_diff=$'A\twinget.json' assert_check 'push change' 0 'pinned manifest exists' 0 check-if-changed push "$fixture_before" "$fixture_sha"
 assert_check 'unchanged push' 0 'skipping pinned version checks' 0 check-if-changed push "$fixture_before" "$fixture_sha"
-assert_check 'missing push before SHA' 0 'pinned manifest exists' 1 check-if-changed push '' "$fixture_sha"
-assert_check 'all-zero push before SHA' 0 'pinned manifest exists' 1 check-if-changed push 0000000000000000000000000000000000000000 "$fixture_sha"
-fixture_diff_exit=128 assert_check 'unknown push base' 0 'pinned manifest exists' 1 check-if-changed push "$fixture_before" "$fixture_sha"
+assert_check 'missing push before SHA' 0 'pinned manifest exists' 0 check-if-changed push '' "$fixture_sha"
+assert_check 'all-zero push before SHA' 0 'pinned manifest exists' 0 check-if-changed push 0000000000000000000000000000000000000000 "$fixture_sha"
+fixture_diff_exit=128 assert_check 'unknown push base' 0 'pinned manifest exists' 0 check-if-changed push "$fixture_before" "$fixture_sha"
 
 write_manifest ''
 assert_check 'empty package list' 1 'No winget packages' 0 check

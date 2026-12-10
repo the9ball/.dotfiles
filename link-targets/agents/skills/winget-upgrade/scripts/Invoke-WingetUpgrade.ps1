@@ -17,7 +17,7 @@ the script can be called with `pwsh -File`, which passes each argument as one
 string.
 
 .PARAMETER VersionManifest
-Optional winget export JSON with a pinned Version for every requested package.
+Optional copy of winget.json with a pinned Version for every requested package.
 Each upgrade is limited to that exact version in the winget source.
 
 .PARAMETER WorkDirectory
@@ -40,6 +40,10 @@ Exit Codes:
     elevated worker stopped before finishing every package.
 2 - Invalid input, elevation was declined or failed, or the elevated worker did
     not produce any result.
+
+The work directory's upgrade.state records not-started or completed when the
+batch can prove its state. An absent or unreadable record leaves completion
+unknown regardless of the exit code.
 
 Trust assumption: the elevated worker runs this script, the current pwsh
 executable, and a request file from locations the current user can write to.
@@ -186,10 +190,24 @@ function Write-WorkerIdentity {
     Move-Item -LiteralPath "$identityPath.tmp" -Destination $identityPath
 }
 
+function Write-UpgradeState {
+    <#
+    .SYNOPSIS
+    Publishes a known batch state atomically in the caller's work directory.
+    #>
+    param([string] $WorkDirectory, [ValidateSet('not-started', 'completed')] [string] $State)
+
+    $statePath = Join-Path $WorkDirectory 'upgrade.state'
+    Set-Content -LiteralPath "$statePath.tmp" -Value $State -Encoding utf8
+    Move-Item -LiteralPath "$statePath.tmp" -Destination $statePath
+}
+
 function Invoke-PackageUpgrade {
     <#
     .SYNOPSIS
     Runs `winget upgrade` for one exact package ID and logs its output.
+    .PARAMETER Winget
+    The resolved winget executable.
     .PARAMETER Id
     The validated winget package ID.
     .PARAMETER Version
@@ -200,12 +218,12 @@ function Invoke-PackageUpgrade {
     PSCustomObject with PackageId, ExitCode (hex text), and Status.
     #>
     param(
+        [Parameter(Mandatory)] [string] $Winget,
         [Parameter(Mandatory)] [string] $Id,
         [string] $Version,
         [Parameter(Mandatory)] [string] $LogPath
     )
 
-    $winget = (Get-Command winget -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     $wingetArguments = @(
         'upgrade', '--id', $Id, '--exact', '--silent',
         '--disable-interactivity', '--accept-source-agreements', '--accept-package-agreements'
@@ -214,7 +232,9 @@ function Invoke-PackageUpgrade {
         $wingetArguments += '--version', $Version, '--source', 'winget'
     }
     $PSNativeCommandUseErrorActionPreference = $false
-    & $winget @wingetArguments *>&1 | Out-File -LiteralPath $LogPath -Encoding utf8
+    $global:LASTEXITCODE = $null
+    & $Winget @wingetArguments *>&1 | Out-File -LiteralPath $LogPath -Encoding utf8
+    if ($null -eq $LASTEXITCODE) { throw "winget did not return an exit code for '$Id'." }
     $exitCodeText = ConvertTo-ExitCodeText -ExitCode $LASTEXITCODE
     return [pscustomobject]@{
         PackageId = $Id
@@ -248,24 +268,34 @@ function Invoke-UpgradeBatch {
     # winget writes UTF-8 when its output is redirected. A new elevated console
     # starts with the OEM code page, which garbles that output unless the decoder
     # matches. The console may be shared with the caller, so restore it afterwards.
-    $previousOutputEncoding = [Console]::OutputEncoding
-    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    try {
+        Write-WorkerIdentity -WorkDirectory $WorkDirectory
+        $winget = (Get-Command winget -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+        $previousOutputEncoding = [Console]::OutputEncoding
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    }
+    catch {
+        Write-UpgradeState -WorkDirectory $WorkDirectory -State 'not-started'
+        throw
+    }
     try {
         $results = [Collections.Generic.List[object]]::new()
         foreach ($id in $Ids) {
             Write-Host "upgrading $id"
             $version = if ($null -ne $Versions) { $Versions[$id] }
-            $results.Add((Invoke-PackageUpgrade -Id $id -Version $version -LogPath (Join-Path $WorkDirectory "$id.log")))
+            $results.Add((Invoke-PackageUpgrade -Winget $winget -Id $id -Version $version -LogPath (Join-Path $WorkDirectory "$id.log")))
             $resultPath = Join-Path $WorkDirectory $resultFileName
             ConvertTo-Json -InputObject $results.ToArray() -Depth 3 |
                 Set-Content -LiteralPath "$resultPath.tmp" -Encoding utf8
             Move-Item -LiteralPath "$resultPath.tmp" -Destination $resultPath -Force
         }
-        return $results.ToArray()
     }
     finally {
         [Console]::OutputEncoding = $previousOutputEncoding
     }
+    # A killed worker cannot publish this proof while any package is still running.
+    Write-UpgradeState -WorkDirectory $WorkDirectory -State 'completed'
+    return $results.ToArray()
 }
 
 function Invoke-ElevatedWorker {
@@ -282,7 +312,6 @@ function Invoke-ElevatedWorker {
     param([Parameter(Mandatory)] [string] $RequestPath)
 
     $workDirectory = Split-Path -Parent $RequestPath
-    Write-WorkerIdentity -WorkDirectory $workDirectory
     try {
         $request = Get-Content -LiteralPath $RequestPath -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
         $ids = Get-NormalizedPackageIds -RawPackageIds @($request['packageIds'])
@@ -292,6 +321,7 @@ function Invoke-ElevatedWorker {
         }
     }
     catch {
+        Write-UpgradeState -WorkDirectory $workDirectory -State 'not-started'
         Set-Content -LiteralPath (Join-Path $workDirectory $workerErrorFileName) -Value ($_ | Out-String) -Encoding utf8
         exit 2
     }
@@ -323,28 +353,61 @@ function Start-ElevatedWorker {
         [Parameter(Mandatory)] [string] $WorkDirectory
     )
 
-    $requestPath = Join-Path $WorkDirectory $requestFileName
-    $request = @{ packageIds = @($Ids) }
-    if ($null -ne $Versions) {
-        $request['versions'] = $Versions
+    try {
+        $requestPath = Join-Path $WorkDirectory $requestFileName
+        $request = @{ packageIds = @($Ids) }
+        if ($null -ne $Versions) {
+            $request['versions'] = $Versions
+        }
+        ConvertTo-Json -InputObject $request |
+            Set-Content -LiteralPath $requestPath -Encoding utf8
+        $pwshPath = (Get-Process -Id $PID).Path
     }
-    ConvertTo-Json -InputObject $request |
-        Set-Content -LiteralPath $requestPath -Encoding utf8
+    catch {
+        Write-UpgradeState -WorkDirectory $WorkDirectory -State 'not-started'
+        throw
+    }
 
     # Start-Process joins the argument list with spaces and does not quote it,
     # so paths that may contain spaces are quoted here.
-    $pwshPath = (Get-Process -Id $PID).Path
     $workerArguments = @(
         '-NoProfile', '-File', "`"$PSCommandPath`"",
         '-WorkerRequestPath', "`"$requestPath`""
     )
-    Start-Process -FilePath $pwshPath -ArgumentList $workerArguments -Verb RunAs `
-        -WindowStyle Minimized -Wait | Out-Null
+    try {
+        Start-Process -FilePath $pwshPath -ArgumentList $workerArguments -Verb RunAs `
+            -WindowStyle Minimized -Wait -ErrorAction Stop | Out-Null
+    }
+    catch {
+        # ERROR_CANCELLED proves ShellExecute did not launch the worker.
+        $exception = $_.Exception
+        while ($exception -and $exception -isnot [ComponentModel.Win32Exception]) {
+            $exception = $exception.InnerException
+        }
+        if ($exception -and $exception.NativeErrorCode -eq 1223) {
+            Write-UpgradeState -WorkDirectory $WorkDirectory -State 'not-started'
+        }
+        throw
+    }
 }
 
 if ($PSCmdlet.ParameterSetName -eq 'Worker') {
     Invoke-ElevatedWorker -RequestPath $WorkerRequestPath
     exit 0
+}
+
+if ($PSBoundParameters.ContainsKey('WorkDirectory')) {
+    try {
+        $directory = Get-Item -LiteralPath $WorkDirectory
+        if (-not $directory.PSIsContainer -or @(Get-ChildItem -LiteralPath $directory.FullName -Force).Count -ne 0) {
+            throw 'The supplied work directory must be empty.'
+        }
+        $WorkDirectory = $directory.FullName
+    }
+    catch {
+        Write-Error -Message "Cannot use the upgrade work directory: $($_.Exception.Message)" -ErrorAction Continue
+        exit 2
+    }
 }
 
 try {
@@ -365,26 +428,20 @@ try {
     }
 }
 catch {
+    if ($WorkDirectory) { Write-UpgradeState -WorkDirectory $WorkDirectory -State 'not-started' }
     Write-Error -Message $_.Exception.Message -ErrorAction Continue
     exit 2
 }
 
-try {
-    if ($PSBoundParameters.ContainsKey('WorkDirectory')) {
-        $directory = Get-Item -LiteralPath $WorkDirectory
-        if (-not $directory.PSIsContainer -or @(Get-ChildItem -LiteralPath $directory.FullName -Force).Count -ne 0) {
-            throw 'The supplied work directory must be empty.'
-        }
-        $WorkDirectory = $directory.FullName
-    }
-    else {
+if (-not $WorkDirectory) {
+    try {
         $workDirectoryName = 'winget-upgrade-{0:yyyyMMdd-HHmmss}-{1}' -f (Get-Date), [IO.Path]::GetRandomFileName().Replace('.', '')
         $WorkDirectory = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) $workDirectoryName)).FullName
     }
-}
-catch {
-    Write-Error -Message "Cannot use the upgrade work directory: $($_.Exception.Message)" -ErrorAction Continue
-    exit 2
+    catch {
+        Write-Error -Message "Cannot use the upgrade work directory: $($_.Exception.Message)" -ErrorAction Continue
+        exit 2
+    }
 }
 
 $workerErrorPath = Join-Path $workDirectory $workerErrorFileName
@@ -392,7 +449,6 @@ if (Test-IsAdministrator) {
     # Record an error the same way the elevated worker does, so the summary below
     # still reports the packages that finished.
     try {
-        Write-WorkerIdentity -WorkDirectory $workDirectory
         Invoke-UpgradeBatch -Ids $ids -Versions $versions -WorkDirectory $workDirectory | Out-Null
     }
     catch {
@@ -404,7 +460,7 @@ else {
         Start-ElevatedWorker -Ids $ids -Versions $versions -WorkDirectory $workDirectory
     }
     catch {
-        Write-Error -Message "Elevated upgrade did not start: $($_.Exception.Message). Logs: $workDirectory" -ErrorAction Continue
+        Write-Error -Message "Elevated upgrade launch or wait failed: $($_.Exception.Message). Logs: $workDirectory" -ErrorAction Continue
         exit 2
     }
 }

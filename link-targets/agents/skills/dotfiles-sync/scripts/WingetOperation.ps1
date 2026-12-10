@@ -35,24 +35,33 @@ The outcome to record for the blocked operation, either not-run or pending.
 function Show-PendingWingetOperation(
     [string] $LockPath,
     [scriptblock] $ReadProcess,
-    [scriptblock] $ListProcesses = { Get-Process -ErrorAction Stop }
+    [scriptblock] $ListProcesses = { Get-Process -ErrorAction Stop },
+    [switch] $IncludeProcessEvidence
 ) {
-    try {
-        $lock = Get-Content -LiteralPath $LockPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-        if ($lock.Kind -notin 'import', 'query', 'align', 'tools' -or
-                $lock.OperationId -notmatch '^[0-9a-f-]{36}$' -or $lock.StepDirectory -isnot [string] -or -not $lock.StepDirectory -or
-                $lock.ProcessId -isnot [long] -or $lock.ProcessId -le 0 -or $lock.ProcessId -gt [int]::MaxValue -or
-                $lock.StartTimeUtcTicks -isnot [long] -or $lock.StartTimeUtcTicks -le 0) {
-            throw 'The lock record is incomplete.'
+    # A reader can encounter the lock before its owner finishes publishing the record.
+    for ($attempt = 0; $attempt -lt 2; $attempt++) {
+        try {
+            $lock = Get-Content -LiteralPath $LockPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            if ($lock.Kind -notin 'import', 'query', 'align', 'tools' -or
+                    $lock.OperationId -notmatch '^[0-9a-f-]{36}$' -or $lock.StepDirectory -isnot [string] -or -not $lock.StepDirectory -or
+                    $lock.ProcessId -isnot [long] -or $lock.ProcessId -le 0 -or $lock.ProcessId -gt [int]::MaxValue -or
+                    $lock.StartTimeUtcTicks -isnot [long] -or $lock.StartTimeUtcTicks -le 0) {
+                throw 'The lock record is incomplete.'
+            }
+            break
+        } catch {
+            if ($attempt -eq 0) {
+                Start-Sleep -Milliseconds 200
+                continue
+            }
+            Write-Warning "Pending winget operation: lock is unavailable or unreadable at $LockPath ($_)"
+            return 'pending'
         }
-    } catch {
-        Write-Warning "Pending winget operation: lock is unavailable or unreadable at $LockPath ($_)"
-        return 'pending'
     }
 
     $ownerState = Get-WingetProcessState $lock.ProcessId $lock.StartTimeUtcTicks $ReadProcess
     Write-Warning "Winget lock: $($lock.Kind) $($lock.OperationId), directory $($lock.StepDirectory), owner $($lock.ProcessId) ($ownerState)"
-    if ($ownerState -eq 'alive') { return 'not-run' }
+    if ($ownerState -eq 'alive' -and -not $IncludeProcessEvidence) { return 'not-run' }
 
     Write-Warning "Pending winget operation at $LockPath"
     $outcome = Get-Content -LiteralPath (Join-Path $lock.StepDirectory "$($lock.OperationId).exit") -Raw -ErrorAction SilentlyContinue
@@ -129,19 +138,50 @@ function Write-WingetOutcome([string] $Path, [string] $Outcome) {
 <#
 .SYNOPSIS
 Releases only this operation's lock, once its outcome has been published.
+.OUTPUTS
+True when the lock was removed, or false when release could not be confirmed.
 #>
-function Exit-WingetOperation([string] $LockPath, [string] $OperationId, [string] $OutcomePath) {
+function Exit-WingetOperation(
+    [string] $LockPath, [string] $OperationId, [string] $OutcomePath,
+    [scriptblock] $RemoveLock = { param($Path) Remove-Item -LiteralPath $Path -ErrorAction Stop }
+) {
     if (-not (Test-Path -LiteralPath $OutcomePath -PathType Leaf)) {
         Write-Warning "Outcome unavailable. Keeping the winget lock pending at $LockPath."
-        return
+        return $false
     }
     try {
         $lock = Get-Content -LiteralPath $LockPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
         if ($lock.OperationId -ne $OperationId) { throw 'The operation ID changed.' }
-        Remove-Item -LiteralPath $LockPath -ErrorAction Stop
+        $null = & $RemoveLock $LockPath
+        return $true
     } catch {
         Write-Warning "Winget lock was not released at $LockPath ($_)"
+        return $false
     }
+}
+
+<#
+.SYNOPSIS
+Reads the stage outcome, giving precedence to an unconfirmed lock release.
+#>
+function Read-WingetOutcome([string] $Path) {
+    if (Test-Path -LiteralPath "$Path.lock-retained") { return 'pending' }
+    $outcome = Get-Content -LiteralPath $Path -Raw -ErrorAction SilentlyContinue
+    if ($outcome) { return $outcome.Trim() }
+    return 'pending'
+}
+
+<#
+.SYNOPSIS
+Reads positive completion evidence before any follow-up winget operation.
+.OUTPUTS
+Completed, not-started, or pending when the worker could have been interrupted.
+#>
+function Get-WingetUpgradeState([string] $WorkDirectory, $ExitCode) {
+    $record = Get-Content -LiteralPath (Join-Path $WorkDirectory 'upgrade.state') -Raw -ErrorAction SilentlyContinue
+    if ($ExitCode -in 0, 1 -and $record -and $record.Trim() -ceq 'completed') { return 'completed' }
+    if ($ExitCode -eq 2 -and $record -and $record.Trim() -ceq 'not-started') { return 'not-started' }
+    return 'pending'
 }
 
 <#
@@ -193,7 +233,9 @@ The stage block, which receives the operation directory and returns one outcome 
 #>
 function Invoke-WingetOperation(
     [string] $LockPath, [string] $Kind, [string] $OperationId,
-    [string] $StepDirectory, [scriptblock] $Run
+    [string] $StepDirectory, [scriptblock] $Run,
+    [scriptblock] $ListProcesses = { Get-Process -ErrorAction Stop },
+    [scriptblock] $RemoveLock = { param($Path) Remove-Item -LiteralPath $Path -ErrorAction Stop }
 ) {
     $operationDirectory = if ($Kind -eq 'align') {
         (New-Item -ItemType Directory -Path (Join-Path $StepDirectory $OperationId) -ErrorAction Stop).FullName
@@ -205,13 +247,24 @@ function Invoke-WingetOperation(
         return $lockState
     }
     try {
-        $outcome = if (Get-Process -Name winget -ErrorAction SilentlyContinue) { 'not-run' }
+        $outcome = if (@(& $ListProcesses | Where-Object ProcessName -eq 'winget').Count) { 'not-run' }
             else { & $Run $operationDirectory }
-        Write-WingetOutcome $outcomePath $outcome
-        return $outcome
-    } finally {
-        Exit-WingetOperation $LockPath $OperationId $outcomePath
+    } catch {
+        Write-Warning "Winget stage stopped with an unresolved outcome ($_)"
+        $outcome = 'pending'
     }
+    Write-WingetOutcome $outcomePath $outcome
+    if ($outcome -eq 'pending') {
+        $null = Show-PendingWingetOperation $LockPath -ListProcesses $ListProcesses -IncludeProcessEvidence
+        return 'pending'
+    }
+    if (-not (Exit-WingetOperation $LockPath $OperationId $outcomePath -RemoveLock $RemoveLock)) {
+        # Keep the observed outcome for recovery and flag the unfinished lock release separately.
+        Write-WingetOutcome "$outcomePath.lock-retained" 'pending'
+        $null = Show-PendingWingetOperation $LockPath -ListProcesses $ListProcesses -IncludeProcessEvidence
+        return 'pending'
+    }
+    return $outcome
 }
 
 <#

@@ -48,13 +48,15 @@ The script:
 
 Exit codes: `0` when every package was upgraded or had no applicable upgrade, `1` when at least one package is `BlockedByPin`, `NotInstalled`, or `Failed` or the run stopped partway, and `2` for invalid input, declined elevation, or no result at all. When `pwsh` comes from aqua, a following `aqua failed ... exit status 1` (or `2`) line only repeats the script's exit code.
 
-The optional `-VersionManifest <path>` mode is used by dotfiles-sync for exact upgrades to the versions in the supplied winget export JSON. It validates every requested version before requesting elevation. An absent ID or missing or invalid version returns exit code `2`.
+The optional `-VersionManifest <path>` mode is used by dotfiles-sync for exact upgrades to the versions in the supplied copy of `winget.json`. It validates every requested version before requesting elevation. An absent ID or missing or invalid version returns exit code `2`.
 
-The script does not retry. For a `Failed` package, read its log first. If the log shows the installer refused to run elevated, rerun only that package from a non-elevated shell with `winget upgrade --id <id> --exact`, and tell the user it may show its own UAC prompt.
+The script does not retry. Check `upgrade.state` in the log directory before follow-up winget commands. If completion is unknown, keep the logs and verify that the worker and installers have ended before continuing. For a `Failed` package in a completed batch, read its log first. If the installer refused to run elevated, rerun only that package from a non-elevated shell and tell the user it may show its own UAC prompt. For a latest-version upgrade, use `winget upgrade --id <id> --exact`. For a pinned upgrade, use `winget upgrade --id <id> --exact --version <pinned version> --source winget`.
 
 Do not stop the script or winget while a package is installing. Stopping an installer midway can leave the package half-installed.
 
 ## 5. Verify and report
+
+If the worker or installer state is still unresolved, report the batch as pending and preserve the log directory. Resume verification after all related processes have ended.
 
 - Run `winget upgrade` again. An app whose log says it must restart to finish the upgrade (Microsoft Teams, for example) keeps showing the old version until it restarts. Report that instead of upgrading again.
 - Report the result for each package from the summary. For a `Failed` package, read its log and report the cause.

@@ -296,13 +296,13 @@ Invoke-WingetOperation $wingetLockPath 'import' $operationId $wingetWorkDirector
 }
 ```
 
-The outcome is in `<import operation ID>.exit` in the step directory. `not-run` means a live lock owner or the `winget.exe` guard blocked the operation. `pending` means the previous operation needs recovery. `start-failed` identifies the start-error log. A numeric outcome is the import process's exit code.
+After the background process exits, read `<import operation ID>.exit` in the step directory with `Read-WingetOutcome`. For each stage this helper gives precedence to the `.exit.lock-retained` marker. A `pending` result from the wrapper or a reported lock release failure takes precedence over a numeric or completed outcome. `not-run` means a live lock owner or the `winget.exe` guard blocked the operation. `pending` means the previous operation needs recovery. `start-failed` identifies the start-error log. A numeric outcome is the import process's exit code.
 
 A missing or empty outcome after the background task stops means Pending, as does an operation still running at the wait limit. Keep each wait under about 30 minutes. Report the task ID, the operation ID and directory, and recorded process identity if present. Keep the logs and manifest. Never stop an active installer, winget, or its background task, or start another winget operation while the outcome is pending.
 
 ### 7.3 Check every package
 
-After the import task exits with a numeric or `start-failed` outcome, run the preamble and the check in the foreground. In `<query operation ID>.query.json`, an exit code of 0 means installed, -1978335212 (0x8A150014) means missing, and any other or missing exit code means the check failed.
+After the import task exits with a numeric or `start-failed` outcome and the lock was released, run the preamble and the check in the foreground. In `<query operation ID>.query.json`, an exit code of 0 means installed, -1978335212 (0x8A150014) means missing, and any other or missing exit code means the check failed.
 
 ```powershell
 $operationId = '<query operation ID>'
@@ -338,9 +338,14 @@ $importOperationId = '<import operation ID>'
 $queryOperationId = '<query operation ID>'
 $operationId = '<alignment operation ID>'
 $logBase = Join-Path $wingetWorkDirectory $operationId
-$importOutcome = (Get-Content -LiteralPath (Join-Path $wingetWorkDirectory "$importOperationId.exit") -Raw).Trim()
-$queryOutcome = (Get-Content -LiteralPath (Join-Path $wingetWorkDirectory "$queryOperationId.exit") -Raw).Trim()
-if ($importOutcome -notmatch '^-?[0-9]+$' -or $queryOutcome -ne 'completed') { return }
+$importOutcome = Read-WingetOutcome (Join-Path $wingetWorkDirectory "$importOperationId.exit")
+$queryOutcome = Read-WingetOutcome (Join-Path $wingetWorkDirectory "$queryOperationId.exit")
+if ($importOutcome -notmatch '^-?[0-9]+$' -or $queryOutcome -ne 'completed') {
+  $skippedDirectory = (New-Item -ItemType Directory -Path (Join-Path $wingetWorkDirectory $operationId)).FullName
+  Write-WingetOutcome (Join-Path $skippedDirectory "$operationId.exit") 'not-run'
+  Write-Warning 'Alignment preconditions were not met. Report any upstream pending stage separately.'
+  return
+}
 $checks = Get-Content -LiteralPath (Join-Path $wingetWorkDirectory "$queryOperationId.query.json") -Raw | ConvertFrom-Json
 $confirmed = @($checks | Where-Object ExitCode -eq 0 | ForEach-Object PackageId)
 $packages = @((Get-Content -LiteralPath $wingetConfig -Raw | ConvertFrom-Json).Sources.Packages)
@@ -360,8 +365,15 @@ Invoke-WingetOperation $wingetLockPath 'align' $operationId $wingetWorkDirectory
   if ($targets.Count) {
     $global:LASTEXITCODE = $null
     & $upgradeScript -PackageId @($targets.PackageId) -VersionManifest $wingetConfig -WorkDirectory $operationDirectory *> "$logBase.upgrade.log"
-    if ($null -eq $LASTEXITCODE) { throw 'The upgrade script returned no exit code.' }
-    $LASTEXITCODE | Set-Content -LiteralPath "$logBase.upgrade-exit"
+    $upgradeExitCode = $LASTEXITCODE
+    $upgradeExitCode | Set-Content -LiteralPath "$logBase.upgrade-exit"
+    $upgradeState = Get-WingetUpgradeState $operationDirectory $upgradeExitCode
+    if ($upgradeState -ne 'completed') {
+      ConvertTo-Json -InputObject $classification | Set-Content -LiteralPath "$logBase.alignment.json"
+      if ($upgradeState -eq 'not-started') { return 'start-failed' }
+      Write-Warning 'Upgrade completion is unknown. Keep the lock and check the worker and installers.'
+      return 'pending'
+    }
     try {
       $installedAfter = Get-InstalledWingetVersions $winget "$logBase.after.json"
     } catch {
@@ -376,17 +388,17 @@ Invoke-WingetOperation $wingetLockPath 'align' $operationId $wingetWorkDirectory
 }
 ```
 
-Read `<alignment operation ID>.exit` in the alignment operation's subdirectory, and `<alignment operation ID>.alignment.json` in the step directory. Report `NotReached` (未到達) whenever the confirmation export does not match the pin, even when the upgrade summary reports success. Report `RebootRequired` and `BlockedByPin` separately. When retrying after completion, use a new operation ID and take a fresh export under the lock.
+After the background process exits, use `Read-WingetOutcome` on `<alignment operation ID>.exit` in the alignment subdirectory. Read `<alignment operation ID>.alignment.json` in the step directory when available. Confirmation export requires a known completed upgrade batch. If the worker might have stopped during an upgrade, keep the lock and stop all winget operations for this sync. Report `NotReached` (未到達) whenever the confirmation export does not match the pin, even when the upgrade summary reports success. Report `RebootRequired` and `BlockedByPin` separately. When retrying after completion, use a new operation ID and take a fresh export under the lock.
 
 ### 7.5 Outcome and recovery
 
-- **Pending:** a stage reports `pending`, or a started operation has no complete outcome. Check the task and lock, then keep its directory and report the state in step 8.
-- **Not run:** a lock or the winget.exe guard blocked a stage. Report that stage and stop winget operations. A live lock owner is already running a cooperating operation.
-- **Failed:** the manifest check stopped the step, import failed to start or returned a nonzero exit code, a package check failed, an export failed, or a targeted upgrade did not reach the pin. Include any classifications and results that were obtained.
+- **Pending:** a stage reports `pending`, a started operation has no complete outcome, or the wrapper could not confirm lock release. Check the task and lock, then keep the step directory and any operation directory referenced by the lock. Report the observed outcome and remaining lock in step 8.
+- **Not run:** the preconditions were unmet, or a lock or the winget.exe guard blocked a stage. Report that stage and stop winget operations. A live lock owner is already running a cooperating operation.
+- **Failed:** the manifest check stopped the step, import failed to start or returned a nonzero exit code, the upgrade failed before starting, a package check failed, an export failed, or a targeted upgrade did not reach the pin. Include any classifications and results that were obtained.
 - **Partly missing:** the import returned zero and finished checking, but some packages are missing. Report their IDs even if eligible packages aligned.
 - **Completed:** report every package's check, classification, and alignment result when applicable. Include packages ahead of the pin or with an unknown version as such.
 
-A lock left after its owner exits is pending even when its matching outcome exists. After the verified preamble, run `Show-PendingWingetOperation -LockPath $wingetLockPath` to report the lock and process evidence. Before manual release, confirm the wrapper, any elevated worker, winget.exe, and all related installers have ended. Treat uncertain elevated-worker liveness as live, including access denied when checking its start time. Keep the lock pending when any process cannot be verified. Wait for installers to finish, or recheck the state after restarting Windows. Once all related processes are confirmed stopped, let the user decide whether to remove the lock. If the user removes it, start the sync again. Preserve the pending operation directory and logs while recovery is unresolved. The lock coordinates dotfiles-sync and the tools script. Manual winget commands and other tools can run independently.
+A lock left after its owner exits is pending even when its matching outcome exists. An unreadable lock may still be getting written. The helper retries once after a short wait, then treats it as pending if it remains unreadable. After the verified preamble, run `Show-PendingWingetOperation -LockPath $wingetLockPath -IncludeProcessEvidence` to report the lock and process evidence. Before manual release, confirm the wrapper, any elevated worker, winget.exe, and all related installers have ended. Treat uncertain elevated-worker liveness as live, including access denied when checking its start time. Keep the lock pending when any process cannot be verified. Wait for installers to finish, or recheck the state after restarting Windows. Once all related processes are confirmed stopped, let the user decide whether to remove the lock. If the user removes it, start the sync again. Preserve the pending operation directory and logs while recovery is unresolved. The lock coordinates dotfiles-sync and the tools script. Manual winget commands and other tools can run independently.
 
 ## 8. Report
 
@@ -396,4 +408,4 @@ A lock left after its owner exits is pending even when its matching outcome exis
 - The winget outcome from step 7, or "not applicable" or "not run". Include the import exit code, each package's installation status, pinned and exported versions, alignment classification and reach result, and any reboot or pin status. Give the log paths and explain start and export failures from their logs. For pending work, also report the operation ID, directory, task ID if available, lock status, and process evidence from 7.5.
 - Anything skipped or left for the user, such as working-tree changes kept in step 1.
 
-Delete the temporary files this skill created, except the directories and logs needed to recover a pending operation in step 7.
+Delete the temporary files this skill created once its operations and lock release are confirmed. If a lock remains, keep any step or work directory it references, including `worker.pid`, `upgrade.state`, operation outcomes, and logs. If the lock is unreadable and could refer to this step, preserve the entire step directory. Report the lock path and the preserved directories.

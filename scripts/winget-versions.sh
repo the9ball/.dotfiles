@@ -23,10 +23,21 @@ needs_check() {
     [[ -n $changes ]]
 }
 
-# Return 0 for a manifest, 1 for a missing path, and 2 after retrying other failures.
+# Return 0 for a manifest file, 1 for an absent/non-file path, and 2 for a failed request.
 check_manifest_path() {
-    local manifest=$1 url="$base_url/$1" stage status curl_exit
+    local manifest=$1 url="$base_url/$1" fixture_path stage response status curl_exit entry_exit
     local -a headers=()
+    if [[ $base_url == file://* ]]; then
+        # Fixture paths use file URLs, but curl's success does not establish a regular file.
+        fixture_path=${base_url#file://}
+        fixture_path=${fixture_path//%20/ }
+        fixture_path=${fixture_path//%25/%}
+        if [[ $fixture_path =~ ^/[A-Za-z]:/ ]]; then
+            fixture_path=${fixture_path:1}
+        fi
+        [[ -f "$fixture_path/$manifest" ]]
+        return
+    fi
     if [[ $base_url == "$github_contents_url" ]]; then
         url+='?ref=master'
         if [[ -n ${GH_TOKEN:-} ]]; then
@@ -35,12 +46,20 @@ check_manifest_path() {
     fi
     for stage in first retry; do
         curl_exit=0
-        status=$(curl -q --silent --show-error --connect-timeout 10 --max-time 20 \
-            --proto '=https,file' --output /dev/null --write-out '%{http_code}' "${headers[@]}" "$url") || curl_exit=$?
-        if [[ $curl_exit == 0 && ( $status == 200 || ( $url == file://* && $status == 000 ) ) ]]; then
-            return 0
-        fi
-        if [[ ( $curl_exit == 0 && $status == 404 ) || ( $url == file://* && $curl_exit == 37 ) ]]; then
+        response=$(curl -q --silent --show-error --connect-timeout 10 --max-time 20 \
+            --proto '=https' --write-out $'\n%{http_code}' "${headers[@]}" "$url") || curl_exit=$?
+        status=${response##*$'\n'}
+        status=${status%$'\r'}
+        if [[ $curl_exit == 0 && $status == 200 ]]; then
+            entry_exit=0
+            # A Contents API directory response is an array even when it has one entry.
+            jq -es --arg path "$manifest" '
+                length == 1 and (.[0] | if type == "object" then .type == "file" and .path == $path else false end)
+            ' <<< "${response%$'\n'*}" > /dev/null || entry_exit=$?
+            case "$entry_exit" in
+                0|1) return "$entry_exit" ;;
+            esac
+        elif [[ $curl_exit == 0 && $status == 404 ]]; then
             return 1
         fi
         printf '%s: %s request failed (HTTP %s, curl exit %s)\n' "$manifest" "$stage" "$status" "$curl_exit" >&2

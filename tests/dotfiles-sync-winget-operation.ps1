@@ -86,14 +86,14 @@ function Test-WingetLock([string] $Directory) {
     $secondAttempt = Enter-WingetOperation $lockPath 'query' $otherId $Directory 3>$null
     Assert-Equal 'not-run' $secondAttempt 'Refuse double acquisition while the holder is alive'
     Assert-Equal $lockHash (Get-FileHash -LiteralPath $lockPath).Hash 'Second acquisition leaves the lock intact'
-    Exit-WingetOperation $lockPath $firstId $outcomePath 3>$null
+    Assert-Equal $false (Exit-WingetOperation $lockPath $firstId $outcomePath 3>$null) 'Missing outcome prevents release'
     Assert-Equal $true (Test-Path -LiteralPath $lockPath) 'Leave the lock until an outcome exists'
     Write-WingetOutcome $outcomePath '0'
     Assert-Equal '0' (Get-Content -LiteralPath $outcomePath) 'Recorded outcome'
-    Exit-WingetOperation $lockPath $otherId $outcomePath 3>$null
+    Assert-Equal $false (Exit-WingetOperation $lockPath $otherId $outcomePath 3>$null) 'Wrong owner prevents release'
     Assert-Equal $true (Test-Path -LiteralPath $lockPath) 'An unrelated operation cannot release the lock'
     Assert-Equal $lockHash (Get-FileHash -LiteralPath $lockPath).Hash 'Wrong-ID release leaves the lock intact'
-    Exit-WingetOperation $lockPath $firstId $outcomePath
+    Assert-Equal $true (Exit-WingetOperation $lockPath $firstId $outcomePath) 'Successful release is reported'
     Assert-Equal $false (Test-Path -LiteralPath $lockPath) 'The operation releases its own lock'
 }
 
@@ -149,6 +149,65 @@ function Test-WingetPendingReport([string] $Directory) {
     Assert-Equal $false (($denied -join ' ') -match 'manual release') 'Worker access denied prevents manual release advice'
 }
 
+<#
+.SYNOPSIS
+Checks that a partial batch cannot be classified complete from its numeric exit code.
+#>
+function Test-WingetWorkerCompletion([string] $Directory) {
+    Assert-Equal 'pending' (Get-WingetUpgradeState $Directory 1) 'Partial failure without completion'
+    Assert-Equal 'pending' (Get-WingetUpgradeState $Directory 2) 'No results without start evidence'
+    Assert-Equal 'pending' (Get-WingetUpgradeState $Directory 0) 'Success exit alone is insufficient'
+    $statePath = Join-Path $Directory 'upgrade.state'
+    'not-started' | Set-Content -LiteralPath $statePath
+    Assert-Equal 'not-started' (Get-WingetUpgradeState $Directory 2) 'Confirmed pre-start failure'
+    Assert-Equal 'pending' (Get-WingetUpgradeState $Directory 1) 'Conflicting pre-start evidence'
+    'completed' | Set-Content -LiteralPath $statePath
+    Assert-Equal 'completed' (Get-WingetUpgradeState $Directory 1) 'Completed batch with a per-package failure'
+    Assert-Equal 'pending' (Get-WingetUpgradeState $Directory $null) 'Missing wrapper exit code'
+}
+
+<#
+.SYNOPSIS
+Checks retention and process reporting after a worker interruption or lock removal error.
+#>
+function Test-WingetStageRecovery([string] $Directory) {
+    $interruptedLock = Join-Path $Directory 'interrupted.lock'
+    $interruptedId = [guid]::NewGuid().ToString()
+    # Simulate an installer that is still visible after the batch returns without a completion record.
+    $installer = { [pscustomobject]@{ ProcessName = 'msiexec'; Id = 1234 } }
+    $interrupted = @(Invoke-WingetOperation $interruptedLock 'align' $interruptedId $Directory {
+        param($operationDirectory)
+        $worker = Get-Process -Id $PID
+        "$PID $($worker.StartTime.ToUniversalTime().Ticks)" | Set-Content -LiteralPath (Join-Path $operationDirectory 'worker.pid')
+        '[{"PackageId":"Test.Partial","Status":"Upgraded"}]' | Set-Content -LiteralPath (Join-Path $operationDirectory 'result.json')
+        Get-WingetUpgradeState $operationDirectory 1
+    } -ListProcesses $installer 3>&1)
+    $interruptedDirectory = Join-Path $Directory $interruptedId
+    $interruptedOutcome = Join-Path $interruptedDirectory "$interruptedId.exit"
+    Assert-Equal 'pending' $interrupted[-1] 'Interrupted stage response'
+    Assert-Equal 'pending' (Read-WingetOutcome $interruptedOutcome) 'Interrupted stage outcome'
+    Assert-Equal $true (Test-Path -LiteralPath $interruptedLock) 'Interrupted stage keeps its lock'
+    Assert-Equal $true (($interrupted -join ' ') -match 'Elevated worker: alive') 'Reports worker liveness'
+    Assert-Equal $true (($interrupted -join ' ') -match 'winget.exe: none found') 'Reports winget liveness'
+    Assert-Equal $true (($interrupted -join ' ') -match 'Common installers: msiexec') 'Reports installer liveness'
+
+    $retainedLock = Join-Path $Directory 'retained.lock'
+    $retainedId = [guid]::NewGuid().ToString()
+    $retained = @(Invoke-WingetOperation $retainedLock 'align' $retainedId $Directory {
+        param($operationDirectory)
+        'worker identity evidence' | Set-Content -LiteralPath (Join-Path $operationDirectory 'worker.pid')
+        return 'completed'
+    } -ListProcesses {} -RemoveLock { throw [UnauthorizedAccessException]::new('Cannot remove the lock') } 3>&1)
+    $retainedDirectory = Join-Path $Directory $retainedId
+    $retainedOutcome = Join-Path $retainedDirectory "$retainedId.exit"
+    Assert-Equal 'pending' $retained[-1] 'Release failure propagates to the wrapper'
+    Assert-Equal 'completed' (Get-Content -LiteralPath $retainedOutcome) 'Release failure preserves the recorded outcome'
+    Assert-Equal 'pending' (Read-WingetOutcome $retainedOutcome) 'Release failure takes precedence when reading the outcome'
+    Assert-Equal $true (Test-Path -LiteralPath $retainedLock) 'Release failure retains the lock'
+    Assert-Equal $true (Test-Path -LiteralPath (Join-Path $retainedDirectory 'worker.pid')) 'Release failure retains worker evidence'
+    Assert-Equal $true (($retained -join ' ') -match 'Winget lock was not released') 'Reports failed release'
+}
+
 $temporaryDirectory = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $fixtureRoot = [IO.Path]::GetFullPath((Join-Path $temporaryDirectory ('dotfiles-winget-' + [guid]::NewGuid().ToString('N'))))
 if (-not $fixtureRoot.StartsWith((Join-Path $temporaryDirectory 'dotfiles-winget-'), [StringComparison]::OrdinalIgnoreCase)) {
@@ -162,6 +221,9 @@ try {
     Write-Output 'PASS winget lock acquisition, ownership and release'
     Test-WingetPendingReport $fixtureRoot
     Write-Output 'PASS winget pending reports and conservative worker liveness'
+    Test-WingetWorkerCompletion $fixtureRoot
+    Test-WingetStageRecovery $fixtureRoot
+    Write-Output 'PASS interrupted worker and failed release preserve lock evidence'
 } finally {
     Remove-Item -LiteralPath $fixtureRoot -Recurse -Force
 }
