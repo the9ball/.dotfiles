@@ -16,6 +16,14 @@ Exact winget package IDs to upgrade. Comma-separated values are also accepted so
 the script can be called with `pwsh -File`, which passes each argument as one
 string.
 
+.PARAMETER VersionManifest
+Optional winget export JSON with a pinned Version for every requested package.
+Each upgrade is limited to that exact version in the winget source.
+
+.PARAMETER WorkDirectory
+Optional path to a dedicated, empty work directory. The sync wrapper uses this to locate the
+worker identity even if the upgrade is interrupted.
+
 .PARAMETER WorkerRequestPath
 Internal parameter used by the elevated worker process. Do not pass it directly.
 
@@ -35,7 +43,7 @@ Exit Codes:
 
 Trust assumption: the elevated worker runs this script, the current pwsh
 executable, and a request file from locations the current user can write to.
-Package IDs are validated again in the worker so a changed request cannot add
+Package IDs and pinned versions are validated again in the worker so a changed request cannot add
 winget options, but a process running as the same user could still replace these
 files. UAC is not a security boundary against such a process.
 #>
@@ -45,6 +53,12 @@ param(
     [AllowEmptyString()]
     [string[]] $PackageId,
 
+    [Parameter(ParameterSetName = 'Upgrade')]
+    [string] $VersionManifest,
+
+    [Parameter(ParameterSetName = 'Upgrade')]
+    [string] $WorkDirectory,
+
     [Parameter(Mandatory, ParameterSetName = 'Worker')]
     [string] $WorkerRequestPath
 )
@@ -53,6 +67,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $packageIdPattern = '^[A-Za-z0-9][A-Za-z0-9._+-]*$'
+$versionPattern = '\A[0-9]+(\.[0-9]+){1,3}\z'
 $requestFileName = 'request.json'
 $resultFileName = 'result.json'
 $workerErrorFileName = 'worker-error.txt'
@@ -144,12 +159,41 @@ function Get-NormalizedPackageIds {
     return $normalizedIds.ToArray()
 }
 
+function Assert-PinnedVersions {
+    <#
+    .SYNOPSIS
+    Rejects a pinned batch unless every requested ID maps to a numeric version.
+    #>
+    param([string[]] $Ids, [System.Collections.IDictionary] $Versions)
+
+    foreach ($id in $Ids) {
+        if ($null -eq $Versions -or $Versions[$id] -isnot [string] -or $Versions[$id] -notmatch $versionPattern) {
+            throw "Missing or invalid pinned version for '$id'."
+        }
+    }
+}
+
+function Write-WorkerIdentity {
+    <#
+    .SYNOPSIS
+    Records the process to check before a pending synchronization lock can be released.
+    #>
+    param([string] $WorkDirectory)
+
+    $process = Get-Process -Id $PID
+    $identityPath = Join-Path $WorkDirectory 'worker.pid'
+    "$PID $($process.StartTime.ToUniversalTime().Ticks)" | Set-Content -LiteralPath "$identityPath.tmp" -Encoding utf8
+    Move-Item -LiteralPath "$identityPath.tmp" -Destination $identityPath
+}
+
 function Invoke-PackageUpgrade {
     <#
     .SYNOPSIS
     Runs `winget upgrade` for one exact package ID and logs its output.
     .PARAMETER Id
     The validated winget package ID.
+    .PARAMETER Version
+    The exact pinned version, or an empty value for the normal upgrade mode.
     .PARAMETER LogPath
     The UTF-8 log file that receives the winget output.
     .OUTPUTS
@@ -157,6 +201,7 @@ function Invoke-PackageUpgrade {
     #>
     param(
         [Parameter(Mandatory)] [string] $Id,
+        [string] $Version,
         [Parameter(Mandatory)] [string] $LogPath
     )
 
@@ -165,6 +210,10 @@ function Invoke-PackageUpgrade {
         'upgrade', '--id', $Id, '--exact', '--silent',
         '--disable-interactivity', '--accept-source-agreements', '--accept-package-agreements'
     )
+    if ($Version) {
+        $wingetArguments += '--version', $Version, '--source', 'winget'
+    }
+    $PSNativeCommandUseErrorActionPreference = $false
     & $winget @wingetArguments *>&1 | Out-File -LiteralPath $LogPath -Encoding utf8
     $exitCodeText = ConvertTo-ExitCodeText -ExitCode $LASTEXITCODE
     return [pscustomobject]@{
@@ -180,6 +229,8 @@ function Invoke-UpgradeBatch {
     Upgrades packages sequentially and records the results after each package.
     .PARAMETER Ids
     The validated package IDs to upgrade.
+    .PARAMETER Versions
+    The validated pinned versions by ID, when specified.
     .PARAMETER WorkDirectory
     The directory that receives one log file per package and the result file.
     .OUTPUTS
@@ -190,6 +241,7 @@ function Invoke-UpgradeBatch {
     #>
     param(
         [Parameter(Mandatory)] [string[]] $Ids,
+        [System.Collections.IDictionary] $Versions,
         [Parameter(Mandatory)] [string] $WorkDirectory
     )
 
@@ -202,9 +254,12 @@ function Invoke-UpgradeBatch {
         $results = [Collections.Generic.List[object]]::new()
         foreach ($id in $Ids) {
             Write-Host "upgrading $id"
-            $results.Add((Invoke-PackageUpgrade -Id $id -LogPath (Join-Path $WorkDirectory "$id.log")))
+            $version = if ($null -ne $Versions) { $Versions[$id] }
+            $results.Add((Invoke-PackageUpgrade -Id $id -Version $version -LogPath (Join-Path $WorkDirectory "$id.log")))
+            $resultPath = Join-Path $WorkDirectory $resultFileName
             ConvertTo-Json -InputObject $results.ToArray() -Depth 3 |
-                Set-Content -LiteralPath (Join-Path $WorkDirectory $resultFileName) -Encoding utf8
+                Set-Content -LiteralPath "$resultPath.tmp" -Encoding utf8
+            Move-Item -LiteralPath "$resultPath.tmp" -Destination $resultPath -Force
         }
         return $results.ToArray()
     }
@@ -227,10 +282,21 @@ function Invoke-ElevatedWorker {
     param([Parameter(Mandatory)] [string] $RequestPath)
 
     $workDirectory = Split-Path -Parent $RequestPath
+    Write-WorkerIdentity -WorkDirectory $workDirectory
     try {
-        $request = Get-Content -LiteralPath $RequestPath -Raw -Encoding utf8 | ConvertFrom-Json
-        $ids = Get-NormalizedPackageIds -RawPackageIds @($request.packageIds)
-        Invoke-UpgradeBatch -Ids $ids -WorkDirectory $workDirectory | Out-Null
+        $request = Get-Content -LiteralPath $RequestPath -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
+        $ids = Get-NormalizedPackageIds -RawPackageIds @($request['packageIds'])
+        $versions = $request['versions']
+        if ($request.Contains('versions')) {
+            Assert-PinnedVersions -Ids $ids -Versions $versions
+        }
+    }
+    catch {
+        Set-Content -LiteralPath (Join-Path $workDirectory $workerErrorFileName) -Value ($_ | Out-String) -Encoding utf8
+        exit 2
+    }
+    try {
+        Invoke-UpgradeBatch -Ids $ids -Versions $versions -WorkDirectory $workDirectory | Out-Null
     }
     catch {
         Set-Content -LiteralPath (Join-Path $workDirectory $workerErrorFileName) -Value ($_ | Out-String) -Encoding utf8
@@ -244,6 +310,8 @@ function Start-ElevatedWorker {
     Starts this script elevated for the given IDs and waits for it to exit.
     .PARAMETER Ids
     The validated package IDs.
+    .PARAMETER Versions
+    The validated pinned versions by ID, when specified.
     .PARAMETER WorkDirectory
     The directory shared with the worker for the request, results, and logs.
     .NOTES
@@ -251,11 +319,16 @@ function Start-ElevatedWorker {
     #>
     param(
         [Parameter(Mandatory)] [string[]] $Ids,
+        [System.Collections.IDictionary] $Versions,
         [Parameter(Mandatory)] [string] $WorkDirectory
     )
 
     $requestPath = Join-Path $WorkDirectory $requestFileName
-    ConvertTo-Json -InputObject @{ packageIds = @($Ids) } |
+    $request = @{ packageIds = @($Ids) }
+    if ($null -ne $Versions) {
+        $request['versions'] = $Versions
+    }
+    ConvertTo-Json -InputObject $request |
         Set-Content -LiteralPath $requestPath -Encoding utf8
 
     # Start-Process joins the argument list with spaces and does not quote it,
@@ -276,21 +349,51 @@ if ($PSCmdlet.ParameterSetName -eq 'Worker') {
 
 try {
     $ids = Get-NormalizedPackageIds -RawPackageIds $PackageId
+    $versions = $null
+    if ($PSBoundParameters.ContainsKey('VersionManifest')) {
+        $manifest = Get-Content -LiteralPath $VersionManifest -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
+        $versions = @{}
+        foreach ($id in $ids) {
+            # An ambiguous ID cannot select a version for an elevated command.
+            $packages = @($manifest.Sources.Packages | Where-Object { $_.PackageIdentifier -eq $id })
+            if ($packages.Count -ne 1) {
+                throw "Expected exactly one manifest entry for '$id'."
+            }
+            $versions[$id] = $packages[0]['Version']
+        }
+        Assert-PinnedVersions -Ids $ids -Versions $versions
+    }
 }
 catch {
     Write-Error -Message $_.Exception.Message -ErrorAction Continue
     exit 2
 }
 
-$workDirectoryName = 'winget-upgrade-{0:yyyyMMdd-HHmmss}-{1}' -f (Get-Date), [IO.Path]::GetRandomFileName().Replace('.', '')
-$workDirectory = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) $workDirectoryName)).FullName
+try {
+    if ($PSBoundParameters.ContainsKey('WorkDirectory')) {
+        $directory = Get-Item -LiteralPath $WorkDirectory
+        if (-not $directory.PSIsContainer -or @(Get-ChildItem -LiteralPath $directory.FullName -Force).Count -ne 0) {
+            throw 'The supplied work directory must be empty.'
+        }
+        $WorkDirectory = $directory.FullName
+    }
+    else {
+        $workDirectoryName = 'winget-upgrade-{0:yyyyMMdd-HHmmss}-{1}' -f (Get-Date), [IO.Path]::GetRandomFileName().Replace('.', '')
+        $WorkDirectory = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) $workDirectoryName)).FullName
+    }
+}
+catch {
+    Write-Error -Message "Cannot use the upgrade work directory: $($_.Exception.Message)" -ErrorAction Continue
+    exit 2
+}
 
 $workerErrorPath = Join-Path $workDirectory $workerErrorFileName
 if (Test-IsAdministrator) {
     # Record an error the same way the elevated worker does, so the summary below
     # still reports the packages that finished.
     try {
-        Invoke-UpgradeBatch -Ids $ids -WorkDirectory $workDirectory | Out-Null
+        Write-WorkerIdentity -WorkDirectory $workDirectory
+        Invoke-UpgradeBatch -Ids $ids -Versions $versions -WorkDirectory $workDirectory | Out-Null
     }
     catch {
         Set-Content -LiteralPath $workerErrorPath -Value ($_ | Out-String) -Encoding utf8
@@ -298,7 +401,7 @@ if (Test-IsAdministrator) {
 }
 else {
     try {
-        Start-ElevatedWorker -Ids $ids -WorkDirectory $workDirectory
+        Start-ElevatedWorker -Ids $ids -Versions $versions -WorkDirectory $workDirectory
     }
     catch {
         Write-Error -Message "Elevated upgrade did not start: $($_.Exception.Message). Logs: $workDirectory" -ErrorAction Continue

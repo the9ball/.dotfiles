@@ -71,6 +71,13 @@ repos:
         stages: [manual]
         pass_filenames: false
         files: '^(scripts/(ci-gitleaks-range|test-ci-gitleaks-range)\.sh|\.pre-commit-config\.yaml)$'
+      - id: test-winget-versions
+        name: Pinned winget version regression
+        language: system
+        entry: bash scripts/test-winget-versions.sh
+        stages: [pre-commit]
+        pass_filenames: false
+        files: '^(scripts/(winget-versions|test-winget-versions)\.sh|\.pre-commit-config\.yaml)$'
       - id: all-files-pre-push
         name: Full repository checks before push
         language: system

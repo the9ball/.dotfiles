@@ -25,6 +25,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Check pinned winget versions when the manifest changes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: bash scripts/winget-versions.sh check-if-changed "$GITHUB_EVENT_NAME" "$BEFORE_SHA" "$GITHUB_SHA"
+
       # Reuse aqua and the CI tools so a GitHub Releases outage does not fail
       # CI. The key changes with the aqua version or any package definition.
       - name: Restore aqua cache
@@ -157,6 +164,8 @@ jobs:
           & pwsh -NoProfile -File tests/docker-ssh-bootstrap-diagnostics.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & pwsh -NoProfile -File tests/windows-psmux-startup-guards.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & pwsh -NoProfile -File tests/dotfiles-sync-winget-operation.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # Retain only the inert executable for a separately recorded Codex subprocess probe.
       - name: Upload synthetic harness

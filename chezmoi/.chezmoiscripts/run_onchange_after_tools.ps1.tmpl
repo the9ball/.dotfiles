@@ -48,10 +48,56 @@ if ($pythonCheckExitCode -ne 0 -or $installedPyYamlVersion -ne $expectedPyYamlVe
     }
 }
 
-$winget = (Get-Command winget -ErrorAction Stop).Source
-& $winget import --import-file $wingetConfig --no-upgrade --ignore-unavailable --accept-source-agreements --accept-package-agreements --disable-interactivity
-if ($LASTEXITCODE -ne 0) {
-    throw "winget import failed (exit code: $LASTEXITCODE)"
+$wingetLockDirectory = Join-Path $env:LOCALAPPDATA 'dotfiles-sync'
+$wingetLockPath = Join-Path $wingetLockDirectory 'winget-operation.lock'
+$operationId = [guid]::NewGuid().ToString()
+$lockStream = $null
+$lockAcquired = $false
+try {
+    $null = [IO.Directory]::CreateDirectory($wingetLockDirectory)
+    $owner = Get-Process -Id $PID
+    $lockRecord = @{
+        OperationId = $operationId
+        Kind = 'tools'
+        ProcessId = $PID
+        StartTimeUtcTicks = $owner.StartTime.ToUniversalTime().Ticks
+        StepDirectory = $repoRoot
+    } | ConvertTo-Json -Compress
+    # CreateNew arbitrates with both background and foreground sync operations.
+    $lockStream = [IO.File]::Open($wingetLockPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    $lockBytes = [Text.Encoding]::UTF8.GetBytes($lockRecord)
+    $lockStream.Write($lockBytes, 0, $lockBytes.Length)
+    $lockStream.Flush()
+    $lockAcquired = $true
+}
+catch {
+    Write-Warning "Skipping winget import because the operation lock could not be acquired: $wingetLockPath ($_)"
+}
+finally {
+    if ($lockStream) { $lockStream.Dispose() }
+}
+
+if ($lockAcquired) {
+    try {
+        $winget = (Get-Command winget -ErrorAction Stop).Source
+        $importFile = $wingetConfig
+        & $winget import --import-file $importFile --no-upgrade --ignore-unavailable --accept-source-agreements --accept-package-agreements --disable-interactivity
+        if ($LASTEXITCODE -ne 0) {
+            throw "winget import failed (exit code: $LASTEXITCODE)"
+        }
+    }
+    finally {
+        try {
+            $currentLock = Get-Content -LiteralPath $wingetLockPath -Raw | ConvertFrom-Json
+            if ($currentLock.OperationId -ne $operationId) {
+                throw 'The operation ID changed.'
+            }
+            Remove-Item -LiteralPath $wingetLockPath
+        }
+        catch {
+            Write-Warning "The tools operation did not release the winget lock: $wingetLockPath ($_)"
+        }
+    }
 }
 
 $prek = (Get-Command prek -ErrorAction Stop).Source

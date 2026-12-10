@@ -1,0 +1,167 @@
+#requires -Version 7.4
+<#
+.SYNOPSIS
+Exercises dotfiles-sync winget helpers with isolated file and process fixtures.
+#>
+$ErrorActionPreference = 'Stop'
+$repositoryDirectory = Split-Path -Parent $PSScriptRoot
+. (Join-Path $repositoryDirectory 'link-targets/agents/skills/dotfiles-sync/scripts/WingetOperation.ps1')
+
+<#
+.SYNOPSIS
+Fails the regression run when an observed value differs from its expected value.
+#>
+function Assert-Equal($Expected, $Actual, [string] $Case) {
+    if ($Actual -cne $Expected) { throw "$($Case): expected '$Expected', got '$Actual'." }
+}
+
+<#
+.SYNOPSIS
+Checks the normalized version format, all alignment classes, and confirmation after updating.
+#>
+function Test-WingetAlignment([string] $Directory) {
+    Assert-Equal '2.42.6.0' (ConvertTo-WingetVersion '2.42.6').ToString() 'Three-part normalization'
+    Assert-Equal '3.2.0.0' (ConvertTo-WingetVersion '3.02').ToString() 'Two-part normalization'
+    Assert-Equal $null (ConvertTo-WingetVersion '7') 'One-component version'
+    Assert-Equal $null (ConvertTo-WingetVersion '1.2147483648') 'Version component overflow'
+    $exportPath = Join-Path $Directory 'export.json'
+    @'
+{"Sources":[{"Packages":[
+  {"PackageIdentifier":"Test.Match","Version":"2.42.6.0"},
+  {"PackageIdentifier":"Test.Upgrade","Version":"1.2"},
+  {"PackageIdentifier":"Test.Ahead","Version":"3.0"},
+  {"PackageIdentifier":"Test.Invalid","Version":"2.3-beta"},
+  {"PackageIdentifier":"Test.Duplicate","Version":"1.0"},
+  {"PackageIdentifier":"Test.Duplicate","Version":"2.0"},
+  {"PackageIdentifier":"Test.Unconfirmed","Version":"1.0"}
+]}]}
+'@ | Set-Content -LiteralPath $exportPath
+    $cases = [ordered]@{
+        'Test.Match' = 'Match'
+        'Test.Upgrade' = 'Upgrade'
+        'Test.Ahead' = 'Ahead'
+        'Test.Invalid' = 'Unknown'
+        'Test.Missing' = 'Unknown'
+        'Test.Duplicate' = 'Unknown'
+    }
+    $packages = foreach ($packageId in ($cases.Keys + @('Test.Unconfirmed'))) {
+        [pscustomobject]@{ PackageIdentifier = $packageId; Version = '2.42.6' }
+    }
+    $installed = Read-WingetExport $exportPath
+    $classified = @(Get-WingetAlignment $packages $cases.Keys $installed)
+    Assert-Equal $cases.Count $classified.Count 'Confirmed packages only'
+    foreach ($row in $classified) {
+        Assert-Equal $cases[$row.PackageId] $row.Classification $row.PackageId
+    }
+
+    $target = $classified | Where-Object Classification -eq 'Upgrade'
+    $resultPath = Join-Path $Directory 'result.json'
+    '[{"PackageId":"Test.Upgrade","Status":"BlockedByPin","ExitCode":"0x8A150068"}]' | Set-Content -LiteralPath $resultPath
+    Set-WingetAlignmentResults @($target) @{ 'Test.Upgrade' = '1.2.0' } $resultPath
+    Assert-Equal 'NotReached' $target.Result 'Pin prevented reaching the target'
+    Assert-Equal 'BlockedByPin' $target.UpgradeStatus 'Pin status is preserved'
+    '[{"PackageId":"Test.Upgrade","Status":"Failed","ExitCode":"0x8A150109"}]' | Set-Content -LiteralPath $resultPath
+    Set-WingetAlignmentResults @($target) @{} $resultPath
+    Assert-Equal 'NotReached' $target.Result 'Missing version after update'
+    Assert-Equal 'RebootRequired' $target.UpgradeStatus 'Reboot reason is distinct'
+    Set-WingetAlignmentResults @($target) @{ 'Test.Upgrade' = '2.42.6.0' } $resultPath
+    Assert-Equal 'Reached' $target.Result 'Normalized match after update'
+}
+
+<#
+.SYNOPSIS
+Checks exclusive acquisition, operation ownership, and outcome-before-release.
+#>
+function Test-WingetLock([string] $Directory) {
+    $lockPath = Join-Path $Directory 'lock.json'
+    $firstId = [guid]::NewGuid().ToString()
+    $otherId = [guid]::NewGuid().ToString()
+    $outcomePath = Join-Path $Directory "$firstId.exit"
+    Assert-Equal 'acquired' (Enter-WingetOperation $lockPath 'import' $firstId $Directory) 'Take the first lock'
+    $lockHash = (Get-FileHash -LiteralPath $lockPath).Hash
+    $record = Get-Content -LiteralPath $lockPath -Raw | ConvertFrom-Json
+    Assert-Equal $firstId $record.OperationId 'Recorded operation'
+    Assert-Equal $PID $record.ProcessId 'Recorded owner'
+    Assert-Equal $Directory $record.StepDirectory 'Recorded step directory'
+    $secondAttempt = Enter-WingetOperation $lockPath 'query' $otherId $Directory 3>$null
+    Assert-Equal 'not-run' $secondAttempt 'Refuse double acquisition while the holder is alive'
+    Assert-Equal $lockHash (Get-FileHash -LiteralPath $lockPath).Hash 'Second acquisition leaves the lock intact'
+    Exit-WingetOperation $lockPath $firstId $outcomePath 3>$null
+    Assert-Equal $true (Test-Path -LiteralPath $lockPath) 'Leave the lock until an outcome exists'
+    Write-WingetOutcome $outcomePath '0'
+    Assert-Equal '0' (Get-Content -LiteralPath $outcomePath) 'Recorded outcome'
+    Exit-WingetOperation $lockPath $otherId $outcomePath 3>$null
+    Assert-Equal $true (Test-Path -LiteralPath $lockPath) 'An unrelated operation cannot release the lock'
+    Assert-Equal $lockHash (Get-FileHash -LiteralPath $lockPath).Hash 'Wrong-ID release leaves the lock intact'
+    Exit-WingetOperation $lockPath $firstId $outcomePath
+    Assert-Equal $false (Test-Path -LiteralPath $lockPath) 'The operation releases its own lock'
+}
+
+<#
+.SYNOPSIS
+Checks reports for live, ended, and unknown owners and elevated workers without launching processes.
+#>
+function Test-WingetPendingReport([string] $Directory) {
+    $lockPath = Join-Path $Directory 'pending.json'
+    $operationId = [guid]::NewGuid().ToString()
+    $otherId = [guid]::NewGuid().ToString()
+    $owner = Get-Process -Id $PID
+    $record = @{
+        Kind = 'query'
+        OperationId = $operationId
+        ProcessId = $PID
+        StartTimeUtcTicks = $owner.StartTime.ToUniversalTime().Ticks
+        StepDirectory = $Directory
+    }
+    $record | ConvertTo-Json | Set-Content -LiteralPath $lockPath
+    $live = @(Show-PendingWingetOperation $lockPath -ListProcesses {} 3>&1)
+    Assert-Equal 'not-run' $live[-1] 'Live owner response'
+    Assert-Equal $true (($live -join ' ') -match '\(alive\)') 'Live owner report'
+
+    $record.StartTimeUtcTicks--
+    $record | ConvertTo-Json | Set-Content -LiteralPath $lockPath
+    Write-WingetOutcome (Join-Path $Directory "$operationId.exit") 'completed'
+    Write-WingetOutcome (Join-Path $Directory "$otherId.exit") 'unrelated-outcome'
+    $ended = @(Show-PendingWingetOperation $lockPath -ListProcesses {} 3>&1)
+    Assert-Equal 'pending' $ended[-1] 'Ended owner response'
+    Assert-Equal $true (($ended -join ' ') -match 'Recorded outcome: completed') 'Only the matching outcome is reported'
+    Assert-Equal $false (($ended -join ' ') -match 'unrelated-outcome') 'Ignore another operation outcome'
+    Assert-Equal $true (Test-Path -LiteralPath $lockPath) 'No automatic reclamation'
+
+    $record.Kind = 'align'
+    $record | ConvertTo-Json | Set-Content -LiteralPath $lockPath
+    $unreadable = @(Show-PendingWingetOperation $lockPath -ListProcesses {} 3>&1)
+    Assert-Equal 'pending' $unreadable[-1] 'Unreadable elevated worker response'
+    Assert-Equal $true (($unreadable -join ' ') -match 'Elevated worker: unknown \(treated as alive\)') 'Unreadable worker is assumed alive'
+    Assert-Equal $false (($unreadable -join ' ') -match 'manual release') 'Unreadable worker prevents manual release advice'
+
+    $workerId = $PID + 1
+    "$workerId $($record.StartTimeUtcTicks)" | Set-Content -LiteralPath (Join-Path $Directory 'worker.pid')
+    # Simulate a visible worker whose process identity cannot be inspected.
+    $readProcess = {
+        param($processId)
+        if ($processId -eq $workerId) { throw [UnauthorizedAccessException]::new('Start time denied') }
+        Get-Process -Id $processId -ErrorAction Stop
+    }
+    $denied = @(Show-PendingWingetOperation $lockPath -ReadProcess $readProcess -ListProcesses {} 3>&1)
+    Assert-Equal 'pending' $denied[-1] 'Worker access denied response'
+    Assert-Equal $true (($denied -join ' ') -match 'Elevated worker: unknown \(treated as alive\)') 'Worker access denied is assumed alive'
+    Assert-Equal $false (($denied -join ' ') -match 'manual release') 'Worker access denied prevents manual release advice'
+}
+
+$temporaryDirectory = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+$fixtureRoot = [IO.Path]::GetFullPath((Join-Path $temporaryDirectory ('dotfiles-winget-' + [guid]::NewGuid().ToString('N'))))
+if (-not $fixtureRoot.StartsWith((Join-Path $temporaryDirectory 'dotfiles-winget-'), [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Fixture must stay inside the OS temporary directory.'
+}
+$null = New-Item -ItemType Directory -Path $fixtureRoot
+try {
+    Test-WingetAlignment $fixtureRoot
+    Write-Output 'PASS winget version normalization, classification and reach'
+    Test-WingetLock $fixtureRoot
+    Write-Output 'PASS winget lock acquisition, ownership and release'
+    Test-WingetPendingReport $fixtureRoot
+    Write-Output 'PASS winget pending reports and conservative worker liveness'
+} finally {
+    Remove-Item -LiteralPath $fixtureRoot -Recurse -Force
+}

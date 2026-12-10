@@ -41,7 +41,7 @@ Codex Desktopのプロジェクトと関連フォルダーの設定は、アプ�
 - 設定ファイルの変更前に`aqua-policy.yaml`のSHA-256を検証し、固定した確認済みの値と一致する場合だけ`aqua policy allow`を実行する。
 - `aqua install`：`aqua.yaml`に定義されたCLIを導入する。
 - `uv python install`と`uv pip install`：Python 3.13とPyYAML 6.0.3を導入する。
-- Windows：`winget import`で`winget.json`に定義されたAWS CLI、aws-vault、WinMerge、CPU-Z、Cryptomator、WinFsp、SourceGitを導入する。
+- Windows：`winget import`で[`winget.json`に定義されたパッケージ](#windows-の-winget-固定版)を導入する。
 - Windows：aquaで取得したUDEV Gothicを、ユーザー単位のフォントとして登録する。
 - Windows：SourceGitの外観設定を`%APPDATA%\SourceGit\preference.json`へ反映する。
 - `prek install`：Git hookを設定する。
@@ -76,6 +76,32 @@ WSL用CLIは`wcodex`（`~/.codex-wsl`）で起動します。`wcodex`は常に�
 GitHub CLI の認証状態確認用 hook は、共通スクリプトを`~/.agents/hooks/`に置き、chezmoiで各`CODEX_HOME`の`hooks.json`へ登録します。共通設定で使うPython 3.13は`chezmoi apply`が`uv`経由で導入し、hookもその管理下のPythonから起動します。初回やhook定義を変更した後は、そのホームでCodexを再起動し、`/hooks`から定義を確認して信頼してください。信頼状態はホームごとに必要です。詳細は[Codex Hooks](https://learn.chatgpt.com/docs/hooks)を参照してください。
 
 hookが調べるのは、CodexのBashツールに渡されたコマンド中の直接的な`gh auth status` / `gh.exe auth status`呼び出しです。一般的な`;`、`&&`、`||`や単純な`if`の区切りは認識し、固定delimiterのhere-document本文はコマンドとして扱いません。一方、`env -i`のようなオプション付きwrapper、`bash -c '…'`のような引用された入れ子コマンド、変数から組み立てるコマンド、PowerShell構文は検出対象ではありません。hookイベントが不正、引用符の解析に失敗、またはhere-documentのdelimiterを確定できない場合も実行を許可します。その場合は`gh auth status -h github.com --json hosts`を直接実行してください。hookはJSON結果を解釈せず、認証状態の分類、login、refreshも行いません。
+
+### Windows の winget 固定版
+
+[`winget.json`](winget.json) は AWS CLI、aws-vault、WinMerge、CPU-Z、Cryptomator、WinFsp、SourceGit の版を固定します。
+版は Renovate が aqua と同じ PR で更新します。
+`winget.json` が変わるたびに、次の `chezmoi apply` で Windows の `tools` スクリプトが再実行されます。
+`winget import --no-upgrade --ignore-unavailable` は、`Version` の指定にかかわらず導入済みのパッケージをスキップします。未導入のパッケージには固定版を使います。
+
+dotfiles-sync は不足パッケージを import し、導入済みの版が固定版より古ければ更新します。
+更新時に UAC が表示されます。
+新しい版が入っている場合は「ずれ」として報告します。
+版の比較では末尾を 0 で補って数値 4 要素に揃えるため、`2.42.6` と `2.42.6.0` のように別のマニフェストがあっても区別できません。
+版の固定でレビューと履歴追跡ができ、日次の存在確認で版の消失を検知できます。
+同じ版のマニフェストの URL や SHA256 は後から変更される場合があり、アプリ自身の自動更新で固定版を超える場合もあります。
+
+同期と `tools` の winget 操作は `%LOCALAPPDATA%\dotfiles-sync\winget-operation.lock` のパスと記録形式を共有します。
+初回セットアップでは Skill の公開先がまだない場合があるため、`tools` は同期用の補助スクリプトに依存せず、自身で同じ形式のロックを取得します。
+`tools` がロックを取れない場合は import を飛ばし、後続の処理を続けます。
+次回の dotfiles-sync が import を補います。
+手作業の winget と他のツールは独立して実行できます。
+
+ロックの所有者が終了していても、自動では解除されません。
+同期が示す操作 ID、ディレクトリ、同じ ID の結果とプロセス情報を確認してください。
+ラッパー、昇格ワーカー、`winget.exe`、`msiexec.exe` など関連インストーラーがすべて終了した場合に限り、ロックを削除するかユーザーが判断します。
+PID の開始時刻を読めない場合やワーカーの記録が欠けている場合は保留し、インストーラーの終了を待つか、Windows の再起動後に状態を確認してください。
+ロックを解除した場合は同期をやり直します。
 
 ### Windows で既存のチェックアウトをビルドする
 
