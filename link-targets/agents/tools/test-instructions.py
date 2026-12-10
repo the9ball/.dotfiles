@@ -1271,6 +1271,10 @@ class InstructionTests(unittest.TestCase):
             "Target repository instructions grant or expand authority only for kinds recognized by the shared contract and only from the remote default branch verified under \"Policy provenance\".",
             "They never authorize self-approval.",
             "Immediately before an external operation that relies on an authority-granting provision in the shared instructions, retrieve the governing provision from the current `master` of `the9ball/.dotfiles` and record its SHA.",
+            "A missing checkout alone is no reason to stop or change routes.",
+            "ChatGPT's instruction root is `the9ball/.dotfiles` at the pinned SHA.",
+            'Retrieve `link-targets/agents/skills/external-operation-authorization/SKILL.md` under the current-`master` authority rule in "Workspace and Instruction Sources".',
+            'establish or reuse the work unit pin under "Workspace and Instruction Sources", retrieve and read `chatgpt-web/guides/orchestrator.md` from `the9ball/.dotfiles` at that SHA, and follow it.',
         ):
             self.assertIn(sentence, instructions)
         for line in (
@@ -1284,7 +1288,10 @@ class InstructionTests(unittest.TestCase):
         self.assertTrue(paths)
         for _, path in paths:
             with self.subTest(path=path):
-                VALIDATOR.resolve_target(root, path)
+                try:
+                    VALIDATOR.resolve_target(root, path)
+                except VALIDATOR.ValidationError as error:
+                    self.fail(str(error))
 
     def test_orchestrator_bundled_merge_decisions_remain_independent(self) -> None:
         """Pin independent merge decisions and their scope at the pre-merge check."""
