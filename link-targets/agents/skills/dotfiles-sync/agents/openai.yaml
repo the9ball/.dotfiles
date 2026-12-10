@@ -1,7 +1,7 @@
 interface:
   display_name: "dotfiles同期"
-  short_description: "masterを最新にし、依頼時はRenovateでaquaを更新してchezmoi applyまで行う"
-  default_prompt: "Use $dotfiles-sync to fast-forward master, run Renovate for aqua packages, wait for any resulting PR to merge, and apply chezmoi changes I approve."
+  short_description: "masterを最新化し、依頼時はRenovateでaquaを更新、chezmoiを適用し、Windowsでは不足wingetを導入"
+  default_prompt: "Use $dotfiles-sync to fast-forward master, run Renovate for aqua packages, wait for any resulting PR to merge, apply chezmoi changes I approve, and on Windows install any missing winget.json packages."
 
 policy:
   allow_implicit_invocation: true
