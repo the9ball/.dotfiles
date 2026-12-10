@@ -57,6 +57,15 @@ When changing or redesigning this contract itself, refer to the non-runtime Desi
 - Review comments and review threads are treated as separate resources. Hiding a comment and resolving a thread are not treated as alternatives to each other.
 - Before attempting to Hide a review comment or Resolve a review thread, ensure that the subject ID, current state, and body can be read back via the standard route you choose. If read-back capability is unavailable or unverifiable, stop as `NEEDS_EVIDENCE` and do not attempt the operation.
 
+### Issue Artifacts
+
+- For `gh api`, send the `X-GitHub-Api-Version` header with a version that supports the Issue Artifacts endpoint. Identify a version by repository, Issue or PR number, Artifact number, and version number. On a pull request, the API supports Artifact creation, reads, and updates. The Artifact has no web page (`html_url` is null), so identify it by that resource identity.
+- The endpoint rejects `If-Match` on updates with HTTP 400, so there is no concurrency control. Read the latest version immediately before updating and stop if it differs from the intended source version.
+- After an update, read back the body and history. Verify the version increased by exactly one, the immediately preceding version is the one used as the source, and older versions remain retrievable. Stop if an unexpected update is detected.
+- Under `external-operation-authorization` "Published artifact modification (provisional)", treat a revision as append-equivalent only after read-back confirms older versions remain retrievable. If that cannot be confirmed after an update, apply "Consumption state and retry" in that Skill, stop and report to the user, and send no further update or replacement Artifact. Version or Artifact deletion follows that Skill's "Exceptions" and requires explicit instructions.
+- For Issue Artifact body comparison only, normalize CRLF to LF on both sides because the server can store LF as CRLF. Preserve every other whitespace character and leave the original body intact.
+- Permission, authentication, sandbox, and access failures stop under "Diagnosing access failure" and the shared kernel's "Permission errors and alternatives", without switching routes or using this fallback. If the Artifact route is confirmed unavailable (including registration or update failure, capacity, unsupported PRs, or retrieval failure outside the post-update stop above), share the full body in authorized numbered comments (such as `1/3`), each with the whole LF-normalized body SHA-256. The recipient concatenates the body segments in order and verifies the whole hash. After fallback, identify the authoritative copy for review by the ordered comment URLs and the whole LF-normalized SHA-256. If comments are unavailable, return a ready-to-post draft to the user. For uncertain write outcomes, apply `external-operation-authorization` "Consumption state and retry" before using any fallback. The Artifact capacity limit is unconfirmed.
+
 ### Pull Request template
 
 - When creating a pull request, respect the GitHub PR template provided by the repository.
