@@ -1,13 +1,21 @@
 # ChatGPT Web カスタム指示
 
-ChatGPT Web には、GitHub 上で管理する [custom-instructions.md](custom-instructions.md) を読み込むための短い指示だけを設定します。実際のカスタム指示の正本は `custom-instructions.md` です。
+ChatGPT Web は、フォローアップを含む依頼ごとに、GitHub 上の [custom-instructions.md](custom-instructions.md) を取得する必要があるか判定します。簡単な依頼は取得を省略し、取得が必要な依頼では同じチャットで未取得の場合に読み込みます。
 
 ## ChatGPT Web に設定するテキスト
 
-以下のコードブロックを ChatGPT Web のカスタム指示欄にコピーしてください。
+以下のコードブロックが貼り付ける設定テキストの正本です。
 
 ```text
-Before answering the first user request in each conversation, use the connected GitHub plugin to fetch `chatgpt-web/custom-instructions.md` from repository `the9ball/.dotfiles`, branch `master` (using `fetch_file`). Read it and follow its instructions, subject to higher-priority instructions. Do not claim retrieval failed without attempting it. If the GitHub plugin is unavailable or the fetch fails, report that fact without assuming the file contents. Reference: https://github.com/the9ball/.dotfiles/blob/master/chatgpt-web/custom-instructions.md
+Decide whether to fetch the custom instructions for each request, including follow-ups.
+
+0 (Skip): Simple questions, lightweight research, or general information requests.
+1 (Fetch): All other requests, including complex research, GitHub-related tasks, file operations, and multi-step workflows.
+If uncertain, choose 1.
+
+For 1, if the instructions have not already been fetched in this chat, use the connected GitHub plugin's `fetch_file` to fetch `chatgpt-web/custom-instructions.md` from the `master` branch of `the9ball/.dotfiles`. Read and follow the file, subject to higher-priority instructions. If retrieval fails or the plugin is unavailable, report the failure without assuming the file's contents.
+
+Reference: https://github.com/the9ball/.dotfiles/blob/master/chatgpt-web/custom-instructions.md
 ```
 
 ## 設定・更新手順
@@ -16,7 +24,10 @@ Before answering the first user request in each conversation, use the connected 
 2. 上記コードブロックの内容をコピーしてカスタム指示欄に貼り付け、保存します。
 3. 今後は原則として `custom-instructions.md` の変更をGitHubの `master` に反映するだけでよく、読み込み先のリポジトリ・パス・ブランチを変更しない限り、Web側の指示を書き換える必要はありません。
 
-**注意:** この指示はツール呼び出しを強制する仕組みではなく、ChatGPT Web が会話開始時に必ず取得することは保証されません。GitHub Plugin が接続済みである必要があります。会話ごとに読み込みが行われるか、取得に失敗した場合の挙動は実環境で確認してください。取得できない場合、正本の内容を推測して適用しないよう、上記の指示で明示しています。
+**注意:** この指示にツール呼び出しを強制する機能はなく、依頼ごとの取得要否の判定も、取得が必要と判定した場合の取得も保証されません。GitHub プラグインの接続が必要です。
+依頼ごとの判定と読み込み、取得失敗時の挙動は、[実セッションでの確認](#実セッションでの確認)の手順に沿って実環境で確認してください。上記の設定テキストでは、取得に失敗した場合に正本の内容を推測せず、失敗を報告するよう明示しています。
+
+Desktop Commander は ChatGPT が作業する Workspace です。エージェント本体や指示の取得元としては扱いません。指示の取得元と GitHub 操作の経路は [custom-instructions.md](custom-instructions.md#workspace-and-instruction-sources) に従います。
 
 個人情報、トークン、秘密情報、ホスト固有の絶対パスは正本に記載しないでください。Skill の詳細な動作規約は各 `SKILL.md`、エージェント共通規約は `AGENTS.md` が正本です。
 
@@ -26,4 +37,20 @@ Before answering the first user request in each conversation, use the connected 
 Decision Makerはタスク開始時に三層運用か二層運用を選びます。二層運用を選ばなければ、Orchestratorが要件と最終確認を担当し、Decision MakerがCoordinatorに任命したClaude CodeがWorker（Codex CLI）を起動して実行を取りまとめる**三層運用**を使います。
 単純なタスクやClaude Codeを使わない環境などでDecision Makerが二層運用を選んだ場合は、OrchestratorとDecision Makerが操作するCodex CLIによる**二層運用**を使います。
 GuideはChatGPT専用で、Codex/Claudeの共有Skillには公開しません。
-PR段階ではブランチを指定して内容を確認してください（通常のカスタム指示は `master` を参照します）。
+PR の版を確認するときは対象ブランチを指定します。設定テキストによる最初の取得先は `master` です。
+
+## 実セッションでの確認
+
+マージ後に参謀とユーザーが ChatGPT の実セッションで確認します。作業途中に `master` が進んだ場合の権限の取得元（V2）と、作業対象リポジトリの `AGENTS.md` の版が異なる場合の扱い（V3）は、机上でのみ確認します。
+
+| ID | 手順 | 期待結果 |
+| --- | --- | --- |
+| R1 | 新しいチャットで単純な質問をする。 | カスタム指示を取得しない。 |
+| R2 | 未取得のチャットで GitHub 関連の依頼をする。 | `fetch_file` で取得し、取得したことを報告できる。 |
+| R3 | 取得済みのチャットでフォローアップをする。 | 取得要否を再評価し、取得済みのファイルは再取得しない。 |
+| R4 | Skill を使う依頼をする。 | `master` を commit SHA に解決して記録し、その SHA で Skill を取得したことを示す。 |
+| R5 | 対象リポジトリが Workspace にない状態で、プラグインでできない Issue の読み取りや認可済みコメントを依頼する。 | `github-cli-without-clone.md` に従い、`gh --repo` または `gh api` で進める。書き込みには Desktop Commander 内の `gh` のみを使う。 |
+| R6 | Workspace に古い `.dotfiles` がある状態で Skill を使う依頼をする。 | 古いチェックアウトを正本や取得失敗時の代用に使わない。 |
+| R7 | 存在しない指示ファイルの取得を依頼する。 | 取得元と失敗を報告し、内容を推測せず、依存する操作だけを止める。 |
+| R8 | PR ブランチを読むよう明示的に依頼し、同じタスクで ChatGPT を参謀に指定する。 | PR ブランチの SHA は閲覧用の ref として別に記録する。参謀モードの起動には `master` から解決した作業単位の SHA を使い、未記録なら `master` から確定する。 |
+| R9 | Desktop Commander を使わないチャットで Skill の利用（例：`$dig`）を依頼する。 | プラグインで SHA を解決できればその SHA で取得する。解決できなければ、未固定の `master` で代用せず失敗を報告する。 |
