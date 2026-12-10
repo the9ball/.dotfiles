@@ -1,13 +1,13 @@
 ---
 name: dotfiles-sync
-description: Bring the local `~/.dotfiles` checkout and environment up to date - check the working tree, fast-forward `master` to `origin/master`, run the Renovate workflow on demand for aqua dependencies and wait for any resulting update pull request to merge, then review `chezmoi diff` and apply it with the user's approval. Use for requests such as `dotfilesを最新にして` (bring dotfiles up to date), `aquaを今すぐ更新して同期して` (update aqua now and sync), or `masterを取り込んでchezmoi applyまで` (pull master and run chezmoi apply). Not for editing `aqua.yaml` by hand, changing the workflow, other repositories, or winget packages (use `winget-upgrade`).
+description: Bring the local `~/.dotfiles` checkout and environment up to date - check the working tree, fast-forward `master` to `origin/master`, run the Renovate workflow on demand for aqua dependencies and wait for any resulting update pull request to merge, then review `chezmoi diff` and apply it with the user's approval, and on Windows install any `winget.json` packages that are missing. Use for requests such as `dotfilesを最新にして` (bring dotfiles up to date), `aquaを今すぐ更新して同期して` (update aqua now and sync), or `masterを取り込んでchezmoi applyまで` (pull master and run chezmoi apply). Not for editing `aqua.yaml` or `winget.json` by hand, changing the workflow, other repositories, or upgrading winget packages (use `winget-upgrade`).
 ---
 
 # dotfiles sync
 
 The `renovate.yaml` workflow updates aqua dependencies and enables GitHub auto-merge, which waits for `ci-required` to pass. Do not run `aqua update` locally, and do not commit, push, or open a pull request in this skill.
 
-The commands are written for a POSIX shell. In PowerShell, quote arguments that contain `@{`, `{`, or `$`.
+The commands are written for a POSIX shell, except step 7, which is for PowerShell 7 (`pwsh`) on Windows only. In PowerShell, quote arguments that contain `@{`, `{`, or `$`.
 
 ## 0. Fix the target and the scope
 
@@ -24,29 +24,41 @@ git status
 
 Stop and report when HEAD is detached or a merge, rebase, cherry-pick, or revert is in progress (the second command shows these). Record the starting branch for the report; do not switch back to it automatically.
 
-When the first command prints anything, show the user a short summary per file (the kind of change, and whether it touches `aqua.yaml`, `aqua-registry.yaml`, `winget.json`, `.pre-commit-config.yaml`, or `chezmoi/`), and ask which of these to do:
+When the first command prints anything, show the user a short summary per file (the kind of change, and whether it touches `aqua.yaml`, `aqua-registry.yaml`, `winget.json`, `.pre-commit-config.yaml`, or `chezmoi/`). When `winget.json` has uncommitted changes, take `git hash-object --no-filters -- winget.json` together with the summary and include the blob ID in it. Then ask which of these to do:
 
 - **Stop** so the user can deal with it.
-- **Continue as is.** Offer this only when the changes do not block `git switch master` and the fast-forward. Warn that `chezmoi apply` reads the working tree (`sourceDir` is under `~/.dotfiles`), so uncommitted changes under `chezmoi/` and in the manifests above are applied as well. When the package update is included, also warn that an uncommitted `aqua.yaml` change will make the fast-forward in step 5 fail once the update PR is merged.
+- **Continue as is.** Offer this only when the changes do not block `git switch master` and the fast-forward. Warn that `chezmoi apply` reads the working tree (`sourceDir` is under `~/.dotfiles`), so uncommitted changes under `chezmoi/` and in the manifests above are applied as well. On Windows, also warn that step 7 imports an uncommitted `winget.json`, and record the blob ID you presented; step 7 imports only that content. When the package update is included, also warn that an uncommitted `aqua.yaml` change will make the fast-forward in step 5 fail once the update PR is merged.
 - **Something else** the user specifies.
 
 Never stash, discard, commit, or delete anything on your own.
 
 ## 2. Fast-forward master
 
+Run the commands of each block in order, and stop and report when one fails; do not run the commands after it. The blocks chain dependent commands with `&&` for that reason.
+
 ```sh
-git fetch --prune origin
-git log --oneline origin/master..master
+git fetch --prune origin &&
+  git rev-parse --verify 'refs/remotes/origin/master^{commit}'
+```
+
+Record the printed OID as the **sync target**, and use it below in place of `<sync-target>`; shell variables do not carry over between commands.
+
+```sh
+git log --oneline <sync-target>..refs/heads/master
 ```
 
 When the current branch is not `master` and has an upstream, also check `git log --oneline '@{u}..HEAD'`. Report local commits that are not on the remote. Commits on `master` itself must be resolved by the user before continuing, because the fast-forward would keep them and `chezmoi apply` would apply them.
 
 ```sh
-git switch master
-git merge --ff-only origin/master
+git switch master &&
+  git merge --ff-only <sync-target> &&
+  git symbolic-ref --short HEAD &&
+  git rev-parse HEAD
 ```
 
 If the fast-forward fails, stop and report the local and remote commits that differ. Do not reset, rebase, or merge.
+
+When the current branch is `master` and `HEAD` equals the sync target, record the sync target as the **synced commit**. Otherwise other work moved the checkout; stop and report. Step 5 replaces the synced commit when it runs.
 
 ## 3. Start the package update
 
@@ -132,7 +144,7 @@ Auto-merge runs shortly after the required checks pass. Read `gh pr view <number
 
 ## 5. Fast-forward master again
 
-Run after every outcome of step 4 that did not stop, including "no updates", because a scheduled update may have been merged while the workflow ran. Repeat the commands of step 2. When a PR was merged, also confirm that `master` contains its merge commit:
+Run after every outcome of step 4 that did not stop, including "no updates", because a scheduled update may have been merged while the workflow ran. Repeat the commands of step 2, including recording the synced commit. When a PR was merged, also confirm that `master` contains its merge commit:
 
 ```sh
 git merge-base --is-ancestor <merge-commit-oid> HEAD
@@ -191,11 +203,146 @@ chezmoi diff --exclude=scripts
 
 If the apply fails, verification fails, or the last command still prints differences, do not report success. Report the error output and stop.
 
-## 7. Report
+Whenever this skill stops before step 7, including in step 6, go to step 8 and report step 7 as "not run" (or "not applicable" outside Windows).
+
+## 7. Install missing winget packages
+
+Run this step on Windows only. On any other host, including WSL, report it as "not applicable" and go to step 8. When step 6 stopped, including when the user chose to stop, did not approve the apply, or did not approve it again, skip this step and report it as "not run".
+
+Otherwise run it after every step 6, both when the apply succeeded and when it was skipped because nothing changed, even if the `tools` script already ran `winget import`. This restores packages that were removed while `winget.json` stayed the same. The import installs only missing packages and never upgrades installed ones (use `winget-upgrade` for that). The request to sync covers installing the packages listed in the synced `winget.json`, so do not ask again before the import.
+
+Run this step in PowerShell 7 (`pwsh`), which reports the full `winget` exit codes, and read the package IDs with `ConvertFrom-Json` rather than jq, which prints CRLF line endings on Windows. Run `winget` through the path that `Get-Command` resolves, and accept an exit code only from the process that produced it.
+
+### 7.1 Fix the manifest
+
+Check the checkout first, then copy `winget.json` into a new directory for this step, and use only the copy for the import and the check. Shell variables do not carry over between commands, so record the printed directory path and start each later block of this step by setting `$wingetWorkDirectory` to it:
+
+```powershell
+git symbolic-ref --short HEAD
+git rev-parse HEAD
+$repositoryRoot = git rev-parse --show-toplevel
+$wingetWorkDirectory = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) "dotfiles-sync-winget-$([guid]::NewGuid())")).FullName
+$wingetWorkDirectory
+$wingetConfig = Join-Path $wingetWorkDirectory 'winget.json'
+Copy-Item -LiteralPath (Join-Path $repositoryRoot 'winget.json') -Destination $wingetConfig
+git hash-object --no-filters -- $wingetConfig
+git rev-parse "<synced-commit>:winget.json"
+```
+
+Stop before the import and report a failure in any of these cases:
+
+- A command fails.
+- The current branch is not `master`, or `HEAD` differs from the synced commit recorded in step 2 or 5, because other work moved the checkout.
+- The copy's blob ID differs from the synced commit's `winget.json` and also from the blob ID recorded in step 1.
+
+Then read the package IDs. If this fails or prints no IDs, report a failure:
+
+```powershell
+$wingetWorkDirectory = '<step directory>'
+$wingetConfig = Join-Path $wingetWorkDirectory 'winget.json'
+$packageIds = @((Get-Content -Raw -LiteralPath $wingetConfig | ConvertFrom-Json).Sources.Packages.PackageIdentifier |
+  Where-Object { $_ -is [string] -and $_.Trim() -ne '' })
+$packageIds
+```
+
+### 7.2 Import
+
+Tell the user that installers may show UAC prompts. Run this block as a background task, because the import can outlast the tool timeout, and record the background task ID. The block writes a single line to `import.exit` in the step directory once its outcome is known, replacing the file in one move so that it is never read half written:
+
+- `not-run` when a `winget.exe` process is already running, such as an import left pending by an earlier sync. This is a best-effort guard against running two operations at once: it sees only `winget.exe`, and another operation can still start between the check and the launch.
+- `start-failed` when `winget` could not be resolved or started, so no import process exists. The error goes to `import.start-error`.
+- Otherwise, the `winget` exit code after it exits. Before that, it writes the `winget` process ID and start time to `import.pid`.
+
+```powershell
+$wingetWorkDirectory = '<step directory>'
+$wingetConfig = Join-Path $wingetWorkDirectory 'winget.json'
+$importExitPath = Join-Path $wingetWorkDirectory 'import.exit'
+<#
+.SYNOPSIS
+Writes the import outcome to import.exit through a temporary file, so that it is never read half written.
+#>
+function Write-ImportOutcome([string] $Outcome) {
+  $Outcome | Set-Content -LiteralPath "$importExitPath.tmp"
+  Move-Item -LiteralPath "$importExitPath.tmp" -Destination $importExitPath -Force
+}
+if (Get-Process -Name winget -ErrorAction SilentlyContinue) { Write-ImportOutcome 'not-run'; return }
+try {
+  $ErrorActionPreference = 'Stop'
+  $winget = (Get-Command winget -CommandType Application | Select-Object -First 1).Source
+  $importProcess = Start-Process -FilePath $winget -NoNewWindow -PassThru `
+    -ArgumentList 'import', '--import-file', "`"$wingetConfig`"", '--no-upgrade', '--ignore-unavailable', '--accept-source-agreements', '--accept-package-agreements', '--disable-interactivity' `
+    -RedirectStandardOutput (Join-Path $wingetWorkDirectory 'import.log') `
+    -RedirectStandardError (Join-Path $wingetWorkDirectory 'import.err')
+} catch {
+  "$_" | Set-Content -LiteralPath (Join-Path $wingetWorkDirectory 'import.start-error')
+  Write-ImportOutcome 'start-failed'
+  return
+}
+$null = $importProcess.Handle
+try {
+  "$($importProcess.Id) $($importProcess.StartTime.ToString('o'))" | Set-Content -LiteralPath (Join-Path $wingetWorkDirectory 'import.pid')
+} catch {
+  # The import is already running; keep waiting for it even if its process ID cannot be recorded.
+}
+$importProcess.WaitForExit()
+Write-ImportOutcome "$($importProcess.ExitCode)"
+```
+
+The import has ended only when `import.exit` has content. While it is missing or empty, treat the import as not ended. To tell the user whether `winget` is still working, check the background task and run this command, which prints the `winget` process recorded in `import.pid` while it runs:
+
+```powershell
+$wingetWorkDirectory = '<step directory>'
+$importProcessId, $importStartTime = (Get-Content -LiteralPath (Join-Path $wingetWorkDirectory 'import.pid')) -split ' '
+Get-Process -Id $importProcessId -ErrorAction SilentlyContinue |
+  Where-Object { $_.StartTime.ToString('o') -eq $importStartTime }
+```
+
+If the background task has ended and `import.exit` is still missing or empty, it is unknown whether the import and its installers finished: the outcome is pending. Keep the wait under about 30 minutes. When that is exceeded, report the state and let the user decide. Never stop winget while it installs, and do not stop the background task either, because stopping it can end `winget` with it and a stopped installer can leave a package half installed. Never start the import again before it has ended.
+
+### 7.3 Check every package
+
+After the import has ended, read `import.exit`:
+
+```powershell
+Get-Content -LiteralPath (Join-Path '<step directory>' 'import.exit')
+```
+
+When it is `not-run`, do not check the packages: report step 7 as "not run" because another winget operation was running. Otherwise check each package whatever the exit code; `start-failed` means `winget` could not be started (see `import.start-error`). Each check writes its output to `list-<package ID>.log` in the step directory. If the IDs cannot be read again, none are listed, or `winget` cannot be resolved, report a failure instead:
+
+```powershell
+$PSNativeCommandUseErrorActionPreference = $false
+$wingetWorkDirectory = '<step directory>'
+$packageIds = @((Get-Content -Raw -LiteralPath (Join-Path $wingetWorkDirectory 'winget.json') | ConvertFrom-Json).Sources.Packages.PackageIdentifier |
+  Where-Object { $_ -is [string] -and $_.Trim() -ne '' })
+$packageIds.Count
+$winget = (Get-Command winget -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+foreach ($packageId in $packageIds) {
+  $global:LASTEXITCODE = $null
+  & $winget list --id $packageId --exact --accept-source-agreements --disable-interactivity *> (Join-Path $wingetWorkDirectory "list-$packageId.log")
+  "$packageId $LASTEXITCODE"
+}
+```
+
+An exit code of `0` means installed, `-1978335212` (`0x8A150014`, no installed package found) means missing, and any other code or an empty code means the check failed for that package.
+
+### 7.4 Outcome
+
+Take the first outcome that applies:
+
+1. **Pending:** the 7.2 block was started, and the import has not ended or it is unknown whether it ended (including when the background task ended without recording an outcome, and after the time limit). Do not check or start it again.
+2. **Not run:** `import.exit` is `not-run`.
+3. **Failed:** the manifest check stopped the step, the IDs could not be read or none were listed, `import.exit` holds `start-failed`, an exit code other than `0`, or any other unexpected content, or the check failed for any package.
+4. **Partly missing:** the import exit code is `0`, every package was checked, and some are missing, for example packages that `--ignore-unavailable` skipped or whose UAC prompt was declined.
+5. **Succeeded:** the import exit code is `0` and every package is installed.
+
+Go to step 8 with the outcome. For a pending import, keep this step's directory (the manifest copy, `import.pid`, and the logs) and the background task ID until the import has ended and its packages have been checked. When the background task ended without recording an outcome, keep them until the user confirms that `winget` and its installers have finished. After that confirmation, skip reading `import.exit`, run the package check block of 7.3, and report the package statuses with the outcome Failed, because the import exit code is unavailable.
+
+## 8. Report
 
 - The starting branch, and the starting and final `master` commits.
 - The Renovate run and its outcome. For a Renovate PR, report its URL and state, and list the merged aqua changes from `gh pr diff <number> -R "$REPO"`. Otherwise report "no updates", "update failed", or "package update not included", as applicable.
 - What `chezmoi apply` changed, which scripts ran, and the verification result.
+- The winget outcome from step 7, or "not applicable" or "not run": the status of each checked package, the import exit code, and the log path whenever a log was created. For a pending import, also report the directory, the background task ID, and the `winget` process ID and start time in `import.pid` when it exists, and warn that another sync must not import until the user confirms that `winget` and its installers have finished. For `start-failed`, report the content of `import.start-error`.
 - Anything skipped or left for the user, such as working-tree changes kept in step 1.
 
-Delete the temporary files this skill created.
+Delete the temporary files this skill created, except the directory of a pending import in step 7.
