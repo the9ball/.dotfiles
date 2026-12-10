@@ -24,7 +24,8 @@ Reference: https://github.com/the9ball/.dotfiles/blob/master/chatgpt-web/custom-
 2. 上記コードブロックの内容をコピーしてカスタム指示欄に貼り付け、保存します。
 3. 今後は原則として `custom-instructions.md` の変更をGitHubの `master` に反映するだけでよく、読み込み先のリポジトリ・パス・ブランチを変更しない限り、Web側の指示を書き換える必要はありません。
 
-GitHub プラグインを接続しておく必要があります。取得に失敗した場合は、内容を推測せずに失敗を報告します。
+**注意:** この指示にツール呼び出しを強制する機能はなく、依頼ごとの取得要否の判定も、取得が必要と判定した場合の取得も保証されません。GitHub プラグインの接続が必要です。
+依頼ごとの判定と読み込み、取得失敗時の挙動は、[実セッションでの確認](#実セッションでの確認)の手順に沿って実環境で確認してください。上記の設定テキストでは、取得に失敗した場合に正本の内容を推測せず、失敗を報告するよう明示しています。
 
 Desktop Commander は ChatGPT が作業する Workspace です。エージェント本体や指示の取得元としては扱いません。指示の取得元と GitHub 操作の経路は [custom-instructions.md](custom-instructions.md#workspace-and-instruction-sources) に従います。
 
