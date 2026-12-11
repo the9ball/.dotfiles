@@ -42,7 +42,7 @@ packages:
 - name: twpayne/chezmoi@v2.75.0
   tags: [ci]
 - name: nodejs/node@v26.15.0
-- name: openai/codex@rust-v0.177.0
+- name: openai/codex@rust-v0.177.1
 # kubectxを更新したら、補完スクリプトの取得元(chezmoi/.chezmoiexternal.toml)のタグとsha256も同じバージョンに揃える。
 - name: ahmetb/kubectx@v0.11.0
 # kubensも同様に、chezmoi/.chezmoiexternal.tomlの補完スクリプトのタグとsha256を揃える。
