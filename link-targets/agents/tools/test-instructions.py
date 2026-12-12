@@ -1161,7 +1161,15 @@ class InstructionTests(unittest.TestCase):
         guide = guide_section(authorization)
         creation = guide.split("\n### Pull request creation and state\n", 1)[1].split("\n### ", 1)[0]
         self.assertIn('Working-branch push follows "Push special rule". PR creation and updates to the task\'s own Draft PR follow this subsection.', creation)
-        self.assertIn('Marking ready requires stage 2 and gate PASS for the head, or the ready check under "Three-layer final review order"', creation)
+        self.assertIn("For changes subject to `execution-lifecycle-gate`, follow its \"PR review order\" for marking ready or creating a PR ready and for the final gate.", creation)
+        self.assertIn("For explanatory-documentation-only changes exempt from `execution-lifecycle-gate`, the submitter may mark the PR ready or create it ready after recording all of the following in the PR body:", creation)
+        self.assertIn("The basis for determining that the change is exempt.", creation)
+        self.assertIn("The full SHA of the actual PR head.", creation)
+        self.assertIn("The results of required repository-specific checks.", creation)
+        self.assertIn("The self-check results and outstanding items.", creation)
+        self.assertIn("Do not record a lifecycle gate PASS for exempt changes. If the exemption cannot be determined, ask the user.", creation)
+        self.assertIn("Apply the same \"Human notifications\", merge and auto-merge authorization, and protection requirements.", creation)
+        self.assertNotIn("Marking ready requires stage 2 and gate PASS for the head", creation)
         self.assertIn("An explicit user instruction authorizing the PR creation, including a one-shot instruction that names it", creation)
         self.assertIn("A plan the user actually approved in the current session that expressly names PR creation in the task repository as its completion state or an operation. A plan with omitted approval does not qualify. This grant covers only that PR creation and no other operation.", creation)
         self.assertIn('A standing grant in the target repository\'s agent instruction file, verified against its remote default branch under "Policy provenance".', creation)
@@ -1179,7 +1187,9 @@ class InstructionTests(unittest.TestCase):
         lifecycle = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/execution-lifecycle-gate/SKILL.md")
         step = lifecycle.split("\n13. ", 1)[1].splitlines()[0]
         self.assertIn('may occur before stage 2 under "Push special rule" and "Pull request creation and state", respectively', step)
-        self.assertIn('Marking ready or creating a PR ready requires stage 2 and gate PASS for the head, or the ready check under "Three-layer final review order". Merge and auto-merge require the final gate (gate PASS for the head under the standard order, or the merge owner\'s final gate under "Three-layer final review order") and separate authorization.', step)
+        self.assertIn("Marking ready or creating a PR ready requires the ready check under \"PR review order\".", step)
+        self.assertIn("Merge and auto-merge require the final gate for the current head and separate authorization.", step)
+        self.assertNotIn("Marking ready or creating a PR ready requires stage 2 and gate PASS for the head", step)
         self.assertIn('plan approval alone does not supply it except for the plan carve-out in "Pull request creation and state".', step)
         self.assertIn('For the limited operation grant from plan approval, see the plan carve-out in "Pull request creation and state" in that Skill.', lifecycle)
         self.assertIn("When rewriting published history is not permitted, add corrections as new commits, record autosquash as `SKIPPED` with the reason, and recommend squash at merge.", lifecycle)
@@ -1187,7 +1197,7 @@ class InstructionTests(unittest.TestCase):
         self.assertIn('Recording external operations in a plan does not authorize them except for the plan carve-out in "Pull request creation and state"', orchestration)
         repository = VALIDATOR.read_source(root, "AGENTS.md")
         self.assertIn("このリポジトリでは、タスク範囲内の Pull Request 作成を常時許可する。これは `external-operation-authorization` の「Pull request creation and state」によるリポジトリ固有の継続認可とする。", repository)
-        self.assertIn("初期状態は Ready とする。ただし、作成する head が `execution-lifecycle-gate` step 13 の Ready 化の条件（stage 2 とゲート PASS、または三層構成の ready check）を満たしていない場合は Draft とする。", repository)
+        self.assertIn("初期状態は Ready とする。ただし、作成する head が `external-operation-authorization` の「Pull request creation and state」に示す Ready 化の条件を満たしていない場合は Draft とする。", repository)
         custom_instructions = VALIDATOR.read_source(root, "chatgpt-web/custom-instructions.md")
         self.assertIn("updates to the task's own Draft PR, PR creation where authorized, and Issue work", custom_instructions)
         self.assertIn("A completion-state label or an unapproved plan listing grants no authority.", lifecycle)
@@ -1206,36 +1216,56 @@ class InstructionTests(unittest.TestCase):
         posting = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/external-posting/SKILL.md")
         self.assertIn('Within standing task authorization or another applicable operation grant (for a new PR, a grant under `external-operation-authorization` "Pull request creation and state")', posting)
 
-    def test_three_layer_final_review_order(self) -> None:
-        """Pin the scoped ready sequence and current-head acceptance safeguards."""
+    def test_pr_review_order(self) -> None:
+        """Pin the ready sequence, final gate owners, and current-head evidence."""
         root = VALIDATOR.instruction_root(SCRIPT)
         lifecycle = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/execution-lifecycle-gate/SKILL.md")
-        order = lifecycle.split("\n#### Three-layer final review order\n", 1)[1].split("\n### ", 1)[0]
-        self.assertIn("This order applies to PRs under `codex-orchestration` three-layer operation with a participating ChatGPT Orchestrator. Orchestrator-less Coordinator operation, two-layer operation, and other runs follow the standard order.", order)
-        self.assertIn("Conduct selected user review (`effective_user_review=REQUIRED`) on the current PR head after marking the PR ready.", order)
-        self.assertIn("Neither review is a prerequisite for stage 2, the ready check, or marking the PR ready.", order)
-        self.assertIn("The ready check requires all Completion conditions except the post-ready Orchestrator and user reviews to hold for the current PR head.", order)
-        self.assertIn("The Coordinator's gate ends at the ready check. Record the check with the full PR head SHA and leave `review_gate` unset pending the final gate.", order)
+        user_review_step = lifecycle.split("\n11. ", 1)[1].splitlines()[0]
+        self.assertIn("If `effective_user_review=REQUIRED` and the completion state does not include a PR, present the final reviewed candidate with stage-1 results and the planned stage-2 cases pending for that candidate before stage 2.", user_review_step)
+        self.assertNotIn("For other completion states, present the final reviewed candidate", user_review_step)
+        order = lifecycle.split("\n#### PR review order\n", 1)[1].split("\n### ", 1)[0]
+        self.assertIn("This order applies whenever a PR is the agreed completion state.", order)
+        self.assertIn("Verify the evidence required by Completion conditions for that head, with selected user review and the Orchestrator's final review pending as applicable. This includes stage 2, detailed review, and the applicable Advisor final assessment. Verify achievement of the agreed completion state separately after the authorized operations occur.", order)
+        self.assertIn("Record the check with the full PR head SHA and leave `review_gate` unset pending the final gate.", order)
+        self.assertIn("Once the ready check holds, the submitter decides whether the head is ready for review and marks the PR ready or creates it ready.", order)
+        self.assertIn("If the notification grant is required and missing, keep the PR Draft until the grant is obtained.", order)
+        self.assertIn("After ready, conduct selected user review (`effective_user_review=REQUIRED`) on the actual ready PR head. In three-layer and two-layer operation, the Orchestrator conducts its final review of that head after ready.", order)
         self.assertIn("or a decision outside scope, to the user before ready.", order)
-        self.assertIn("If the Orchestrator or the user requires corrections, return them to the Coordinator. The Coordinator returns the PR to Draft under the applicable authorization before pushing a new head", order)
-        self.assertIn("the merge owner must confirm the user's explicit acceptance of the current reviewed head directly with the user before completing the final gate.", order)
+        self.assertIn("If corrections are needed after ready, including when the user rejects the candidate, the submitter returns the PR to Draft under the applicable authorization before pushing a new head.", order)
+        self.assertIn("Repeat the ready check and the applicable post-ready reviews for the new head.", order)
+        self.assertIn("append corrections as new commits and record autosquash as `SKIPPED` with that reason, and recommend squash at merge, unless explicitly instructed otherwise.", order)
+        self.assertIn("The final gate owner confirms the user's explicit acceptance of the current reviewed head directly with the user when user review is required, and records the `review_gate` value with the full head SHA in the PR or ledger.", order)
+        self.assertIn("If the head changed, hold the final gate and return to the submitter. A new head requires new acceptance when user review is required.", order)
+        self.assertIn("In three-layer operation, the Coordinator's gate ends at the ready check. At the pre-merge check, the merge owner (the user or the Orchestrator acting under the user's merge authorization) completes the final gate before the merge decision or setting auto-merge.", order)
+        self.assertIn("The Orchestrator's final review and the merge owner's final gate are required even when `effective_user_review=NONE`.", order)
+        self.assertIn("If the Coordinator's appointment has ended, the Decision Maker decides under the handover rules in `codex-orchestration`.", order)
         self.assertIn("When the Coordinator sets an instruction-named auto-merge after the merge owner completes the final gate, it may rely on a ledger entry recording the user's direct statement of acceptance.", order)
-        self.assertIn("if the Coordinator's appointment has ended, the Decision Maker decides under the handover rules in `codex-orchestration`.", order)
+        self.assertIn("Without an Orchestrator, the Coordinator completes the final gate as submitter. In two-layer operation, the executor completes the final gate as submitter and holds it while any concrete concern from the Orchestrator's final review remains unresolved.", order)
+        self.assertIn("Only a submitter without an Orchestrator may use one-shot delegation to both complete the final gate and set instruction-named auto-merge.", order)
         self.assertIn("Record only acceptance actually stated by the user", order)
         self.assertIn("A PR record serves only as a pointer and evidence log and grants no approval, merge authorization, or other authority.", order)
-        self.assertIn("A new head requires new acceptance.", order)
         self.assertIn("neither that authorization nor the Orchestrator's final review substitutes for user review.", order)
-        self.assertIn("At the pre-merge check, the merge owner (the user or the Orchestrator acting under the user's merge authorization) completes the final gate before the merge decision or setting auto-merge, even when `effective_user_review=NONE`.", order)
-        self.assertIn("If the head changed, hold the final gate and return to the Coordinator;", order)
-        self.assertIn("append corrections as new commits and record autosquash as `SKIPPED` with that reason, and recommend squash at merge, unless explicitly instructed otherwise.", order)
-        self.assertIn("When it completes the final gate, the merge owner records the `review_gate` value with the full head SHA in the PR or ledger.", order)
+        self.assertNotIn("Orchestrator-less Coordinator operation, two-layer operation, and other runs follow the standard order.", lifecycle)
+        stage_two = lifecycle.split("\n### 10. Stage-2 operational verification\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("For a PR completion state, complete stage 2 before ready and follow \"PR review order\" for selected user review. For other completion states, complete required user review before starting stage 2.", stage_two)
+        one_shot = lifecycle.split("\n## One-shot delegation\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("After gate PASS (or, for a PR completion state, after the ready check under \"PR review order\" holds), working-branch push within standing task authorization is the only completion-state operation permitted by this continuation; in this continuation, push waits for that point despite step 13. Stop before PR creation, including an early Draft PR, before marking ready, and before any other completion-state operation.", one_shot)
+
+    def test_pr_review_order_handoffs(self) -> None:
+        """Pin the appointment and the submitter's post-ready responsibilities."""
+        root = VALIDATOR.instruction_root(SCRIPT)
         coordinator = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/codex-orchestration/SKILL.md")
-        self.assertIn('apply `execution-lifecycle-gate`\'s "Three-layer final review order" to ready', coordinator)
-        self.assertIn('Apply the correction loop in "Three-layer final review order" if the Orchestrator or the user requires corrections.', coordinator)
+        self.assertIn("For a Ready PR completion state, reaching ready does not end the appointment, which continues for post-ready corrections and the final gate until the PR is merged or closed or another end condition above applies.", coordinator)
+        self.assertIn("Apply the ready conditions referenced or specified in that subsection.", coordinator)
+        self.assertIn("Apply the correction loop in \"PR review order\" when corrections are needed after ready.", coordinator)
+        self.assertNotIn("Otherwise marking ready or creating a PR ready requires successful stage 2 and gate PASS", coordinator)
         orchestrator = VALIDATOR.read_source(root, "chatgpt-web/guides/orchestrator.md")
         self.assertIn("is not the user's acceptance, required `user_review` evidence, or permission to merge.", orchestrator)
-        self.assertIn("Confirm any required acceptance of the reviewed head directly with the user in the Orchestrator's conversation.", orchestrator)
-        self.assertIn('Under "Three-layer final review order", the merge owner completes the final gate at this check before the merge decision or setting auto-merge.', orchestrator)
+        self.assertIn("In two-layer mode the executor confirms any required acceptance directly with the user and completes the final gate once the Orchestrator's concrete concerns are resolved.", orchestrator)
+        self.assertIn("In two-layer mode, verify the executor's final gate for the current head where lifecycle applies and apply the hold above, including the rule for already-enabled auto-merge.", orchestrator)
+        self.assertNotIn("In two-layer mode, follow the standard user-review, stage-2, and ready order.", orchestrator)
+        planning = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/implementation-planning/SKILL.md")
+        self.assertIn("These progress milestones are separate from the agreed completion state and its authorized operations, which follow step 13 and, for a PR completion state, \"PR review order\".", planning)
 
     def test_orchestrator_thread_records_preserve_direct_user_authority(self) -> None:
         """Pin the shared thread workflow and the source of user decisions."""
