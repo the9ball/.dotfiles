@@ -154,6 +154,7 @@ When approval is obtained or standing authorization is applied, record at least 
 
 * `authorization_id`
 * Basis of user instructions and time of acquisition, plan approval (plan identity and section) for PR creation under "Pull request creation and state", or for standing authorization, policy default-branch SHA and section plus current task delegation
+* For an operation covered by a valid conditional pre-approval under `execution-lifecycle-gate`, the direct user instruction and evidence that its conditions hold. Apply "Separation from review evidence".
 * the purpose
 * target or safe target selector
 * Allowed logical operations and upper limit of target set; record the explicitly instructed count and scope, or one success per logical operation under standing authorization

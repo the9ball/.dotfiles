@@ -38,7 +38,7 @@ From the available work context, reasonably identify the approvals currently nee
 
 If an approval candidate exists in a plan, check it as a required input. However, it is not an authoritative or exhaustive list; reevaluate the need based on the current state. This workflow does not specify how candidates are generated, their heading or format, or their identifiers.
 
-Do not scan the entire future autonomous execution interval merely to collect approvals. Even if a future approval need is recognized early, do not interrupt the current interval or collect that approval in advance solely for that reason. This restriction covers approval items of this workflow. Premise decisions for a plan, owned by the implementation-planning Skill, are clarification questions rather than approval items, and this restriction does not defer them.
+Do not scan the entire future autonomous execution interval merely to collect approvals. Even if a future approval need is recognized early, do not interrupt the current interval or collect that approval in advance solely for that reason. This restriction covers approval items of this workflow. At kickoff or planning, decisions whose conditions, evidence, and invalidation can be fixed may be proposed for conditional pre-approval under `execution-lifecycle-gate` "Conditional pre-approval". Premise decisions for a plan, owned by the implementation-planning Skill, are clarification questions rather than approval items, and this restriction does not defer them.
 
 If the identification itself requires user judgment or other approval, present the known range and stop.
 
@@ -88,7 +88,7 @@ The collection is closed at this handoff, not when all answers are obtained. If 
 
 If a new approval is required to complete the current autonomous execution interval, do not begin the operation that needs approval. Proceed to a safe, consistent, and reasonable stopping point, then move to the approval phase.
 
-Approval candidates discovered naturally while reaching a stopping point may be used, but do not delay execution just to increase their number. Even if an approval needed only for a future interval is discovered early, do not interrupt the current interval; rediscover it at a later boundary. No dedicated persistence store is provided.
+Approval candidates discovered naturally while reaching a stopping point may be used, but do not delay execution just to increase their number. Even if an approval needed only for a future interval is discovered early, do not interrupt the current interval; rediscover it at a later boundary. Apply the kickoff and planning exception in step 1. No dedicated persistence store is provided.
 
 There is no special rule that allows replay-safe work in the next interval to be done in advance because of idle time while waiting for approval; whether parallel execution is generally possible is left to the existing rules.
 
@@ -126,7 +126,7 @@ It is usually not needed in runtime and is referenced when editing, redesigning,
 
 #### Discovery is limited to the “next autonomous execution interval”
 
-Approving an entire plan in strict sequence before execution collects approvals early for future intervals whose execution status is not yet determined, increasing unnecessary interruptions and stale decisions. Therefore, discover only approvals currently needed to start the next autonomous execution interval.
+Approving an entire plan in strict sequence before execution collects approvals early for future intervals whose execution status is not yet determined, increasing unnecessary interruptions and stale decisions. Therefore, discover only approvals currently needed to start the next autonomous execution interval, with the kickoff and planning exception in step 1 for decisions with fixed conditions, evidence, and invalidation.
 
 An “autonomous execution interval” is not an independent state. A mechanism for calculating its maximum length would make this workflow own the execution planner, so applicable rules and agents determine reasonable stopping points.
 
@@ -163,7 +163,7 @@ Due to this separation, identity / lineage and execution authorization on workfl
 ### Rejected alternative
 
 - **Strict serial for the entire plan**: Do not adopt this as it collects approvals up to the future state and stops execution unnecessarily.
-- **Preemptive approval of future intervals**: If the current interval is interrupted just for early recognition, it will increase stale / unnecessary approval, so it will not be adopted.
+- **Preemptive approval of future intervals**: If the current interval is interrupted just for early recognition, it will increase stale / unnecessary approval, so it will not be adopted as a general workflow. The kickoff and planning exception in step 1 covers eligible conditional pre-approval candidates.
 - **Replay-safe work special rule while awaiting approval**: Not adopted because it would let this workflow override the general rules for parallel execution.
 - **Fixed format/numbering of plan candidates**: Not adopted as it encroaches on the responsibility of plan authoring.
 - **Workflow-specific revision/hash/state store**: Not adopted as it overlaps with the authorization / review lifecycle and exceeds the lightweight display workflow.
