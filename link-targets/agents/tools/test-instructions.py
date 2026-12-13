@@ -1420,6 +1420,66 @@ class InstructionTests(unittest.TestCase):
         self.assertNotIn("Follow the standard user-review, stage-2, and ready order in two-layer mode.", transitions)
         self.assertIn("In two-layer mode, hold the executor's final gate and do not enable auto-merge", transitions)
 
+    def test_worktree_free_autosquash_clean_state_exception(self) -> None:
+        """Pin the eligibility, safeguards, and regression cases for autosquash."""
+        root = VALIDATOR.instruction_root(SCRIPT)
+        kernel = VALIDATOR.read_source(root, f"{VALIDATOR.AGENTS}/AGENTS.md")
+        rewrite = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/git-history-rewrite/SKILL.md")
+        transitions = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/execution-lifecycle-gate/tests/review-transitions.md")
+        self.assertIn('only to "Lifecycle-owned autosquash" under `execution-lifecycle-gate` that folds fixups into unpublished task commits', kernel)
+        self.assertIn("permits pre-session untracked files, unrelated uncommitted changes (even on overlapping paths), and submodule working-tree changes", kernel)
+        self.assertIn("Build only Git objects and use `git update-ref` with the expected old SHA to move the current branch to a commit with the same tree as `HEAD`", kernel)
+        self.assertIn("exclude in-progress Git operations, unmerged index entries, and suspected concurrent writes", kernel)
+        self.assertIn("Complete the pre-status safety checks in `git-history-rewrite` step 0 before the first status check, including for policy provenance", kernel)
+        self.assertIn(
+            "compare the recorded status immediately before and after updating the ref, including on undo.",
+            kernel,
+        )
+        self.assertNotIn("3. The working tree and index are clean, with no untracked files.", kernel)
+        self.assertIn('Fold fixups into their targets in a linear range | worktree-free replay (step 2-1). Only this purpose qualifies for the clean-state exception, when it is "Lifecycle-owned autosquash" of unpublished task commits', rewrite)
+        self.assertIn("`MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `rebase-merge`, `rebase-apply`, `sequencer`, and `BISECT_LOG`", rewrite)
+        self.assertIn("verify each is absent and `git ls-files -u` is empty", rewrite)
+        self.assertIn("For the additional exception in condition 3 for Lifecycle-owned autosquash (called the clean-state exception below and applicable in any checkout)", rewrite)
+        self.assertIn("before the first status, including for policy provenance, in each repository where status will run", rewrite)
+        self.assertIn(
+            "that every external program or side effect Git can trigger is either prevented or verified to leave "
+            "the working tree, index, and submodule working trees untouched",
+            rewrite,
+        )
+        self.assertIn(
+            "Before the first Git object read in step 0, verify that the graft file reported by "
+            "`git rev-parse --git-path info/grafts` is absent, "
+            "`git for-each-ref refs/replace/` prints nothing, and both `GIT_REPLACE_REF_BASE` "
+            "and `GIT_NO_REPLACE_OBJECTS` are unset. If any precondition fails or cannot be verified, "
+            "do not use this replay, because the checks may read different objects or parent links "
+            "and replacement refs can change the tree Git sees at `HEAD`.",
+            rewrite,
+        )
+        self.assertNotIn("run every Git command in steps 0 through 4 with `--no-replace-objects`", rewrite)
+        self.assertIn(
+            "git -c log.showSignature=false range-diff --no-ext-diff --no-textconv <base>..<orig> <base>..HEAD",
+            rewrite,
+        )
+        self.assertIn("writes neither outside the Git directory nor to the working tree or index", rewrite)
+        self.assertIn("git -c core.fsmonitor=false --no-optional-locks status ...", rewrite)
+        self.assertIn("Under the clean-state exception in any checkout, use those flags for all comparisons between Git objects", rewrite)
+        self.assertIn("If any cannot be verified or prevented, do not use the exception.", rewrite)
+        self.assertRegex(
+            rewrite,
+            r"hashes of the loaded policy bytes(?: \([^\n)]*\))?, "
+            r"after verifying the graft and replacement preconditions in step 2-1\.",
+        )
+        self.assertIn("Never use a working-tree `git diff` for this comparison.", rewrite)
+        self.assertIn("On a mismatch, stop before moving the ref.", rewrite)
+        self.assertIn("If status fails or differs, stop further operations, verify the actual ref and state, and report them.", rewrite)
+        self.assertIn("repeat the step 0 safety checks and the same pre- and post-update checks", rewrite)
+        self.assertIn("Start rewriting with nonempty status unless the clean-state exception in step 0 applies.", rewrite)
+        self.assertNotIn("The status command below prints nothing.", rewrite)
+        self.assertNotIn("Start rewriting the history when the work tree is dirty.", rewrite)
+        self.assertIn("| Rewrite exclusion | Target tree/index is dirty or has untracked files outside the eligible worktree-free autosquash case,", transitions)
+        self.assertIn("| Worktree-free autosquash with pre-session untracked files |", transitions)
+        self.assertIn("Proceed without individual approval. Check status against the step 0 baseline immediately before and after the ref update.", transitions)
+
     def test_review_transitions_scope_local_verification_pre_approval(self) -> None:
         """Check local verification pre-approval and its required-check control."""
         root = VALIDATOR.instruction_root(SCRIPT)
