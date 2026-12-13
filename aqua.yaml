@@ -25,7 +25,7 @@ registries:
   name: local
   path: aqua-registry.yaml
 - type: standard
-  ref: v4.602.0 # renovate: depName=aquaproj/aqua-registry
+  ref: v4.603.0 # renovate: depName=aquaproj/aqua-registry
 packages:
 # Renovate does not update curl-for-win; see docs/aqua-automation.md for manual updates.
 - name: curl/curl-for-win@8.23.0_5
@@ -42,7 +42,7 @@ packages:
 - name: twpayne/chezmoi@v2.75.0
   tags: [ci]
 - name: nodejs/node@v26.15.0
-- name: openai/codex@rust-v0.177.3
+- name: openai/codex@rust-v0.177.4
 # kubectxを更新したら、補完スクリプトの取得元(chezmoi/.chezmoiexternal.toml)のタグとsha256も同じバージョンに揃える。
 - name: ahmetb/kubectx@v0.11.0
 # kubensも同様に、chezmoi/.chezmoiexternal.tomlの補完スクリプトのタグとsha256を揃える。
@@ -80,7 +80,7 @@ packages:
 - name: ip7z/7zip@26.06
 - name: koalaman/shellcheck@v0.12.0
   tags: [ci]
-- name: mikefarah/yq@v4.54.3
+- name: mikefarah/yq@v4.55.1
   tags: [ci]
 - name: terraform-linters/tflint@v0.66.0
 - name: rclone/rclone@v1.76.1
