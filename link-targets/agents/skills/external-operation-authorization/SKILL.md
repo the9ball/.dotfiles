@@ -108,7 +108,16 @@ Any other force push requires explicit user instructions naming the force option
 
 ### Pull request creation and state
 
-Working-branch push follows "Push special rule". PR creation and updates to the task's own Draft PR follow this subsection. Marking ready requires stage 2 and gate PASS for the head, or the ready check under "Three-layer final review order" in `execution-lifecycle-gate`. The final gate (gate PASS for the head under the standard order, or the merge owner's final gate under "Three-layer final review order"), merge, and auto-merge follow `execution-lifecycle-gate`. Merge and auto-merge require separate authorization.
+Working-branch push follows "Push special rule". PR creation and updates to the task's own Draft PR follow this subsection. For changes subject to `execution-lifecycle-gate`, follow its "PR review order" for marking ready or creating a PR ready and for the final gate.
+
+For explanatory-documentation-only changes exempt from `execution-lifecycle-gate`, the submitter may mark the PR ready or create it ready after recording all of the following in the PR body:
+
+- The basis for determining that the change is exempt.
+- The full SHA of the actual PR head.
+- The results of required repository-specific checks.
+- The self-check results and outstanding items.
+
+Do not record a lifecycle gate PASS for exempt changes. If the exemption cannot be determined, ask the user. Apply the same "Human notifications", merge and auto-merge authorization, and protection requirements. Merge and auto-merge require separate authorization.
 
 PR creation requires one of the following grants:
 
@@ -145,6 +154,7 @@ When approval is obtained or standing authorization is applied, record at least 
 
 * `authorization_id`
 * Basis of user instructions and time of acquisition, plan approval (plan identity and section) for PR creation under "Pull request creation and state", or for standing authorization, policy default-branch SHA and section plus current task delegation
+* For an operation covered by a valid conditional pre-approval under `execution-lifecycle-gate`, the direct user instruction and evidence that its conditions hold. Apply "Separation from review evidence".
 * the purpose
 * target or safe target selector
 * Allowed logical operations and upper limit of target set; record the explicitly instructed count and scope, or one success per logical operation under standing authorization
