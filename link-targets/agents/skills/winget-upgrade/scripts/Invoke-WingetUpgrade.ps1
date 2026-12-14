@@ -314,7 +314,21 @@ function Invoke-ElevatedWorker([string] $RequestPath, [scriptblock] $RunWinget =
 Starts the elevated PowerShell worker and waits for it to exit.
 #>
 function Invoke-WingetWorkerProcess([string] $Executable, [string[]] $Arguments) {
-    Start-Process -FilePath $Executable -ArgumentList $Arguments -Verb RunAs -WindowStyle Minimized -Wait -ErrorAction Stop | Out-Null
+    $startInfo = [Diagnostics.ProcessStartInfo]::new()
+    $startInfo.FileName = $Executable
+    $startInfo.Arguments = $Arguments -join ' '
+    $startInfo.UseShellExecute = $true
+    $startInfo.Verb = 'runas'
+    $startInfo.WindowStyle = [Diagnostics.ProcessWindowStyle]::Minimized
+
+    # Start-Process can discard the underlying Win32 error code needed to identify UAC cancellation.
+    $worker = [Diagnostics.Process]::Start($startInfo)
+    if ($null -eq $worker) { throw 'The elevated worker did not return a process handle.' }
+    try {
+        $worker.WaitForExit()
+    } finally {
+        $worker.Dispose()
+    }
 }
 
 <#
@@ -326,7 +340,7 @@ function Start-WingetMachinePhase($Copies, [string] $Directory, [scriptblock] $S
         $request = Join-Path $Directory 'request.json'
         Write-WingetBatchFile $request (ConvertTo-Json -InputObject @($Copies))
         $executable = (Get-Process -Id $PID -ErrorAction Stop).Path
-        # Start-Process joins its argument list with spaces, so quote both paths.
+        # The launcher passes a single command line, so quote both paths.
         $arguments = @('-NoProfile', '-File', "`"$PSCommandPath`"", '-WorkerRequestPath', "`"$request`"")
         Write-WingetBatchFile (Join-Path $Directory 'elevation.state') 'attempted'
     } catch {

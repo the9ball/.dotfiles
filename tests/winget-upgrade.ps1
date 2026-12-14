@@ -1,7 +1,7 @@
 #requires -Version 7.4
 <#
 .SYNOPSIS
-Exercises scoped upgrades with inert winget commands and process starters.
+Exercises scoped upgrades with inert winget commands and checks the launcher without starting an elevated process.
 #>
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -36,6 +36,35 @@ function Test-WingetListParsing {
     }
     Assert-UpgradeValue $null (Read-WingetListVersion @($header, 'App  Contoso.App 1.0', 'App  Contoso.App 2.0') 'Contoso.App') 'Reject multiple rows'
     Assert-UpgradeValue $null (Read-WingetListVersion @('Name ID          Version Available Source', 'App  Contoso.App         2.0       winget') 'Contoso.App') 'Reject available-only row'
+}
+
+<#
+.SYNOPSIS
+Checks that a real launch failure preserves the Windows error code and leaves machine completion unknown.
+#>
+function Test-WingetWorkerLaunchFailure([string] $Directory) {
+    $missingExecutable = Join-Path $Directory 'missing-worker.exe'
+    $win32Exception = $null
+    try {
+        Invoke-WingetWorkerProcess $missingExecutable @('-NoProfile')
+    } catch {
+        $win32Exception = $_.Exception
+        while ($win32Exception -and $win32Exception -isnot [ComponentModel.Win32Exception]) {
+            $win32Exception = $win32Exception.InnerException
+        }
+    }
+    if ($null -eq $win32Exception) { throw 'Missing worker launch did not expose a Win32Exception.' }
+    Assert-UpgradeValue 2 $win32Exception.NativeErrorCode 'Missing worker Win32 error code'
+
+    $copies = @(@{ PackageId = 'Contoso.App'; Scope = 'machine'; Version = '2.0' })
+    # Substitute only the executable path so the phase catches the real launch error.
+    $phase = Start-WingetMachinePhase $copies $Directory {
+        param($IgnoredExecutable, $Arguments)
+        Invoke-WingetWorkerProcess $missingExecutable $Arguments
+    } 3>$null
+    Assert-UpgradeValue 'pending' $phase 'Non-cancellation launch failure'
+    Assert-UpgradeValue 'attempted' (Get-Content -LiteralPath (Join-Path $Directory 'elevation.state')) 'Missing worker launch attempted'
+    Write-Output 'PASS missing worker preserved Win32 error 2 and machine phase stayed pending'
 }
 
 <#
@@ -131,6 +160,8 @@ $temporary = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $fixture = Join-Path $temporary "winget-upgrade-test-$([guid]::NewGuid())"
 $null = New-Item -ItemType Directory -Path $fixture
 try {
+    $launchDirectory = (New-Item -ItemType Directory -Path (Join-Path $fixture 'launch-failure')).FullName
+    Test-WingetWorkerLaunchFailure $launchDirectory
     $manifestPath = Join-Path $fixture 'winget.json'
     '{"Sources":[{"Packages":[{"PackageIdentifier":"Contoso.App","Version":"2.0"}]}]}' | Set-Content -LiteralPath $manifestPath
     $cases = @(
