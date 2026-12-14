@@ -1,7 +1,7 @@
 interface:
   display_name: "winget一括更新"
-  short_description: "固定版の対象を除き、wingetをUAC 1回でまとめて更新"
-  default_prompt: "Use $winget-upgrade to list winget upgrades, exclude packages in winget.json unless I explicitly select them, and apply the approved upgrades with a single UAC prompt."
+  short_description: "固定版の対象を除き、導入済みのスコープでwingetを更新"
+  default_prompt: "Use $winget-upgrade to list winget upgrades, exclude packages in winget.json unless I explicitly select them, and apply the approved upgrades in their installed scopes, requesting UAC once if machine-scope upgrades require elevation."
 
 policy:
   allow_implicit_invocation: true

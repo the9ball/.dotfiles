@@ -167,6 +167,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & pwsh -NoProfile -File tests/dotfiles-sync-winget-operation.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & pwsh -NoProfile -File tests/winget-upgrade.ps1; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # Retain only the inert executable for a separately recorded Codex subprocess probe.
       - name: Upload synthetic harness
         if: ${{ !cancelled() }}

@@ -209,7 +209,7 @@ Whenever this skill stops before step 7, including in step 6, go to step 8 and r
 
 Run this step on Windows only. On any other host, including WSL, report it as "not applicable" and go to step 8. When step 6 stopped, including when the user chose to stop, did not approve the apply, or did not approve it again, skip this step and report it as "not run".
 
-Otherwise run it after every step 6, both when the apply succeeded and when it was skipped because nothing changed, even if the `tools` script already ran `winget import`. This restores packages that were removed while `winget.json` stayed the same. The import uses `--no-upgrade --ignore-unavailable` with the full manifest. It skips installed packages regardless of their pinned versions. Step 7.4 upgrades older installed packages to their pins. The request to sync covers the import and pinned upgrades. Tell the user about UAC before starting.
+Otherwise run it after every step 6, both when the apply succeeded and when it was skipped because nothing changed, even if the `tools` script already ran `winget import`. This restores packages that were removed while `winget.json` stayed the same. The import uses `--no-upgrade --ignore-unavailable` with the full manifest. It skips installed packages regardless of their pinned versions. Step 7.4 upgrades older installed packages to their pins. The request to sync covers the import and pinned upgrades. Tell the user that the alignment requests UAC once only when machine-scope copies need to be upgraded from a non-elevated shell.
 
 Run this step in PowerShell 7.4 or later (`pwsh`), which reports the full `winget` exit codes, and read the package IDs with `ConvertFrom-Json` rather than jq, which prints CRLF line endings on Windows. Run `winget` through the path that `Get-Command` resolves, and accept an exit code only from the process that produced it.
 
@@ -275,6 +275,7 @@ foreach ($entry in $expectedScriptBlobs.GetEnumerator()) {
 $wingetConfig = Join-Path $wingetWorkDirectory 'winget.json'
 $upgradeScript = Join-Path $wingetWorkDirectory 'Invoke-WingetUpgrade.ps1'
 $wingetLockPath = Join-Path $env:LOCALAPPDATA 'dotfiles-sync/winget-operation.lock'
+. $upgradeScript
 . (Join-Path $wingetWorkDirectory 'WingetOperation.ps1')
 ```
 
@@ -324,7 +325,7 @@ Invoke-WingetOperation $wingetLockPath 'query' $operationId $wingetWorkDirectory
 
 ### 7.4 Align installed packages to the pinned versions
 
-After a numeric import outcome and a `completed` query outcome, run the preamble and alignment in a background pwsh process. Use the same wait and recovery rules as for the import. The helper takes the lock before exporting, and keeps it through the upgrade, confirmation export, and outcome publication.
+After a numeric import outcome and a `completed` query outcome, run the preamble and alignment in a background pwsh process. Use the same wait and recovery rules as for the import. The helper holds the lock through export, both scope queries, the upgrade, per-copy confirmation, and outcome publication. Use the export version for an ID installed in only one scope. When both scopes have a copy, classify each copy using its own list output. An inconclusive scope or version is Unknown. An elevated sync leaves user copies NotRun and reports targeted user copies as NotReached. Run sync from a non-elevated shell to reach those copies.
 
 | Classification | Meaning |
 | --- | --- |
@@ -357,16 +358,20 @@ Invoke-WingetOperation $wingetLockPath 'align' $operationId $wingetWorkDirectory
     $installed = Get-InstalledWingetVersions $winget "$logBase.before.json"
   } catch {
     "$_" | Set-Content -LiteralPath "$logBase.export-error"
-    $installed = @{}
-    $outcome = 'export-failed'
+    return 'export-failed'
   }
-  $classification = @(Get-WingetAlignment $packages $confirmed $installed)
+  # Keep the upgrade work directory empty until its script has started.
+  $scopeDirectory = (New-Item -ItemType Directory -Path "$logBase.scope-before").FullName
+  $classification = @(Get-WingetAlignment $packages $confirmed $installed $scopeDirectory)
   $targets = @($classification | Where-Object Classification -eq 'Upgrade')
   if ($targets.Count) {
     $global:LASTEXITCODE = $null
-    & $upgradeScript -PackageId @($targets.PackageId) -VersionManifest $wingetConfig -WorkDirectory $operationDirectory *> "$logBase.upgrade.log"
+    # Select only the copies classified older, even when another copy has the same ID.
+    $targetCopies = @($targets | ForEach-Object { "$($_.PackageId):$($_.Scope)" })
+    & $upgradeScript -PackageId @($targets.PackageId) -TargetCopy $targetCopies -VersionManifest $wingetConfig -WorkDirectory $operationDirectory *> "$logBase.upgrade.log"
     $upgradeExitCode = $LASTEXITCODE
     $upgradeExitCode | Set-Content -LiteralPath "$logBase.upgrade-exit"
+    Move-Item -LiteralPath $scopeDirectory -Destination (Join-Path $operationDirectory 'scope-before')
     $upgradeState = Get-WingetUpgradeState $operationDirectory $upgradeExitCode
     if ($upgradeState -ne 'completed') {
       ConvertTo-Json -InputObject $classification | Set-Content -LiteralPath "$logBase.alignment.json"
@@ -374,21 +379,17 @@ Invoke-WingetOperation $wingetLockPath 'align' $operationId $wingetWorkDirectory
       Write-Warning 'Upgrade completion is unknown. Keep the lock and check the worker and installers.'
       return 'pending'
     }
-    try {
-      $installedAfter = Get-InstalledWingetVersions $winget "$logBase.after.json"
-    } catch {
-      "$_" | Set-Content -LiteralPath "$logBase.export-error"
-      $installedAfter = @{}
-      $outcome = 'export-failed'
-    }
+    $installedAfter = Get-WingetScopedVersions @($targets.PackageId) $operationDirectory
     Set-WingetAlignmentResults $targets $installedAfter (Join-Path $operationDirectory 'result.json')
+  } else {
+    Move-Item -LiteralPath $scopeDirectory -Destination (Join-Path $operationDirectory 'scope-before')
   }
   ConvertTo-Json -InputObject $classification | Set-Content -LiteralPath "$logBase.alignment.json"
   return $outcome
 }
 ```
 
-After the background process exits, use `Read-WingetOutcome` on `<alignment operation ID>.exit` in the alignment subdirectory. Read `<alignment operation ID>.alignment.json` in the step directory when available. Confirmation export requires a known completed upgrade batch. If the worker might have stopped during an upgrade, keep the lock and stop all winget operations for this sync. Report `NotReached` (未到達) whenever the confirmation export does not match the pin, even when the upgrade summary reports success. Report `RebootRequired` and `BlockedByPin` separately. When retrying after completion, use a new operation ID and take a fresh export under the lock.
+After the background process exits, use `Read-WingetOutcome` on `<alignment operation ID>.exit` in the alignment subdirectory. Read `<alignment operation ID>.alignment.json` in the step directory when available. Per-copy confirmation queries require a known completed upgrade batch. If the worker might have stopped during an upgrade, keep the lock and stop all winget operations for this sync. Report `Skipped` as Match (一致) and `NotRun` as NotReached (未到達) with its reason. Also report NotReached when the confirmed copy does not match the pin, even if the upgrade summary reports success. Report `RebootRequired` and `BlockedByPin` separately. When retrying after completion, use a new operation ID and take a fresh export under the lock.
 
 ### 7.5 Outcome and recovery
 
@@ -408,4 +409,4 @@ A lock left after its owner exits is pending even when its matching outcome exis
 - The winget outcome from step 7, or "not applicable" or "not run". Include the import exit code, each package's installation status, pinned and exported versions, alignment classification and reach result, and any reboot or pin status. Give the log paths and explain start and export failures from their logs. For pending work, also report the operation ID, directory, task ID if available, lock status, and process evidence from 7.5.
 - Anything skipped or left for the user, such as working-tree changes kept in step 1.
 
-Delete the temporary files this skill created once its operations and lock release are confirmed. If a lock remains, keep any step or work directory it references, including `worker.pid`, `upgrade.state`, operation outcomes, and logs. If the lock is unreadable and could refer to this step, preserve the entire step directory. Report the lock path and the preserved directories.
+Delete the temporary files this skill created once its operations and lock release are confirmed. If a lock remains, keep any step or work directory it references, including `worker.pid`, `elevation.state`, `machine.state`, `upgrade.state`, operation outcomes, and logs. If the lock is unreadable and could refer to this step, preserve the entire step directory. Report the lock path and the preserved directories.

@@ -1,0 +1,44 @@
+{{- /* chezmoi:modify-template */ -}}
+{{- /*
+Prefer user-scope installers for new installations and keep machine fallback.
+Changing the preference can normalize JSONC comments and formatting.
+*/ -}}
+{{- $settings := dict -}}
+{{- if .chezmoi.stdin -}}
+{{-   $settings = fromJsonc .chezmoi.stdin -}}
+{{- end -}}
+{{- if not (kindIs "map" $settings) -}}
+{{-   fail "winget settings.json must contain a JSON object" -}}
+{{- end -}}
+{{- $install := dict -}}
+{{- if hasKey $settings "installBehavior" -}}
+{{-   $install = index $settings "installBehavior" -}}
+{{-   if not (kindIs "map" $install) -}}
+{{-     fail "winget installBehavior must be a JSON object" -}}
+{{-   end -}}
+{{- end -}}
+{{- if hasKey $install "requirements" -}}
+{{-   $requirements := index $install "requirements" -}}
+{{-   if not (kindIs "map" $requirements) -}}
+{{-     fail "winget installBehavior.requirements must be a JSON object" -}}
+{{-   end -}}
+{{-   if hasKey $requirements "scope" -}}
+{{-     fail "Remove winget installBehavior.requirements.scope or reconsider the scope policy before applying" -}}
+{{-   end -}}
+{{- end -}}
+{{- $preferences := dict -}}
+{{- if hasKey $install "preferences" -}}
+{{-   $preferences = index $install "preferences" -}}
+{{-   if not (kindIs "map" $preferences) -}}
+{{-     fail "winget installBehavior.preferences must be a JSON object" -}}
+{{-   end -}}
+{{- end -}}
+{{- $scope := index $preferences "scope" -}}
+{{- if and (kindIs "string" $scope) (eq $scope "user") -}}
+{{-   .chezmoi.stdin -}}
+{{- else -}}
+{{-   $_ := set $preferences "scope" "user" -}}
+{{-   $_ = set $install "preferences" $preferences -}}
+{{-   $_ = set $settings "installBehavior" $install -}}
+{{-   $settings | toPrettyJson -}}
+{{- end -}}

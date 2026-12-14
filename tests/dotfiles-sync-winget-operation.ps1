@@ -5,6 +5,7 @@ Exercises dotfiles-sync winget helpers with isolated file and process fixtures.
 #>
 $ErrorActionPreference = 'Stop'
 $repositoryDirectory = Split-Path -Parent $PSScriptRoot
+. (Join-Path $repositoryDirectory 'link-targets/agents/skills/winget-upgrade/scripts/Invoke-WingetUpgrade.ps1')
 . (Join-Path $repositoryDirectory 'link-targets/agents/skills/dotfiles-sync/scripts/WingetOperation.ps1')
 
 <#
@@ -48,7 +49,14 @@ function Test-WingetAlignment([string] $Directory) {
         [pscustomobject]@{ PackageIdentifier = $packageId; Version = '2.42.6' }
     }
     $installed = Read-WingetExport $exportPath
-    $classified = @(Get-WingetAlignment $packages $cases.Keys $installed)
+    # A single-scope copy uses the export version even when list reports another version.
+    $singleScope = {
+        param($Arguments, $LogPath)
+        if ($Arguments[5] -eq 'machine') { return -1978335212 }
+        "App $($Arguments[2]) 9.9 winget" | Set-Content -LiteralPath $LogPath
+        return 0
+    }
+    $classified = @(Get-WingetAlignment $packages $cases.Keys $installed $Directory -RunWinget $singleScope)
     Assert-Equal $cases.Count $classified.Count 'Confirmed packages only'
     foreach ($row in $classified) {
         Assert-Equal $cases[$row.PackageId] $row.Classification $row.PackageId
@@ -56,16 +64,44 @@ function Test-WingetAlignment([string] $Directory) {
 
     $target = $classified | Where-Object Classification -eq 'Upgrade'
     $resultPath = Join-Path $Directory 'result.json'
-    '[{"PackageId":"Test.Upgrade","Status":"BlockedByPin","ExitCode":"0x8A150068"}]' | Set-Content -LiteralPath $resultPath
-    Set-WingetAlignmentResults @($target) @{ 'Test.Upgrade' = '1.2.0' } $resultPath
+    '[{"PackageId":"Test.Upgrade","Scope":"user","Status":"BlockedByPin","ExitCode":"0x8A150068"}]' | Set-Content -LiteralPath $resultPath
+    Set-WingetAlignmentResults @($target) @{ 'Test.Upgrade:user' = '1.2.0' } $resultPath
     Assert-Equal 'NotReached' $target.Result 'Pin prevented reaching the target'
     Assert-Equal 'BlockedByPin' $target.UpgradeStatus 'Pin status is preserved'
-    '[{"PackageId":"Test.Upgrade","Status":"Failed","ExitCode":"0x8A150109"}]' | Set-Content -LiteralPath $resultPath
+    '[{"PackageId":"Test.Upgrade","Scope":"user","Status":"Failed","ExitCode":"0x8A150109"}]' | Set-Content -LiteralPath $resultPath
     Set-WingetAlignmentResults @($target) @{} $resultPath
     Assert-Equal 'NotReached' $target.Result 'Missing version after update'
     Assert-Equal 'RebootRequired' $target.UpgradeStatus 'Reboot reason is distinct'
-    Set-WingetAlignmentResults @($target) @{ 'Test.Upgrade' = '2.42.6.0' } $resultPath
+    Set-WingetAlignmentResults @($target) @{ 'Test.Upgrade:user' = '2.42.6.0' } $resultPath
     Assert-Equal 'Reached' $target.Result 'Normalized match after update'
+
+    $dualScope = {
+        param($Arguments, $LogPath)
+        $version = if ($Arguments[5] -eq 'user') { '1.0' } else { $machineVersion }
+        "App $($Arguments[2]) $version winget" | Set-Content -LiteralPath $LogPath
+        return 0
+    }
+    foreach ($exportVersions in @(@('2.42.6'), @('1.0', '3.0'))) {
+        $exportRows = @($exportVersions | ForEach-Object { @{ PackageIdentifier = 'Test.Upgrade'; Version = $_ } })
+        @{ Sources = @(@{ Packages = $exportRows }) } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $exportPath
+        foreach ($machineVersion in '3.0', 'Unknown') {
+            $dual = @(Get-WingetAlignment @($packages[1]) @('Test.Upgrade') (Read-WingetExport $exportPath) $Directory -RunWinget $dualScope)
+            $older = @($dual | Where-Object Classification -eq 'Upgrade')
+            Assert-Equal 2 $dual.Count 'Dual-scope classification'
+            Assert-Equal 1 $older.Count 'Exactly the older copy is selected'
+            Assert-Equal 'user' $older[0].Scope 'Newer or unreadable machine copy is excluded'
+            $machine = $dual | Where-Object Scope -eq 'machine'
+            Assert-Equal $(if ($machineVersion -eq 'Unknown') { 'Unknown' } else { 'Ahead' }) $machine.Classification 'Machine classification'
+        }
+    }
+    $post = Get-WingetScopedVersions @('Test.Upgrade', 'Test.Upgrade') $Directory -RunWinget $dualScope
+    Assert-Equal '1.0' $post['Test.Upgrade:user'] 'Read scoped reach evidence'
+    '[{"PackageId":"Test.Upgrade","Scope":"machine","Status":"Skipped","Reason":"already pinned"},{"PackageId":"Test.Upgrade","Scope":"user","Status":"NotRun","Reason":"absent"}]' |
+        Set-Content -LiteralPath $resultPath
+    Set-WingetAlignmentResults $dual @{ 'Test.Upgrade:user' = '2.42.6' } $resultPath
+    Assert-Equal 'NotReached' ($dual | Where-Object Scope -eq 'user').Result 'NotRun cannot borrow another result or scope'
+    Assert-Equal 'absent' ($dual | Where-Object Scope -eq 'user').Reason 'Retain NotRun reason'
+    Assert-Equal 'Match' ($dual | Where-Object Scope -eq 'machine').Classification 'Skipped is a match'
 }
 
 <#
@@ -135,6 +171,13 @@ function Test-WingetPendingReport([string] $Directory) {
     Assert-Equal $true (($unreadable -join ' ') -match 'Elevated worker: unknown \(treated as alive\)') 'Unreadable worker is assumed alive'
     Assert-Equal $false (($unreadable -join ' ') -match 'manual release') 'Unreadable worker prevents manual release advice'
 
+    $elevationPath = Join-Path $Directory 'elevation.state'
+    'not-needed' | Set-Content -LiteralPath $elevationPath
+    $notNeeded = @(Show-PendingWingetOperation $lockPath -ListProcesses {} 3>&1)
+    Assert-Equal $true (($notNeeded -join ' ') -match 'Elevated worker: not applicable') 'No worker for not-needed'
+    'attempted' | Set-Content -LiteralPath $elevationPath
+    $noPid = @(Show-PendingWingetOperation $lockPath -ListProcesses {} 3>&1)
+    Assert-Equal $true (($noPid -join ' ') -match 'Elevated worker: unknown \(treated as alive\)') 'Missing PID after elevation'
     $workerId = $PID + 1
     "$workerId $($record.StartTimeUtcTicks)" | Set-Content -LiteralPath (Join-Path $Directory 'worker.pid')
     # Simulate a visible worker whose process identity cannot be inspected.
@@ -143,6 +186,10 @@ function Test-WingetPendingReport([string] $Directory) {
         if ($processId -eq $workerId) { throw [UnauthorizedAccessException]::new('Start time denied') }
         Get-Process -Id $processId -ErrorAction Stop
     }
+    "attempted`nnot-needed" | Set-Content -LiteralPath $elevationPath
+    $malformed = @(Show-PendingWingetOperation $lockPath -ListProcesses {} 3>&1)
+    Assert-Equal $true (($malformed -join ' ') -match 'Elevated worker: unknown \(treated as alive\)') 'Malformed elevation state is unknown'
+    'attempted' | Set-Content -LiteralPath $elevationPath
     $denied = @(Show-PendingWingetOperation $lockPath -ReadProcess $readProcess -ListProcesses {} 3>&1)
     Assert-Equal 'pending' $denied[-1] 'Worker access denied response'
     Assert-Equal $true (($denied -join ' ') -match 'Elevated worker: unknown \(treated as alive\)') 'Worker access denied is assumed alive'
@@ -177,6 +224,7 @@ function Test-WingetStageRecovery([string] $Directory) {
     $installer = { [pscustomobject]@{ ProcessName = 'msiexec'; Id = 1234 } }
     $interrupted = @(Invoke-WingetOperation $interruptedLock 'align' $interruptedId $Directory {
         param($operationDirectory)
+        'attempted' | Set-Content -LiteralPath (Join-Path $operationDirectory 'elevation.state')
         $worker = Get-Process -Id $PID
         "$PID $($worker.StartTime.ToUniversalTime().Ticks)" | Set-Content -LiteralPath (Join-Path $operationDirectory 'worker.pid')
         '[{"PackageId":"Test.Partial","Status":"Upgraded"}]' | Set-Content -LiteralPath (Join-Path $operationDirectory 'result.json')

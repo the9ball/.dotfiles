@@ -68,8 +68,12 @@ function Show-PendingWingetOperation(
     if ($outcome -and $outcome.Trim()) { Write-Warning "Recorded outcome: $($outcome.Trim())" }
     $workerState = 'not applicable'
     if ($lock.Kind -eq 'align') {
-        $workerState = 'unknown (treated as alive)'
-        $identity = Get-Content -LiteralPath (Join-Path $lock.StepDirectory 'worker.pid') -Raw -ErrorAction SilentlyContinue
+        $elevation = [string] (Get-Content -LiteralPath (Join-Path $lock.StepDirectory 'elevation.state') -Raw -ErrorAction SilentlyContinue)
+        if ($elevation) { $elevation = $elevation.Trim() }
+        if ($elevation -cne 'not-needed') { $workerState = 'unknown (treated as alive)' }
+        $identity = if ($elevation -ceq 'attempted') {
+            Get-Content -LiteralPath (Join-Path $lock.StepDirectory 'worker.pid') -Raw -ErrorAction SilentlyContinue
+        }
         if ($identity -match '^([1-9][0-9]{0,9}) ([1-9][0-9]{0,18})\s*$') {
             $workerProcessId = 0
             $workerStartTime = 0L
@@ -182,17 +186,6 @@ function Get-WingetUpgradeState([string] $WorkDirectory, $ExitCode) {
     if ($ExitCode -in 0, 1 -and $record -and $record.Trim() -ceq 'completed') { return 'completed' }
     if ($ExitCode -eq 2 -and $record -and $record.Trim() -ceq 'not-started') { return 'not-started' }
     return 'pending'
-}
-
-<#
-.SYNOPSIS
-Converts a numeric version to four parts or returns no value for an unsupported version.
-#>
-function ConvertTo-WingetVersion($Value) {
-    if ($Value -isnot [string] -or $Value -notmatch '\A[0-9]+(\.[0-9]+){1,3}\z') { return }
-    $parts = ($Value.Split('.') + @('0', '0'))[0..3]
-    $normalized = $null
-    if ([version]::TryParse(($parts -join '.'), [ref] $normalized)) { return $normalized }
 }
 
 <#
@@ -312,49 +305,80 @@ function Get-WingetPackageCheck([string] $Winget, [string] $PackageId, [string] 
 
 <#
 .SYNOPSIS
-Classifies the packages confirmed installed using the export captured under the operation lock.
+Classifies confirmed installed copies from export or, for dual-scope packages, the scoped list output.
 #>
-function Get-WingetAlignment([object[]] $Packages, [string[]] $ConfirmedIds, [System.Collections.IDictionary] $InstalledVersions) {
+function Get-WingetAlignment(
+    [object[]] $Packages, [string[]] $ConfirmedIds, [System.Collections.IDictionary] $InstalledVersions,
+    [string] $ScopeDirectory, [scriptblock] $RunWinget = ${function:Invoke-WingetCommand}
+) {
     foreach ($package in $Packages) {
         $packageId = $package.PackageIdentifier
         if ($packageId -notin $ConfirmedIds) { continue }
+        $scopes = (Get-WingetScope $packageId (Join-Path $ScopeDirectory $packageId) -ReadVersions -RunWinget $RunWinget).Versions
+        $installedScopes = if ($scopes.Count) { $scopes.Keys } else { 'unknown' }
         $pinnedVersion = ConvertTo-WingetVersion $package.Version
-        $installedVersion = ConvertTo-WingetVersion $InstalledVersions[$packageId]
-        $classification = if ($null -eq $pinnedVersion -or $null -eq $installedVersion) { 'Unknown' }
-            elseif ($installedVersion -lt $pinnedVersion) { 'Upgrade' }
-            elseif ($installedVersion -gt $pinnedVersion) { 'Ahead' }
-            else { 'Match' }
-        [pscustomobject]@{
-            PackageId = $packageId
-            Pinned = $package.Version
-            Installed = $InstalledVersions[$packageId]
-            Classification = $classification
-            InstalledAfter = $null
-            Result = $null
-            UpgradeStatus = $null
+        foreach ($scope in $installedScopes) {
+            $installed = if ($scopes.Count -eq 1) { $InstalledVersions[$packageId] } else { $scopes[$scope] }
+            $installedVersion = ConvertTo-WingetVersion $installed
+            $classification = if ($null -eq $pinnedVersion -or $null -eq $installedVersion) { 'Unknown' }
+                elseif ($installedVersion -lt $pinnedVersion) { 'Upgrade' }
+                elseif ($installedVersion -gt $pinnedVersion) { 'Ahead' }
+                else { 'Match' }
+            [pscustomobject]@{
+                PackageId = $packageId
+                Scope = $scope
+                Pinned = $package.Version
+                Installed = $installed
+                Classification = $classification
+                InstalledAfter = $null
+                Result = $null
+                UpgradeStatus = $null
+                Reason = $null
+            }
         }
     }
 }
 
 <#
 .SYNOPSIS
-Records the normalized reach result and the independent worker status on each targeted row.
+Queries both scopes again for each targeted ID and returns versions by exact copy.
+#>
+function Get-WingetScopedVersions(
+    [string[]] $PackageIds, [string] $ScopeDirectory, [scriptblock] $RunWinget = ${function:Invoke-WingetCommand}
+) {
+    $versions = @{}
+    foreach ($id in ($PackageIds | Sort-Object -Unique)) {
+        $scopes = (Get-WingetScope $id (Join-Path $ScopeDirectory "$id.after") -ReadVersions -RunWinget $RunWinget).Versions
+        foreach ($scope in $scopes.Keys) { $versions["${id}:$scope"] = $scopes[$scope] }
+    }
+    return $versions
+}
+
+<#
+.SYNOPSIS
+Records the normalized reach result and the independent worker status on each targeted copy.
 #>
 function Set-WingetAlignmentResults(
     [object[]] $Targets, [System.Collections.IDictionary] $InstalledAfter, [string] $ResultPath
 ) {
-    $resultsById = @{}
+    $resultsByCopy = @{}
     if (Test-Path -LiteralPath $ResultPath -PathType Leaf) {
         foreach ($result in (Get-Content -LiteralPath $ResultPath -Raw | ConvertFrom-Json)) {
-            $resultsById[$result.PackageId] = $result
+            $resultsByCopy["$($result.PackageId):$($result.Scope)"] = $result
         }
     }
     foreach ($target in $Targets) {
-        $result = $resultsById[$target.PackageId]
-        $target.InstalledAfter = $InstalledAfter[$target.PackageId]
+        $key = "$($target.PackageId):$($target.Scope)"
+        $result = $resultsByCopy[$key]
+        $target.InstalledAfter = $InstalledAfter[$key]
+        $target.Reason = $result.Reason
         $pinnedVersion = ConvertTo-WingetVersion $target.Pinned
         $observedVersion = ConvertTo-WingetVersion $target.InstalledAfter
-        $target.Result = if ($observedVersion -eq $pinnedVersion) { 'Reached' } else { 'NotReached' }
+        if ($result.Status -eq 'Skipped') { $target.Classification = 'Match' }
+        $target.Result = if ($result.Status -eq 'Skipped' -or
+            ($result.Status -ne 'NotRun' -and $null -ne $pinnedVersion -and $observedVersion -eq $pinnedVersion)) {
+            'Reached'
+        } else { 'NotReached' }
         # Keep actual reach separate from pin and reboot reasons reported by the worker.
         $target.UpgradeStatus = if ($null -eq $result) { 'NoResult' }
             elseif ($result.ExitCode -in '0x00000669', '0x00000BC2', '0x8A150109', '0x8A15010A', '0x8A15010B') { 'RebootRequired' }
