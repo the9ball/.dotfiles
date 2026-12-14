@@ -4,25 +4,32 @@
     {
       "Packages": [
         {
-          "PackageIdentifier": "Amazon.AWSCLI"
+          "PackageIdentifier": "Amazon.AWSCLI",
+          "Version": "2.42.6"
         },
         {
-          "PackageIdentifier": "99designs.aws-vault"
+          "PackageIdentifier": "99designs.aws-vault",
+          "Version": "7.2.0"
         },
         {
-          "PackageIdentifier": "WinMerge.WinMerge"
+          "PackageIdentifier": "WinMerge.WinMerge",
+          "Version": "2.16.60.2"
         },
         {
-          "PackageIdentifier": "CPUID.CPU-Z"
+          "PackageIdentifier": "CPUID.CPU-Z",
+          "Version": "3.02"
         },
         {
-          "PackageIdentifier": "Cryptomator.Cryptomator"
+          "PackageIdentifier": "Cryptomator.Cryptomator",
+          "Version": "1.19.7"
         },
         {
-          "PackageIdentifier": "WinFsp.WinFsp"
+          "PackageIdentifier": "WinFsp.WinFsp",
+          "Version": "2.2.26323"
         },
         {
-          "PackageIdentifier": "sourcegit-scm.SourceGit"
+          "PackageIdentifier": "sourcegit-scm.SourceGit",
+          "Version": "2026.24"
         }
       ],
       "SourceDetails": {
