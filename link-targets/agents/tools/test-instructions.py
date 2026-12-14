@@ -267,6 +267,112 @@ class InstructionTests(unittest.TestCase):
         with self.assertRaisesRegex(VALIDATOR.ValidationError, pattern):
             VALIDATOR.validate(self.root)
 
+    def test_user_action_readiness_contract(self) -> None:
+        """Pin the shared readiness, timing, and delegation boundaries."""
+        root = VALIDATOR.instruction_root(SCRIPT)
+        instructions = VALIDATOR.read_source(root, "link-targets/agents/AGENTS.md")
+        interaction = instructions.split("## Interaction / Autonomy", 1)[1].split("### UI", 1)[0]
+        for sentence in (
+            "It is neither approval nor authorization, grants no authority, and cannot replace required approval.",
+            "Earlier instructions or approvals, including plan or test approval, the task request, "
+            "standing authorization, one-shot delegation, and conditional pre-approval, cannot establish readiness.",
+            "Confirm readiness when user action is required or cannot be ruled out before launch.",
+            "Continue without a checkpoint when pre-launch evidence establishes that no user action can occur,",
+            "Explicitly ask whether the user is ready and wait for an explicit reply.",
+            "The agent starting the step obtains confirmation directly from the user at that time.",
+            "only if it includes all the details above, explicitly asks about readiness, "
+            "and the agent starts the step immediately after the reply without another user response.",
+            "A user's unsolicited, explicit statement of readiness for the named step also counts "
+            "when given immediately before it with no intervening step.",
+            "If you have not given the details above for that step, give them, ask whether the user is ready, "
+            "and wait for an explicit reply before starting.",
+            "Confirm readiness once per user action or coherent interaction flow.",
+            "Confirm separately for each separately launched command or step, even if the response is the same.",
+            "Treat prompts raised by preparation steps as separate steps.",
+            "Delegates without direct user contact, such as subagents and non-interactively launched child agents, "
+            "must not start user-action steps or steps where user action cannot be ruled out before launch.",
+            "Stop before launch and report the step, purpose, expected prompts and responses, "
+            "expected result, and state needed to resume to the delegator.",
+        ):
+            with self.subTest(sentence=sentence):
+                self.assertIn(sentence, interaction)
+        self.assertNotIn("Include prompts in preparation as separate steps.", interaction)
+
+    def test_user_action_planning_and_worker_handoff(self) -> None:
+        """Pin where readiness is planned and what a stopped Worker must report."""
+        root = VALIDATOR.instruction_root(SCRIPT)
+        planning = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/implementation-planning/SKILL.md")
+        self.assertIn("Put user-action steps and their immediate stop points in the verification steps.", planning)
+        self.assertIn("Keep readiness confirmation out of Approval Candidates.", planning)
+        self.assertNotIn("record the readiness confirmation in the Approval Candidates section", planning)
+        self.assertIn("Plan approval does not establish readiness", planning)
+        orchestration = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/codex-orchestration/SKILL.md")
+        self.assertIn(
+            "Prohibit Workers from starting user-action steps or steps where user action cannot be ruled out before launch.",
+            orchestration,
+        )
+        self.assertIn(
+            "At a user-action stop, require the Worker to report the step, purpose, expected prompts and "
+            "responses, expected result, and state needed to resume.",
+            orchestration,
+        )
+
+    def test_winget_user_action_readiness(self) -> None:
+        """Pin sync pre-launch guards and readiness for standalone upgrades and retries."""
+        root = VALIDATOR.instruction_root(SCRIPT)
+        sync = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/dotfiles-sync/SKILL.md")
+        self.assertIn("combine readiness confirmation with the apply approval", sync)
+        self.assertIn("and the tools import use the full manifest", sync)
+        self.assertIn("    $enableSudoMayPrompt = $LASTEXITCODE -ne 0", sync)
+        self.assertIn("By the user's decision to accept this risk, keep the package state stable during sync.", sync)
+        self.assertNotIn("Under user decision R1 b", sync)
+        self.assertIn(
+            "Record the directory and the blob IDs of the manifest and both scripts. "
+            "If 7.1 succeeded during step 6, reuse its directory and verified copies only while `HEAD` is the synced commit "
+            "and each copy's blob ID matches the one recorded in 7.1. Otherwise run 7.1 again. "
+            "If 7.1 fails in step 7, stop before 7.2.",
+            sync,
+        )
+        self.assertIn(
+            "Confirm readiness separately immediately before each launch when its pre-launch check cannot rule out installers.",
+            sync,
+        )
+        self.assertIn("confirm readiness immediately before import unless the check conclusively found zero missing packages.", sync)
+        self.assertIn(
+            "      @($preChecks | Where-Object { $null -eq $_.ExitCode -or $_.ExitCode -ne 0 }).Count -eq 0)",
+            sync,
+        )
+        self.assertIn("Only a readable array with no `Upgrade` or `Unknown` and no classification failure", sync)
+        self.assertIn("which limits targets to the empty set of pre-classified upgrades.", sync)
+        self.assertIn("if ($alignmentLaunchMode -notin 'confirmed', 'no-installers')", sync)
+        self.assertIn("if ($alignmentLaunchMode -eq 'no-installers')", sync)
+        self.assertIn("    $preclassifiedTargetCopies = @()", sync)
+        self.assertIn(
+            "    $targets = @($targets | Where-Object { \"$($_.PackageId):$($_.Scope)\" -in $preclassifiedTargetCopies })",
+            sync,
+        )
+        self.assertIn("@($preAlignment | Where-Object Classification -notin 'Match', 'Ahead').Count -gt 0", sync)
+        self.assertNotIn("Before Windows apply or step 7, tell the user that installers and the upgrade batch may show UAC prompts.", sync)
+        self.assertNotIn(
+            "Tell the user that the alignment requests UAC once only when machine-scope copies "
+            "need to be upgraded from a non-elevated shell.",
+            sync,
+        )
+        upgrade = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/winget-upgrade/SKILL.md")
+        self.assertIn("Skip this step if no packages were selected.", upgrade)
+        self.assertIn("Confirm readiness immediately before every launch", upgrade)
+        self.assertIn("Scope is determined after launch.", upgrade)
+        self.assertIn(
+            "Confirm readiness immediately before each retry and explain that its installer may show its own UAC prompt.",
+            upgrade,
+        )
+        self.assertNotIn(
+            "Tell the user that one UAC prompt appears only if machine-scope copies need elevation, "
+            "then run the bundled script",
+            upgrade,
+        )
+        self.assertNotIn("tell the user it may show its own UAC prompt", upgrade)
+
     def test_valid_git_free_tree_and_alias(self) -> None:
         """Accept canonical source and normalize the published logical alias."""
         texts, edges = VALIDATOR.validate(self.root)
