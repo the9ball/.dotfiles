@@ -24,12 +24,17 @@ function Test-WingetListParsing {
     $fixtures = Join-Path $PSScriptRoot 'fixtures/winget-list'
     Assert-UpgradeValue '3.02' (Read-WingetListVersion (Get-Content "$fixtures/list-machine.ja.txt") 'CPUID.CPU-Z') 'Japanese display name with a version'
     Assert-UpgradeValue '2026.23' (Read-WingetListVersion (Get-Content "$fixtures/list-available.ja.txt") 'sourcegit-scm.SourceGit') 'Available is not the installed version'
+    # The English fixtures are synthetic; the host captured Japanese output.
     Assert-UpgradeValue '1.0' (Read-WingetListVersion (Get-Content "$fixtures/list-user.en.txt") 'Contoso.App') 'Synthetic English table'
-    foreach ($row in 'Contoso.App 2.0 Contoso.App 1.0 winget', 'App Contoso.A… 1.0 winget',
-        'App Contoso.App', 'App Contoso.App > 1.2 winget', 'App Contoso.App Unknown 1.2 winget', 'App Contoso.App 1 winget') {
-        Assert-UpgradeValue $null (Read-WingetListVersion @($row) 'Contoso.App') "Reject $row"
+    Assert-UpgradeValue $null (Read-WingetListVersion (Get-Content "$fixtures/list-unknown-header.synthetic.en.txt") 'Contoso.App') 'Reject available-only row with unknown header'
+    $header = 'Name ID          Version Source'
+    Assert-UpgradeValue '1.0' (Read-WingetListVersion @($header, 'App  Contoso.App 1.0 winget') 'Contoso.App') 'Table without Available'
+    foreach ($row in 'Contoso.App 2.0 Contoso.App 1.0 winget', 'App  Contoso.A…  1.0 winget',
+        'App  Contoso.App', 'App  Contoso.App > 1.2 winget', 'App  Contoso.App Unknown 1.2 winget', 'App  Contoso.App 1 winget',
+        'App  Contoso.App  1.0 winget') {
+        Assert-UpgradeValue $null (Read-WingetListVersion @($header, $row) 'Contoso.App') "Reject $row"
     }
-    Assert-UpgradeValue $null (Read-WingetListVersion @('App Contoso.App 1.0', 'App Contoso.App 2.0') 'Contoso.App') 'Reject multiple rows'
+    Assert-UpgradeValue $null (Read-WingetListVersion @($header, 'App  Contoso.App 1.0', 'App  Contoso.App 2.0') 'Contoso.App') 'Reject multiple rows'
     Assert-UpgradeValue $null (Read-WingetListVersion @('Name ID          Version Available Source', 'App  Contoso.App         2.0       winget') 'Contoso.App') 'Reject available-only row'
 }
 
@@ -60,7 +65,7 @@ function Test-WingetUpgradeCase($Case, [string] $Root, [string] $Manifest) {
             }
             if ($version -eq 'error') { return 9 }
             if ($version -eq 'missing') { return -1978335212 }
-            "Contoso Contoso.App $version winget" | Set-Content -LiteralPath $LogPath
+            @('Name    ID          Version Source', "Contoso Contoso.App $version winget") | Set-Content -LiteralPath $LogPath
             return 0
         }
         if ($Case.Pinned -ne $false) {

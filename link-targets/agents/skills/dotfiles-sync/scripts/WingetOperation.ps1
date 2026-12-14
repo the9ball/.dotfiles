@@ -1,6 +1,8 @@
 <#
 .SYNOPSIS
 Defines the dotfiles-sync winget stage, locking, and version helpers for dot-sourcing.
+.NOTES
+Requires functions from Invoke-WingetUpgrade.ps1, which the step 7 preamble dot-sources first.
 #>
 
 <#
@@ -375,8 +377,7 @@ function Set-WingetAlignmentResults(
         $pinnedVersion = ConvertTo-WingetVersion $target.Pinned
         $observedVersion = ConvertTo-WingetVersion $target.InstalledAfter
         if ($result.Status -eq 'Skipped') { $target.Classification = 'Match' }
-        $target.Result = if ($result.Status -eq 'Skipped' -or
-            ($result.Status -ne 'NotRun' -and $null -ne $pinnedVersion -and $observedVersion -eq $pinnedVersion)) {
+        $target.Result = if ($result.Status -ne 'NotRun' -and $null -ne $pinnedVersion -and $observedVersion -eq $pinnedVersion) {
             'Reached'
         } else { 'NotReached' }
         # Keep actual reach separate from pin and reboot reasons reported by the worker.

@@ -38,10 +38,11 @@ System.String
 
 .NOTES
 Exit Codes:
-0 - Every package was upgraded or had no applicable upgrade.
-1 - At least one copy failed, was blocked, or was not run, or the batch is pending.
-2 - Invalid input, elevation was declined or failed, or the elevated worker did
-    not produce any result.
+0 - Every copy succeeded or was skipped.
+1 - At least one copy failed, was blocked, or was not run. A batch whose
+    completion cannot be confirmed also returns 1 without writing upgrade.state.
+2 - Preparation failed or elevation was cancelled, with proof that no copy
+    started. If a user copy already ran, the batch instead returns 1.
 
 The work directory's upgrade.state records not-started or completed when the
 batch can prove its state. An absent or unreadable record leaves completion
@@ -195,17 +196,20 @@ function ConvertTo-WingetVersion($Value) {
 Reads the installed version from exactly one list row with exactly one ID token.
 #>
 function Read-WingetListVersion([string[]] $Lines, [string] $Id) {
+    $headerPattern = '^\s*(?:Name|名前)\s+ID(?<gap>[ \t]+)(?:Version|バージョン)(?:[ \t]+(?:Available|利用可能))?(?:[ \t]+(?:Source|ソース))?[ \t]*$'
+    $headers = @($Lines | Select-String -Pattern $headerPattern)
+    if ($headers.Count -ne 1) { return }
+    $versionOffset = 2 + $headers[0].Matches[0].Groups['gap'].Length
+
     $pattern = '(?<!\S)' + [regex]::Escape($Id) + '(?!\S)'
     $rows = @($Lines | Where-Object { $_ -imatch $pattern })
     if ($rows.Count -ne 1 -or $rows[0] -match '…') { return }
     $tokens = [regex]::Matches($rows[0], $pattern, 'IgnoreCase')
     if ($tokens.Count -ne 1) { return }
     $version = [regex]::Match($rows[0].Substring($tokens[0].Index + $Id.Length), '^\s+(\S+)')
-    # A blank installed-version cell can leave the available version as the next token.
-    foreach ($line in $Lines) {
-        if ($line -match '\bID(?<gap>\s+)(?:Version|バージョン)\s+(?:Available|利用可能)(?:\s|$)' -and
-            $Id.Length + $version.Groups[1].Index -ne 2 + $Matches.gap.Length) { return }
-    }
+    # Measure from the ID to avoid depending on the display width of the package name.
+    # An empty installed-version cell can leave the available version as the next token.
+    if ($Id.Length + $version.Groups[1].Index -ne $versionOffset) { return }
     if ($version.Success -and (ConvertTo-WingetVersion $version.Groups[1].Value)) { $version.Groups[1].Value }
 }
 

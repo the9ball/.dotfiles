@@ -53,7 +53,9 @@ function Test-WingetAlignment([string] $Directory) {
     $singleScope = {
         param($Arguments, $LogPath)
         if ($Arguments[5] -eq 'machine') { return -1978335212 }
-        "App $($Arguments[2]) 9.9 winget" | Set-Content -LiteralPath $LogPath
+        $packageId = $Arguments[2]
+        @("Name ID$(' ' * ($packageId.Length - 1))Version Source", "App  $packageId 9.9 winget") |
+            Set-Content -LiteralPath $LogPath
         return 0
     }
     $classified = @(Get-WingetAlignment $packages $cases.Keys $installed $Directory -RunWinget $singleScope)
@@ -78,7 +80,9 @@ function Test-WingetAlignment([string] $Directory) {
     $dualScope = {
         param($Arguments, $LogPath)
         $version = if ($Arguments[5] -eq 'user') { '1.0' } else { $machineVersion }
-        "App $($Arguments[2]) $version winget" | Set-Content -LiteralPath $LogPath
+        $packageId = $Arguments[2]
+        @("Name ID$(' ' * ($packageId.Length - 1))Version Source", "App  $packageId $version winget") |
+            Set-Content -LiteralPath $LogPath
         return 0
     }
     foreach ($exportVersions in @(@('2.42.6'), @('1.0', '3.0'))) {
@@ -101,7 +105,14 @@ function Test-WingetAlignment([string] $Directory) {
     Set-WingetAlignmentResults $dual @{ 'Test.Upgrade:user' = '2.42.6' } $resultPath
     Assert-Equal 'NotReached' ($dual | Where-Object Scope -eq 'user').Result 'NotRun cannot borrow another result or scope'
     Assert-Equal 'absent' ($dual | Where-Object Scope -eq 'user').Reason 'Retain NotRun reason'
-    Assert-Equal 'Match' ($dual | Where-Object Scope -eq 'machine').Classification 'Skipped is a match'
+    Assert-Equal 'Match' $machine.Classification 'Skipped records a match at upgrade time'
+    Assert-Equal 'Skipped' $machine.UpgradeStatus 'Retain skipped worker status'
+    Assert-Equal 'already pinned' $machine.Reason 'Retain skipped worker reason'
+    Assert-Equal 'NotReached' $machine.Result 'Skipped needs confirmation for its own scope'
+    Set-WingetAlignmentResults $dual @{ 'Test.Upgrade:machine' = '3.0' } $resultPath
+    Assert-Equal 'NotReached' $machine.Result 'Skipped copy differs from the pin'
+    Set-WingetAlignmentResults $dual @{ 'Test.Upgrade:machine' = '2.42.6.0' } $resultPath
+    Assert-Equal 'Reached' $machine.Result 'Skipped copy confirmed at the normalized pin'
 }
 
 <#

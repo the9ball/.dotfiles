@@ -373,14 +373,16 @@ Invoke-WingetOperation $wingetLockPath 'align' $operationId $wingetWorkDirectory
     $upgradeExitCode | Set-Content -LiteralPath "$logBase.upgrade-exit"
     Move-Item -LiteralPath $scopeDirectory -Destination (Join-Path $operationDirectory 'scope-before')
     $upgradeState = Get-WingetUpgradeState $operationDirectory $upgradeExitCode
+    $resultPath = Join-Path $operationDirectory 'result.json'
     if ($upgradeState -ne 'completed') {
+      if ($upgradeState -eq 'not-started') { Set-WingetAlignmentResults $targets @{} $resultPath }
       ConvertTo-Json -InputObject $classification | Set-Content -LiteralPath "$logBase.alignment.json"
       if ($upgradeState -eq 'not-started') { return 'start-failed' }
       Write-Warning 'Upgrade completion is unknown. Keep the lock and check the worker and installers.'
       return 'pending'
     }
     $installedAfter = Get-WingetScopedVersions @($targets.PackageId) $operationDirectory
-    Set-WingetAlignmentResults $targets $installedAfter (Join-Path $operationDirectory 'result.json')
+    Set-WingetAlignmentResults $targets $installedAfter $resultPath
   } else {
     Move-Item -LiteralPath $scopeDirectory -Destination (Join-Path $operationDirectory 'scope-before')
   }
@@ -389,11 +391,11 @@ Invoke-WingetOperation $wingetLockPath 'align' $operationId $wingetWorkDirectory
 }
 ```
 
-After the background process exits, use `Read-WingetOutcome` on `<alignment operation ID>.exit` in the alignment subdirectory. Read `<alignment operation ID>.alignment.json` in the step directory when available. Per-copy confirmation queries require a known completed upgrade batch. If the worker might have stopped during an upgrade, keep the lock and stop all winget operations for this sync. Report `Skipped` as Match (一致) and `NotRun` as NotReached (未到達) with its reason. Also report NotReached when the confirmed copy does not match the pin, even if the upgrade summary reports success. Report `RebootRequired` and `BlockedByPin` separately. When retrying after completion, use a new operation ID and take a fresh export under the lock.
+After the background process exits, use `Read-WingetOutcome` on `<alignment operation ID>.exit` in the alignment subdirectory. Read `<alignment operation ID>.alignment.json` in the step directory when available. Per-copy confirmation queries require a known completed upgrade batch. If the worker might have stopped during an upgrade, keep the lock and stop all winget operations for this sync. Report `Skipped` with Match (一致) as its classification and its reason. Report reach separately. A targeted copy is NotReached (未到達) if it was `NotRun` or its confirmation is missing or differs from the pin. If the batch failed before starting, use the available per-copy results and reasons without running confirmation queries. Report `RebootRequired` and `BlockedByPin` separately. When retrying after completion, use a new operation ID and take a fresh export under the lock.
 
 ### 7.5 Outcome and recovery
 
-- **Pending:** a stage reports `pending`, a started operation has no complete outcome, or the wrapper could not confirm lock release. Check the task and lock, then keep the step directory and any operation directory referenced by the lock. Report the observed outcome and remaining lock in step 8.
+- **Pending:** a stage reports `pending`, a started operation has no complete outcome, or the wrapper could not confirm lock release. An elevated worker that exits during request validation can also leave the batch pending because it leaves no proof of completion. Check the task and lock, then keep the step directory and any operation directory referenced by the lock. Report the observed outcome and remaining lock in step 8.
 - **Not run:** the preconditions were unmet, or a lock or the winget.exe guard blocked a stage. Report that stage and stop winget operations. A live lock owner is already running a cooperating operation.
 - **Failed:** the manifest check stopped the step, import failed to start or returned a nonzero exit code, the upgrade failed before starting, a package check failed, an export failed, or a targeted upgrade did not reach the pin. Include any classifications and results that were obtained.
 - **Partly missing:** the import returned zero and finished checking, but some packages are missing. Report their IDs even if eligible packages aligned.
@@ -406,7 +408,7 @@ A lock left after its owner exits is pending even when its matching outcome exis
 - The starting branch, and the starting and final `master` commits.
 - The Renovate run and its outcome. For a Renovate PR, report its URL and state, and list the merged aqua and winget changes from `gh pr diff <number> -R "$REPO"`. Otherwise report "no updates", "update failed", or "package update not included", as applicable.
 - What `chezmoi apply` changed, which scripts ran, and the verification result.
-- The winget outcome from step 7, or "not applicable" or "not run". Include the import exit code, each package's installation status, pinned and exported versions, alignment classification and reach result, and any reboot or pin status. Give the log paths and explain start and export failures from their logs. For pending work, also report the operation ID, directory, task ID if available, lock status, and process evidence from 7.5.
+- The winget outcome from step 7, or "not applicable" or "not run". Include the import exit code and each package's installation status. For each copy, report its scope, pinned and observed versions before and after alignment when available, classification and reach result, `Skipped` or `NotRun` with the reason, and any reboot or pin status. Give the log paths and explain start and export failures from their logs. For pending work, also report the operation ID, directory, task ID if available, lock status, and process evidence from 7.5.
 - Anything skipped or left for the user, such as working-tree changes kept in step 1.
 
 Delete the temporary files this skill created once its operations and lock release are confirmed. If a lock remains, keep any step or work directory it references, including `worker.pid`, `elevation.state`, `machine.state`, `upgrade.state`, operation outcomes, and logs. If the lock is unreadable and could refer to this step, preserve the entire step directory. Report the lock path and the preserved directories.
