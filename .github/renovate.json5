@@ -1,7 +1,30 @@
 {
   // The file preset applies its regex managers and rules only to aqua.yaml.
   extends: ['github>aquaproj/aqua-renovate-config:file#2.15.0(^aqua\\.yaml$)'],
-  enabledManagers: ['custom.regex'],
+  enabledManagers: ['custom.regex', 'custom.jsonata'],
+  customManagers: [
+    {
+      customType: 'jsonata',
+      managerFilePatterns: ['/^winget\\.json$/'],
+      fileFormat: 'json',
+      // Map export entries to dependencies keyed by their manifest tree path.
+      matchStrings: [
+        'Sources.Packages.{"depName": PackageIdentifier, "currentValue": Version, "packageName": $lowercase($substring(PackageIdentifier, 0, 1)) & "/" & $replace(PackageIdentifier, ".", "/")}',
+      ],
+      datasourceTemplate: 'custom.winget-pkgs',
+      versioningTemplate: 'regex:^(?<major>\\d+)\\.(?<minor>\\d+)(\\.(?<patch>\\d+))?(\\.(?<build>\\d+))?$',
+    },
+  ],
+  customDatasources: {
+    'winget-pkgs': {
+      defaultRegistryUrlTemplate: 'https://api.github.com/repos/microsoft/winget-pkgs/git/trees/master:manifests/{{packageName}}?recursive=1',
+      // Require a direct installer or singleton manifest for this ID to exclude
+      // child packages. A truncated tree cannot establish the available versions.
+      transformTemplates: [
+        '($id := $replace($substringAfter("{{packageName}}", "/"), "/", "."); {"releases": truncated = false ? [$distinct(tree[type = "blob" and $count($split(path, "/")) = 2 and ($substringAfter(path, "/") in [$id & ".installer.yaml", $id & ".yaml"])].$substringBefore(path, "/"))[$contains($, /^[0-9]+(\\.[0-9]+){1,3}$/)].{"version": $}] : []})',
+      ],
+    },
+  },
   dependencyDashboard: { enabled: false },
   prHourlyLimit: 0,
   prConcurrentLimit: 0,
@@ -21,7 +44,7 @@
       enabled: false,
     },
     {
-      // Override the preset groups so Renovate opens one aqua update PR.
+      // Override the preset groups so aqua and winget share one update PR.
       matchPackageNames: ['*'],
       groupName: 'aqua packages',
     },

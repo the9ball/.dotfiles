@@ -32,6 +32,17 @@ jobs:
           permission-checks: read
           permission-statuses: read
 
+      - name: Record master before Renovate
+        id: master-before
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          master_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq '.object.sha')
+          [[ "$master_sha" =~ ^[0-9a-f]{40}$ ]]
+          printf 'sha=%s\n' "$master_sha" >> "$GITHUB_OUTPUT"
+
       - name: Run Renovate
         uses: renovatebot/github-action@ebcbb513d07ead4d9c0c2139064301db05e84a3e # v46.3.15
         with:
@@ -50,16 +61,57 @@ jobs:
       - name: Check Renovate report
         shell: bash
         env:
-          REPORT_REPOSITORY: ${{ github.repository }}
+          MASTER_BEFORE: ${{ steps.master-before.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
 
-          # Check extraction from aqua.yaml and inspect dependency results across all managers.
-          jq -ers --arg repository "$REPORT_REPOSITORY" '
+          # Read each commit because an ID change can be reverted during the run.
+          master_after=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq '.object.sha')
+          [[ "$MASTER_BEFORE" =~ ^[0-9a-f]{40}$ && "$master_after" =~ ^[0-9a-f]{40}$ ]]
+          comparison=$(gh api "repos/$GITHUB_REPOSITORY/compare/$MASTER_BEFORE...$master_after")
+          commits=$(jq -er '
+            if (.status | IN("ahead", "identical"))
+               and (.commits | type == "array")
+               and (.total_commits | type == "number")
+               and .total_commits <= (.commits | length)
+               and all(.commits[].sha; type == "string" and test("^[0-9a-f]{40}$"))
+            then [.commits[].sha] | join("\n")
+            else error("Winget report inconclusive: master comparison is incomplete or not a fast-forward") end
+          ' <<< "$comparison")
+          expected_ids=
+          while IFS= read -r sha; do
+            [[ -n "$sha" ]] || continue
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+            # Compare only IDs. A version-only merge can land during Renovate.
+            ids=$(gh api -H 'Accept: application/vnd.github.raw+json' \
+              "repos/$GITHUB_REPOSITORY/contents/winget.json?ref=$sha" |
+              jq -ces '
+                if length != 1 then error("Expected one winget manifest") else .[0] end
+                | [.Sources[].Packages[].PackageIdentifier] | sort
+                | if length > 0 and all(.[]; type == "string" and length > 0)
+                  and length == (unique | length)
+                  then . else error("Invalid winget ID set") end
+              ')
+            if [[ -z "$expected_ids" ]]; then
+              expected_ids=$ids
+            elif [[ "$expected_ids" != "$ids" ]]; then
+              echo "Winget report inconclusive: package IDs differ at $sha" >&2
+              exit 1
+            fi
+          done <<< "$(printf '%s\n' "$MASTER_BEFORE" "$master_after" "$commits")"
+
+          # Check both extractions and inspect dependency results across all managers.
+          jq -ers --arg repository "$GITHUB_REPOSITORY" --argjson expected_ids "$expected_ids" '
             if length == 1 then .[0] else error("Expected one Renovate report") end
             | .repositories[$repository] // error("Missing report entry for " + $repository)
             | [.packageFiles[]?[]?] as $packageFiles
+            | [$packageFiles[] | select(.packageFile == "winget.json") | .deps[]?] as $wingetDeps
             | [
+                (if ([$wingetDeps[].depName] | sort) == $expected_ids
+                 then empty else "winget.json dependency IDs must match the manifest without duplicates" end),
+                ($wingetDeps[] | select(.datasource != "custom.winget-pkgs" or .skipReason != null)
+                 | "\(.depName): unexpected winget datasource \(.datasource) or skipReason \(.skipReason)"),
                 (if any($packageFiles[] | select(.packageFile == "aqua.yaml") | .deps[]?; .skipReason == null) then empty
                  else "No active dependencies in aqua.yaml" end),
                 ($packageFiles[].deps[]? | .depName as $name |

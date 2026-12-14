@@ -1,4 +1,4 @@
-# Automated aqua package updates
+# Automated aqua and winget package updates
 
 [Renovate](../.github/workflows/renovate.yaml) runs daily at 05:20 JST
 (20:20 UTC on the previous day). To run it on demand, select
@@ -7,8 +7,9 @@
 ## Update scope
 
 The [configuration](../.github/renovate.json5) uses the aqua `file` preset at
-2.15.0 and enables only its regex managers for `aqua.yaml`. Renovate groups the
-package versions and the annotated standard registry `ref` in a single PR.
+2.15.0 for `aqua.yaml` and a JSONata manager for `winget.json`. Renovate groups the
+aqua package versions, the annotated standard registry `ref`, and the winget
+version pins in the existing **aqua packages** PR.
 The kubectx and kubens entries stay pinned because their completion archive
 versions and hashes in `chezmoi/.chezmoiexternal.toml` must change together.
 
@@ -21,7 +22,16 @@ curl.se download and checksum file exist for that version, then follow the
 usual review.
 
 GitHub Actions, the Renovate image and aqua preset, the bootstrap aqua version,
-and files outside `aqua.yaml` are outside automatic update scope.
+and files outside `aqua.yaml` and `winget.json` are updated manually.
+
+The winget datasource queries the winget-pkgs Git tree for each package. It
+accepts two to four numeric version components with a direct installer or
+singleton manifest for that ID. The pins let reviewers choose and track
+versions and let CI detect removed pins. The URL and SHA256 in a published
+manifest can change under the same version, and app auto-updates can move
+the host above its pin. Until [#399](https://github.com/the9ball/.dotfiles/issues/399),
+updates have no waiting period and can reach hosts in about one day.
+See [SETUP.md](../SETUP.md#windows-の-winget-固定版) for Windows sync behavior.
 
 ## GitHub App setup
 
@@ -77,12 +87,32 @@ The path includes the run ID and attempt. The step fails for any of these cases:
 
 - The report is missing or cannot be parsed, or the repository entry is missing.
 - No dependency in `aqua.yaml` is active across the reported managers.
+- Winget's extracted IDs differ from the manifest, include duplicates, use
+  another datasource, or have a skip reason.
+- The comparison is inconclusive because the winget ID set changed during
+  the run, master did not advance by fast-forward, the compare response is
+  incomplete, or the API reads failed. Rerun Renovate to recheck the interval.
 - A reported dependency has warnings or a skip reason other than
   `disabled` or `package-rules`.
 - A dependency with a name starting with `ahmetb/kubectx` has no skip reason.
 - A branch reports `error`, `pr-limit-reached`, `branch-limit-reached`,
   `commit-per-run-limit-reached`, or `commit-hourly-limit-reached`.
   These are Renovate 44.263.5 branch results. An absent branch list counts as empty.
+
+The report check runs after Renovate processes PRs. The merge gate is
+`ci-required`, which checks pinned winget manifests when a PR or push
+changes `winget.json`. A lookup failure leaves the affected dependency with a
+warning. An aqua-only PR can still merge. A shared PR with winget changes
+can fail `ci-required` during a winget-pkgs outage, holding its aqua changes
+as well. Rerun the failing CI after the outage. Lookup warnings fail the
+Renovate run, so dotfiles-sync stops when it is waiting for that run.
+
+[Check pinned winget versions](../.github/workflows/winget-versions.yaml)
+also runs daily and on demand. Its failure appears in Actions independently
+of Renovate and dotfiles-sync. A fixed version may disappear without a
+Renovate warning. If there is a newer version, review the Renovate PR for
+it. If there is no replacement, the user decides whether to remove the
+package from `winget.json`.
 
 Find Renovate PRs using the App login above and a head branch starting with
 `renovate/`. Check the watched run's conclusion before classifying its outcome.
@@ -113,7 +143,7 @@ an open Renovate PR.
    Confirm repository finalization can read the issue list with the installation
    token that omits Issues permission. This access remains unverified. A
    rejection would fail every run. Stop under the permission rule above.
-3. When a PR is opened, verify its author, head branch, and `aqua.yaml` diff.
+3. When a PR is opened, verify its author, head branch, and the `aqua.yaml` and `winget.json` diffs whenever those files change.
    Confirm `ci-required` runs on its head commit without `action_required` and
    that auto-merge waits for it to pass. Compare dotfiles-sync's reported
    outcome with the run and PR state. Exercise the PR checks on a later run

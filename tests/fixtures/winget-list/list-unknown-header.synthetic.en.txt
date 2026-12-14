@@ -1,0 +1,3 @@
+Name Id          Installed Available Source
+-------------------------------------------
+App  Contoso.App           2.0       winget
