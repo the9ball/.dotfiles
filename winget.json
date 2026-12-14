@@ -5,7 +5,7 @@
       "Packages": [
         {
           "PackageIdentifier": "Amazon.AWSCLI",
-          "Version": "2.42.6"
+          "Version": "2.43.7"
         },
         {
           "PackageIdentifier": "99designs.aws-vault",
