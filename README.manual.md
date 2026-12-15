@@ -1165,11 +1165,19 @@ claude plugin validate link-targets/claude/mods/context
 claude plugin test link-targets/claude/mods/context
 `````
 
-### Claude Codeのターン終了通知
+### Claude Codeの完了・異常終了・入力待ち通知
 
-`task-complete-notify`のClaude Code用スクリプト（`claude-stop-hook.ps1`）を`Stop`フックに登録すると、Claude Codeの応答が終わり、バックグラウンドの作業（バックグラウンドのサブエージェントやシェル、予約された再開）が残っていないときに、固定文`Claude turn finished`に送信時刻（例：`Claude turn finished 18:34:27`）を付けてntfy.shへ送ります。時刻を付けるのは、直前と同じ本文の通知をヘルスバンドなどが転送しないことがあるためです。サブエージェントの終了では送りません。送信先topicは、Claude Codeが起動元から引き継ぐ環境変数`NTFY_TOPIC`です。未設定または不正な値なら何も送りません。
+`task-complete-notify`のClaude Code用スクリプト（`claude-stop-hook.ps1`）は、次のイベントに応じてntfy.shへ固定文を送ります。
 
-登録はCodexと同じく手動です。`chezmoi apply`では登録しません。[`references/claude-settings.json`](link-targets/agents/skills/task-complete-notify/references/claude-settings.json)の`Stop`エントリを、既存のフックや他のキーを残したまま`~/.claude/settings.json`へマージし、スクリプトのパスを実際の絶対パスに置き換えてから、新しいClaude Codeセッションを開始してください。手順の詳細は[`SKILL.md`](link-targets/agents/skills/task-complete-notify/SKILL.md)の「Claude Code」節を参照してください。
+| フック | 通知する条件 | 本文 |
+| --- | --- | --- |
+| `Stop` | バックグラウンドの作業や予約された再開が残っていない | `Claude turn finished` |
+| `StopFailure` | 異常終了した | `Claude turn failed` |
+| `PermissionRequest` | 選択肢、プランの承認、ツールの許可などで入力を求める | `Claude needs input` |
+
+本文の末尾に送信時刻を付けます（例：`Claude turn finished 18:34:27`）。直前と同じ本文の通知をヘルスバンドなどが転送しないことがあるためです。入力を読み取れなかった場合は`Claude turn finished`を送ります。サブエージェントの終了やEscでの中断では送りません。送信先topicは、Claude Codeが起動元から引き継ぐ環境変数`NTFY_TOPIC`です。未設定または不正な値なら何も送りません。
+
+登録はCodexと同じく手動です。`chezmoi apply`では登録しません。[`references/claude-settings.json`](link-targets/agents/skills/task-complete-notify/references/claude-settings.json)の3つのエントリを、既存のフックや他のキーを残したまま`~/.claude/settings.json`へマージします。暫定の3イベント設定を使っている場合は、`PreToolUse`からこの通知の登録を削除し、`StopFailure`を追加し、`PermissionRequest`に`"async": true`を指定します。スクリプトのパスを実際の絶対パスに置き換え、新しいClaude Codeセッションを開始してください。手順と制約は[`SKILL.md`](link-targets/agents/skills/task-complete-notify/SKILL.md)の「Claude Code」節を参照してください。
 
 ## Datadog MCPの設定
 

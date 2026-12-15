@@ -9,7 +9,7 @@ param()
 function Read-HookInput {
     <#
     .SYNOPSIS
-    Reads the Stop hook input as UTF-8 text within a size and time limit.
+    Reads the Claude Code hook input as UTF-8 text within a size and time limit.
     .PARAMETER InputStream
     The caller-owned input stream. It is read to the end but not disposed.
     .PARAMETER MaximumBytes
@@ -53,50 +53,62 @@ function Read-HookInput {
     }
 }
 
-function Test-ClaudeTurnIdle {
+function Get-ClaudeNotificationKind {
     <#
     .SYNOPSIS
-    Decides whether a Claude Code Stop event means the session waits for the user.
+    Selects a fixed notification kind for a Claude Code hook event.
     .PARAMETER InputText
-    The raw Stop hook input JSON, or $null when it could not be read.
+    The raw hook input JSON, or $null when it could not be read.
     .OUTPUTS
-    System.Boolean. $false only when background_tasks or session_crons is a
-    non-empty array, which means background work will resume the session.
+    System.String. Finished, Failed, NeedsInput, or $null to skip delivery.
     .NOTES
-    Only those two fields are inspected, and no input value is retained or output.
-    Missing, malformed, or unexpected input counts as idle, so a change in the
-    input format causes extra notifications instead of silently stopping them.
+    Missing or unreadable event data falls back to Finished. Only a Stop event
+    checks background work. Another hook may continue the turn while work is
+    pending, so a later Stop must remain eligible when stop_hook_active is true.
     #>
     param([AllowNull()][string]$InputText)
-    if ([string]::IsNullOrWhiteSpace($InputText)) { return $true }
+    if ([string]::IsNullOrWhiteSpace($InputText)) { return 'Finished' }
     try {
-        $HookInput = ConvertFrom-Json -InputObject $InputText -AsHashtable -Depth 64 -NoEnumerate
+        $HookInput = ConvertFrom-Json -InputObject $InputText -AsHashtable -Depth 64 -NoEnumerate -ErrorAction Stop
     }
     catch {
-        return $true
+        return 'Finished'
     }
-    if ($HookInput -isnot [Collections.IDictionary]) { return $true }
-    foreach ($FieldName in @('background_tasks', 'session_crons')) {
-        $FieldValue = $HookInput[$FieldName]
-        if ($FieldValue -is [Collections.IList] -and $FieldValue.Count -gt 0) { return $false }
+
+    if ($HookInput -isnot [Collections.IDictionary]) { return 'Finished' }
+    $EventName = $HookInput['hook_event_name']
+    if ($null -eq $EventName) { return 'Finished' }
+    if ($EventName -isnot [string]) { return $null }
+    switch -CaseSensitive ($EventName) {
+        '' { return 'Finished' }
+        'StopFailure' { return 'Failed' }
+        'PermissionRequest' { return 'NeedsInput' }
+        'Stop' {
+            foreach ($FieldName in @('background_tasks', 'session_crons')) {
+                $FieldValue = $HookInput[$FieldName]
+                if ($FieldValue -is [Collections.IList] -and $FieldValue.Count -gt 0) { return $null }
+            }
+            return 'Finished'
+        }
+        default { return $null }
     }
-    return $true
 }
 
 function Invoke-ClaudeStopHook {
     <#
     .SYNOPSIS
-    Sends the fixed Claude Code notification only when no background work remains.
+    Sends the fixed notification for an eligible Claude Code hook event.
     .PARAMETER InputStream
-    The Stop hook input. Pass $null to treat the input as unavailable.
+    The Claude Code hook input. Pass $null to treat the input as unavailable.
     .OUTPUTS
     System.String. An empty JSON object with no continuation decision.
     #>
     param([AllowNull()][IO.Stream]$InputStream)
     try {
         $InputText = Read-HookInput -InputStream $InputStream
-        if (Test-ClaudeTurnIdle -InputText $InputText) {
-            $null = Invoke-TurnNotification -Source 'Claude'
+        $Kind = Get-ClaudeNotificationKind -InputText $InputText
+        if ($null -ne $Kind) {
+            $null = Invoke-TurnNotification -Source 'Claude' -Kind $Kind
         }
     }
     catch {

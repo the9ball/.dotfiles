@@ -1,6 +1,6 @@
 ---
 name: task-complete-notify
-description: Configure or troubleshoot fixed ntfy notifications for every Codex Stop event on Windows or WSL, and for Claude Code Stop events with no background work left.
+description: Configure or troubleshoot fixed ntfy notifications for Codex Stop events and for Claude Code turn completion, failures, and requests for input.
 ---
 
 # Agent turn notifications
@@ -34,20 +34,35 @@ These rules describe the Codex entry point. The Claude Code entry point differs 
 
 ## Claude Code
 
-Claude Code runs [its own entry point](scripts/claude-stop-hook.ps1), which reuses the shared sender and sends only `Claude turn finished` followed by the local send time.
-Claude Code fires `Stop` whenever a response ends, including when background work such as a background subagent or shell will resume the session later. To notify only when the session waits for the user, this entry point differs from the Codex rules above as follows:
+Register [the Claude Code entry point](scripts/claude-stop-hook.ps1) for the three events below. It uses the same sender as Codex and appends the local send time as `HH:mm:ss`. It emits only `{}` and exits 0 for every event.
 
-- It reads the hook input to the end, within 16 MiB and 3 seconds, and inspects only `background_tasks` and `session_crons`. No input value is retained, logged, or sent.
-- Unlike the Codex entry point, delivery waits for that read instead of starting while input drains, and nothing is drained after delivery. The worst case is process startup plus 3 seconds of reading plus the 10-second HTTP deadline, within the 20-second example timeout.
-- It skips sending when either field is a non-empty array. Missing, malformed, oversized, or late input counts as idle and sends, so a change in the input format causes extra notifications rather than none.
+| Hook input | Mode | Delivery |
+| --- | --- | --- |
+| `Stop` | Synchronous | Sends `Claude turn finished` when neither `background_tasks` nor `session_crons` is a non-empty array. The decision ignores `stop_hook_active`. |
+| `StopFailure` | Synchronous | Sends `Claude turn failed`. |
+| `PermissionRequest` | Asynchronous | Sends `Claude needs input` for prompts such as choices, plan approval, and permission dialogs. |
+| Any other non-empty `hook_event_name` | Unregistered | Skips delivery. |
+| Missing, unreadable, or malformed input, or missing event name | Either | Falls back to `Claude turn finished`. |
 
-Setup is manual, as for Codex:
+The hook reads input to EOF for up to 3 seconds and parses at most 16 MiB. Oversized input is drained within that deadline. An oversized or late payload takes the same fallback path, including during an asynchronous permission request. Hook input values stay out of the message, logs, and output.
+
+The example's 20-second synchronous timeout covers process startup, the input read, and the 10-second HTTP deadline. `"async": true` lets Claude Code show the permission dialog without waiting for the hook. Claude Code's configured timeout does not apply to async hooks, so the 3-second input and 10-second HTTP limits inside the script bound its work.
+
+### Claude Code setup and migration
 
 1. Make PowerShell 7.4 or newer available as `pwsh.exe` on Windows or `pwsh` elsewhere, on the PATH of the shell that Claude Code uses to run hooks.
-2. Merge the `Stop` entry from [the Claude Code example](references/claude-settings.json) into `~/.claude/settings.json`. Preserve existing hooks and other keys. Replace the example script path with the quoted absolute path for that host, using forward slashes so it parses in both Git Bash and PowerShell. On non-Windows hosts use `pwsh`.
-3. Ensure `NTFY_TOPIC` is inherited by Claude Code from its launcher, under the same rules as for Codex. Start a new Claude Code session after changing the hook or its launch environment.
+2. Merge the three entries in [the Claude Code example](references/claude-settings.json) into `~/.claude/settings.json`. Preserve other handlers and keys. Replace the example script path with the quoted absolute path for that host, using forward slashes so it parses in both Git Bash and PowerShell. On non-Windows hosts use `pwsh`.
+3. If you use the provisional three-event setup, remove its notification handler from `PreToolUse`, add `StopFailure`, and set `"async": true` on the `PermissionRequest` command. Keep one notification handler per registered event.
+4. Ensure `NTFY_TOPIC` is inherited from the Claude Code launcher under the same rules as for Codex. Start a new session after changing the hook or launch environment.
 
-Register only `Stop`, not `SubagentStop`, and keep a single Claude Code registration. The `Notification` event with the `idle_prompt` matcher did not fire in the Claude desktop app, so it is not used.
+### Known limitations
+
+- Codex has no notification for approvals, questions, or `turn.failed`. Child activity can resume a parent turn, and that parent sends a notification if it reaches `Stop`. [Issue #422](https://github.com/the9ball/.dotfiles/issues/422)
+- A Claude Code question asked as ordinary text is silent while background work remains.
+- In both agents, another hook can continue a turn after a `Stop` that already sent a completion notification. A language guard can therefore cause an extra early notification.
+- Pressing Esc triggers no interruption notification. The user is already interacting with the session.
+- Claude Code can terminate an asynchronous hook during `-p` shutdown. The child-agent launch workflows clear `NTFY_TOPIC` from their child processes.
+- Claude desktop dispatch of `StopFailure` and asynchronous `PermissionRequest` remains unverified.
 
 ## Windows, WSL, and permissions
 
