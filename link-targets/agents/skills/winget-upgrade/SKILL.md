@@ -34,7 +34,9 @@ Run this step when `~/.dotfiles/aqua.yaml` exists.
 
 ## 4. Upgrade the installed copies
 
-Set `$selectedPackageIds` to the selected IDs as one comma-separated string. Tell the user that one UAC prompt appears only if machine-scope copies need elevation, then run the bundled script in the background, because installs can outlast the tool timeout:
+Skip this step if no packages were selected. Set `$selectedPackageIds` to the selected IDs as one comma-separated string.
+- Confirm readiness immediately before every launch under shared `AGENTS.md` "Interaction / Autonomy". Scope is determined after launch. In a non-elevated shell, machine-scope copies cause one elevation prompt, and installers can show separate prompts even for user-scope copies. Explain which prompts may appear or be delayed and how to respond.
+- If you confirm the selection from step 3 immediately before launch, that message may also confirm readiness when it meets the shared rule for combining confirmations. Run the bundled script in the background because installs can outlast the tool timeout.
 
 ```powershell
 pwsh -NoProfile -File "$HOME/.agents/skills/winget-upgrade/scripts/Invoke-WingetUpgrade.ps1" -PackageId $selectedPackageIds
@@ -50,7 +52,7 @@ Exit codes: `0` when all copies succeeded or were `Skipped`; `1` when a copy fai
 
 The optional `-VersionManifest <path>` mode is used by dotfiles-sync for exact upgrades to the versions in the supplied copy of `winget.json`. It validates every requested pin before any upgrade. An absent ID or invalid pin returns exit code `2`. A copy already at its pin is `Skipped`. A newer or unreadable copy is `NotRun`. The optional `-TargetCopy` parameter accepts `PackageId:user` or `PackageId:machine` entries to restrict a batch to those copies.
 
-The script does not retry. Check `upgrade.state` in the log directory before follow-up winget commands. A worker that exits during request validation can leave the batch pending because it leaves no proof of completion. If completion is unknown, keep the logs and verify that the worker and installers have ended before continuing. For a `Failed` package in a completed batch, read its log first. If the installer refused to run elevated, rerun only that package from a non-elevated shell and tell the user it may show its own UAC prompt. For a latest-version upgrade, use `winget upgrade --id <id> --exact --scope <scope>`. For a pinned upgrade, use `winget upgrade --id <id> --exact --scope <scope> --version <pinned version> --source winget`.
+The script does not retry. Check `upgrade.state` in the log directory before follow-up winget commands. A worker that exits during request validation can leave the batch pending because it leaves no proof of completion. If completion is unknown, keep the logs and verify that the worker and installers have ended before continuing. For a `Failed` package in a completed batch, read its log first. If the installer refused to run elevated, rerun only that package from a non-elevated shell. Confirm readiness immediately before each retry and explain that its installer may show its own UAC prompt. For a latest-version upgrade, use `winget upgrade --id <id> --exact --scope <scope>`. For a pinned upgrade, use `winget upgrade --id <id> --exact --scope <scope> --version <pinned version> --source winget`.
 
 Do not stop the script or winget while a package is installing. Stopping an installer midway can leave the package half-installed.
 
