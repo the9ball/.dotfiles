@@ -5,7 +5,7 @@
       "Packages": [
         {
           "PackageIdentifier": "Amazon.AWSCLI",
-          "Version": "2.44.0"
+          "Version": "2.44.1"
         },
         {
           "PackageIdentifier": "99designs.aws-vault",
@@ -17,7 +17,7 @@
         },
         {
           "PackageIdentifier": "CPUID.CPU-Z",
-          "Version": "3.02"
+          "Version": "3.02.1"
         },
         {
           "PackageIdentifier": "Cryptomator.Cryptomator",
