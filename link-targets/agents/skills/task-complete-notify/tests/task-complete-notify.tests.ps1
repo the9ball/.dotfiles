@@ -220,14 +220,17 @@ public sealed class NotificationFixtureHandler : HttpMessageHandler
         Assert-Condition ((Get-ClaudeNotificationKind -InputText $FailOpenInput) -ceq 'Finished') 'claude_missing_event_falls_back'
     }
 
+    Assert-Condition ($null -eq (Get-ClaudeNotificationKind -InputText '{"hook_event_name":42}')) 'claude_no_send_non_string_event'
+    Assert-Condition ($null -eq (Get-ClaudeNotificationKind -InputText '{"hook_event_name":" Stop "}')) 'claude_no_send_whitespace_event'
+
     $ClaudeNotificationCases = @(
         @{ Name = 'stop_idle'; Event = 'Stop'; Fields = ',"background_tasks":[],"session_crons":[]'; Message = 'Claude turn finished' },
         @{ Name = 'stop_continued'; Event = 'Stop'; Fields = ',"stop_hook_active":true'; Message = 'Claude turn finished' },
         @{ Name = 'stop_non_array'; Event = 'Stop'; Fields = ',"background_tasks":{"id":"fixture"},"session_crons":"unexpected"'; Message = 'Claude turn finished' },
         @{ Name = 'stop_background'; Event = 'Stop'; Fields = ',"background_tasks":[{"id":"fixture"}]'; Message = $null },
         @{ Name = 'stop_cron'; Event = 'Stop'; Fields = ',"background_tasks":[],"session_crons":[{"id":"fixture"}]'; Message = $null },
-        @{ Name = 'stop_failure'; Event = 'StopFailure'; Fields = ',"background_tasks":[1]'; Message = 'Claude turn failed' },
-        @{ Name = 'permission_request'; Event = 'PermissionRequest'; Fields = ',"session_crons":[1]'; Message = 'Claude needs input' }
+        @{ Name = 'stop_failure'; Event = 'StopFailure'; Fields = ',"background_tasks":[1],"session_crons":[1]'; Message = 'Claude turn failed' },
+        @{ Name = 'permission_request'; Event = 'PermissionRequest'; Fields = ',"background_tasks":[1],"session_crons":[1]'; Message = 'Claude needs input' }
     )
     foreach ($EventName in @('SubagentStop', 'Interrupt', 'PreToolUse', 'Notification', 'stop', 'private-event')) {
         $ClaudeNotificationCases += @{ Name = "suppressed_$EventName"; Event = $EventName; Fields = ''; Message = $null }
@@ -390,10 +393,12 @@ public sealed class NotificationFixtureHandler : HttpMessageHandler
     Assert-Condition ($StopCommand -cmatch '\Apwsh\.exe -NoProfile -NonInteractive -File "[^"]+/scripts/claude-stop-hook\.ps1"\z') 'claude_command_form'
     foreach ($Registration in $RegisteredEvents) {
         Assert-Condition ($Registration.Name -cin $ExpectedEvents) 'claude_registered_event'
+        Assert-Condition ($Registration.Value -is [array] -and $Registration.Value[0].hooks -is [array]) 'claude_registration_shape'
         Assert-Condition (@($Registration.Value).Count -eq 1 -and @($Registration.Value[0].hooks).Count -eq 1) 'claude_single_handler'
+        Assert-Condition ($null -eq $Registration.Value[0].PSObject.Properties['matcher']) 'claude_registration_unfiltered'
         $Handler = $Registration.Value[0].hooks[0]
         Assert-Condition ($Handler.type -ceq 'command' -and $Handler.command -ceq $StopCommand) 'claude_shared_command'
-        Assert-Condition ($Handler.timeout -eq 20) 'claude_outer_deadline'
+        Assert-Condition (($Handler.timeout -is [int] -or $Handler.timeout -is [long]) -and $Handler.timeout -eq 20) 'claude_outer_deadline'
         $AsyncProperty = $Handler.PSObject.Properties['async']
         if ($Registration.Name -ceq 'PermissionRequest') {
             Assert-Condition ($null -ne $AsyncProperty -and $AsyncProperty.Value -is [bool] -and $AsyncProperty.Value) 'claude_permission_request_async'
