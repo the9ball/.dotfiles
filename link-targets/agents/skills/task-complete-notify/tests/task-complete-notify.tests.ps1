@@ -169,6 +169,7 @@ public sealed class NotificationFixtureHandler : HttpMessageHandler
         $Stopwatch = [Diagnostics.Stopwatch]::StartNew()
         Assert-Condition ((Invoke-CodexStopHook -InputStream $InputConsumer) -ceq '{}') 'open_input_inert_hook'
         Assert-Condition ($FixtureHandler.Calls -eq 1) 'http_attempt_before_input_eof'
+        Assert-Condition ($FixtureHandler.Body -cmatch '\ACodex turn finished \d{2}:\d{2}:\d{2}\z') 'codex_stop_finished_body'
         Assert-Condition ($Stopwatch.ElapsedMilliseconds -lt 3000) 'input_wait_bounded'
     }
     finally {
@@ -255,9 +256,12 @@ public sealed class NotificationFixtureHandler : HttpMessageHandler
         }
     }
 
+    $InvalidUtf8Input = [byte[]]([Text.Encoding]::UTF8.GetBytes('{"hook_event_name":"Stop') +
+        [byte]0xFF + [Text.Encoding]::UTF8.GetBytes('"}'))
     $UnknownInputCases = @(
         @{ Name = 'absent'; Stream = $null },
         @{ Name = 'malformed'; Stream = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes('{')) },
+        @{ Name = 'invalid_utf8'; Stream = [IO.MemoryStream]::new($InvalidUtf8Input) },
         @{ Name = 'missing_event'; Stream = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes('{"background_tasks":[1]}')) },
         @{ Name = 'oversized_busy'; Stream = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes(
                     '{"hook_event_name":"StopFailure","padding":"' + ('x' * 16MB) + '"}')) }

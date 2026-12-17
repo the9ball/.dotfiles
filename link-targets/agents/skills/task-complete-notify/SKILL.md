@@ -42,9 +42,9 @@ Register [the Claude Code entry point](scripts/claude-stop-hook.ps1) for the thr
 | `StopFailure` | Synchronous | Sends `Claude turn failed`. |
 | `PermissionRequest` | Asynchronous | Sends `Claude needs input` for prompts such as choices, plan approval, and permission dialogs. |
 | Any other non-empty `hook_event_name` | Unregistered | Skips delivery. |
-| Missing, unreadable, or malformed input, or missing event name | Either | Falls back to `Claude turn finished`. |
+| Missing, unreadable, or malformed input, or missing event name | Any registered event | Falls back to `Claude turn finished`. |
 
-The hook reads input to EOF for up to 3 seconds and parses at most 16 MiB. Oversized input is drained within that deadline. An oversized or late payload takes the same fallback path, including during an asynchronous permission request. Hook input values stay out of the message, logs, and output.
+The hook reads input to EOF for up to 3 seconds and parses at most 16 MiB. Oversized input is drained within that deadline. Claude delivery starts after the read step ends, with no post-delivery drain. An oversized or late payload takes the same fallback path, including during an asynchronous permission request. Hook input values stay out of the message, logs, and output.
 
 The example's 20-second synchronous timeout covers process startup, the input read, and the 10-second HTTP deadline. `"async": true` lets Claude Code show the permission dialog without waiting for the hook. Claude Code's configured timeout does not apply to async hooks, so the 3-second input and 10-second HTTP limits inside the script bound its work.
 
@@ -61,7 +61,7 @@ The example's 20-second synchronous timeout covers process startup, the input re
 - A Claude Code question asked as ordinary text is silent while background work remains.
 - In both agents, another hook can continue a turn after a `Stop` that already sent a completion notification. A language guard can therefore cause an extra early notification.
 - Pressing Esc triggers no interruption notification. The user is already interacting with the session.
-- In print mode (`-p`), Claude Code exits without waiting for `StopFailure` hooks, cutting off the failure notification. Shutdown can also cut off asynchronous `PermissionRequest` notifications. Failure notifications were delivered in interactive testing. The child-agent launch workflows clear `NTFY_TOPIC` from their child processes.
+- In print mode (`-p`), Claude Code exits without waiting for `StopFailure` hooks, cutting off the failure notification. Shutdown can also cut off asynchronous `PermissionRequest` notifications. Print mode can fire `PermissionRequest` for an auto-denied request, so a `Claude needs input` notification from `-p` can come from a session that cannot accept input. Failure notifications were delivered in interactive testing. The child-agent launch workflows clear `NTFY_TOPIC` from their child processes.
 - Claude desktop dispatch of `StopFailure` and asynchronous `PermissionRequest` remains unverified.
 
 ## Windows, WSL, and permissions

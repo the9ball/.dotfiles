@@ -9,7 +9,7 @@ param()
 function Read-HookInput {
     <#
     .SYNOPSIS
-    Reads the Claude Code hook input as UTF-8 text within a size and time limit.
+    Reads the Claude Code hook input as strictly decoded UTF-8 text within a size and time limit.
     .PARAMETER InputStream
     The caller-owned input stream. It is read to the end but not disposed.
     .PARAMETER MaximumBytes
@@ -18,8 +18,8 @@ function Read-HookInput {
     .PARAMETER TimeoutMilliseconds
     Total time allowed to reach the end of the input.
     .OUTPUTS
-    System.String, or $null when the input is absent, oversized, unreadable, or
-    does not end within the time limit.
+    System.String, or $null when the input is absent, oversized, unreadable,
+    contains invalid UTF-8, or does not end within the time limit.
     #>
     param(
         [AllowNull()][IO.Stream]$InputStream,
@@ -43,7 +43,8 @@ function Read-HookInput {
             if (-not $Oversized) { $Collected.Write($Buffer, 0, $ReadCount) }
         }
         if ($Oversized) { return $null }
-        return [Text.Encoding]::UTF8.GetString($Collected.ToArray())
+        $Utf8Decoder = [Text.UTF8Encoding]::new($false, $true)
+        return $Utf8Decoder.GetString($Collected.ToArray())
     }
     catch {
         return $null
