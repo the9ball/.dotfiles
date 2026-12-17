@@ -23,8 +23,10 @@ function Invoke-TurnNotification {
     .SYNOPSIS
     Publishes a fixed message with the local send time once using only the process NTFY_TOPIC.
     .PARAMETER Source
-    The agent whose turn finished. Only the two fixed messages can be produced;
-    the Claude Code entry point passes Claude, and everything else uses Codex.
+    The agent whose turn finished. Defaults to Codex.
+    .PARAMETER Kind
+    Selects a fixed message. Finished is the default for either source.
+    Failed and NeedsInput select the corresponding Claude Code messages.
     .OUTPUTS
     System.String. A generic result without input, topic, URL, or response data.
     .NOTES
@@ -33,7 +35,9 @@ function Invoke-TurnNotification {
     #>
     param(
         [ValidateSet('Codex', 'Claude', IgnoreCase = $false)]
-        [string]$Source = 'Codex'
+        [string]$Source = 'Codex',
+        [ValidateSet('Finished', 'Failed', 'NeedsInput', IgnoreCase = $false)]
+        [string]$Kind = 'Finished'
     )
     $Client = $null
     $Request = $null
@@ -54,8 +58,13 @@ function Invoke-TurnNotification {
         # Some wearables drop a notification identical to the previous one, so the
         # local send time keeps each body distinct without adding any input data.
         $SentAt = [DateTime]::Now.ToString('HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+        $Message = switch -CaseSensitive ($Kind) {
+            'Finished' { "$Source turn finished" }
+            'Failed' { 'Claude turn failed' }
+            'NeedsInput' { 'Claude needs input' }
+        }
         $Request.Content = [Net.Http.StringContent]::new(
-            "$Source turn finished $SentAt", [Text.Encoding]::UTF8, 'text/plain'
+            "$Message $SentAt", [Text.Encoding]::UTF8, 'text/plain'
         )
         # Stop after headers: response bodies are unnecessary and may contain secrets.
         $Response = $Client.SendAsync(
