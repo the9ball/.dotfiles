@@ -1,4 +1,4 @@
 interface:
-  display_name: "Codex turn notifications"
-  short_description: "Configure fixed ntfy notifications for every turn"
-  default_prompt: "Use $task-complete-notify to configure or troubleshoot Codex Stop notifications."
+  display_name: "Agent turn notifications"
+  short_description: "Configure ntfy notifications for Codex and Claude Code"
+  default_prompt: "Use $task-complete-notify to configure or troubleshoot Codex and Claude Code hook notifications."

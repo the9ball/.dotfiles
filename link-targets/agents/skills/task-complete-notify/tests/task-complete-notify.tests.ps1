@@ -34,7 +34,9 @@ function Invoke-HookProcess {
     .PARAMETER InputCase
     Normal closes small input, open withholds EOF, and large sends one MiB.
     .PARAMETER ScriptPath
-    The entry point to run: the Codex hook by default, or the Claude Code hook.
+    The Codex entry point by default, or the Claude Code entry point.
+    .PARAMETER InputText
+    Optional small hook input. The large case uses its own fixture.
     .OUTPUTS
     None. Asserts bounded writes and exit, empty errors, and inert JSON.
     #>
@@ -42,7 +44,8 @@ function Invoke-HookProcess {
         [AllowNull()][string]$Topic,
         [ValidateSet('normal', 'open', 'large')]
         [string]$InputCase = 'normal',
-        [string]$ScriptPath = $HookPath
+        [string]$ScriptPath = $HookPath,
+        [string]$InputText = '{"last_assistant_message":"private-answer","stop_hook_active":true}'
     )
     $ProcessTimeoutMilliseconds = 30000
     $StartInfo = [Diagnostics.ProcessStartInfo]::new()
@@ -66,10 +69,8 @@ function Invoke-HookProcess {
         Assert-Condition $Started 'process_start'
         $OutputTask = $Process.StandardOutput.ReadToEndAsync()
         $ErrorTask = $Process.StandardError.ReadToEndAsync()
-        $InputText = if ($InputCase -eq 'large') {
-            '{"last_assistant_message":"' + ('x' * 1048576) + '","transcript_path":"private-path"}'
-        } else {
-            '{"last_assistant_message":"private-answer","stop_hook_active":true}'
+        if ($InputCase -eq 'large') {
+            $InputText = '{"last_assistant_message":"' + ('x' * 1048576) + '","transcript_path":"private-path"}'
         }
         $WriteTask = $Process.StandardInput.WriteAsync($InputText)
         Assert-Condition ($WriteTask.Wait($ProcessTimeoutMilliseconds)) 'process_write_bounded'
@@ -168,6 +169,7 @@ public sealed class NotificationFixtureHandler : HttpMessageHandler
         $Stopwatch = [Diagnostics.Stopwatch]::StartNew()
         Assert-Condition ((Invoke-CodexStopHook -InputStream $InputConsumer) -ceq '{}') 'open_input_inert_hook'
         Assert-Condition ($FixtureHandler.Calls -eq 1) 'http_attempt_before_input_eof'
+        Assert-Condition ($FixtureHandler.Body -cmatch '\ACodex turn finished \d{2}:\d{2}:\d{2}\z') 'codex_stop_finished_body'
         Assert-Condition ($Stopwatch.ElapsedMilliseconds -lt 3000) 'input_wait_bounded'
     }
     finally {
@@ -214,50 +216,61 @@ public sealed class NotificationFixtureHandler : HttpMessageHandler
     } while ($FixtureHandler.Body -ceq $FirstBody -and $Attempts -lt 12)
     Assert-Condition ($FixtureHandler.Body -cne $FirstBody) 'body_changes_with_send_time'
 
-    $IdleInputs = @(
-        $null,
-        '',
-        'not json',
-        '[]',
-        '{"stop_hook_active":false}',
-        '{"background_tasks":[],"session_crons":[]}',
-        '{"background_tasks":[]}',
-        '{"background_tasks":null,"session_crons":"unexpected"}'
-    )
-    foreach ($IdleInput in $IdleInputs) {
-        Assert-Condition (Test-ClaudeTurnIdle -InputText $IdleInput) 'claude_idle_or_unknown_notifies'
-    }
-    $BusyInputs = @(
-        '{"background_tasks":[{"id":"fixture","type":"subagent","status":"running"}],"session_crons":[]}',
-        '{"background_tasks":[],"session_crons":[{"id":"fixture","recurring":false}]}',
-        '{"background_tasks":[{"id":"fixture","type":"shell"}]}'
-    )
-    foreach ($BusyInput in $BusyInputs) {
-        Assert-Condition (-not (Test-ClaudeTurnIdle -InputText $BusyInput)) 'claude_background_work_suppresses'
+    $FailOpenInputs = @($null, '', 'not json', '[]', '{"background_tasks":[1]}', '{"hook_event_name":null}', '{"hook_event_name":""}')
+    foreach ($FailOpenInput in $FailOpenInputs) {
+        Assert-Condition ((Get-ClaudeNotificationKind -InputText $FailOpenInput) -ceq 'Finished') 'claude_missing_event_falls_back'
     }
 
-    foreach ($ClaudeCase in @(
-            @{ Input = '{"last_assistant_message":"private-answer","background_tasks":[],"session_crons":[]}'; Calls = 1 },
-            @{ Input = '{"last_assistant_message":"private-answer","background_tasks":[{"id":"fixture"}],"session_crons":[]}'; Calls = 0 })) {
+    Assert-Condition ($null -eq (Get-ClaudeNotificationKind -InputText '{"hook_event_name":42}')) 'claude_no_send_non_string_event'
+    Assert-Condition ($null -eq (Get-ClaudeNotificationKind -InputText '{"hook_event_name":" Stop "}')) 'claude_no_send_whitespace_event'
+
+    $ClaudeNotificationCases = @(
+        @{ Name = 'stop_idle'; Event = 'Stop'; Fields = ',"background_tasks":[],"session_crons":[]'; Message = 'Claude turn finished' },
+        @{ Name = 'stop_continued'; Event = 'Stop'; Fields = ',"stop_hook_active":true'; Message = 'Claude turn finished' },
+        @{ Name = 'stop_non_array'; Event = 'Stop'; Fields = ',"background_tasks":{"id":"fixture"},"session_crons":"unexpected"'; Message = 'Claude turn finished' },
+        @{ Name = 'stop_background'; Event = 'Stop'; Fields = ',"background_tasks":[{"id":"fixture"}]'; Message = $null },
+        @{ Name = 'stop_cron'; Event = 'Stop'; Fields = ',"background_tasks":[],"session_crons":[{"id":"fixture"}]'; Message = $null },
+        @{ Name = 'stop_failure'; Event = 'StopFailure'; Fields = ',"background_tasks":[1],"session_crons":[1]'; Message = 'Claude turn failed' },
+        @{ Name = 'permission_request'; Event = 'PermissionRequest'; Fields = ',"background_tasks":[1],"session_crons":[1]'; Message = 'Claude needs input' }
+    )
+    foreach ($EventName in @('SubagentStop', 'Interrupt', 'PreToolUse', 'Notification', 'stop', 'private-event')) {
+        $ClaudeNotificationCases += @{ Name = "suppressed_$EventName"; Event = $EventName; Fields = ''; Message = $null }
+    }
+
+    foreach ($ClaudeCase in $ClaudeNotificationCases) {
         $script:FixtureHandler = [NotificationFixtureHandler]::new()
-        $ClaudeInput = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($ClaudeCase.Input))
-        Assert-Condition ((Invoke-ClaudeStopHook -InputStream $ClaudeInput) -ceq '{}') 'claude_inert_hook'
-        Assert-Condition ($FixtureHandler.Calls -eq $ClaudeCase.Calls) 'claude_sends_only_when_idle'
-        if ($ClaudeCase.Calls -eq 1) {
-            Assert-Condition ($FixtureHandler.Body -cmatch '\AClaude turn finished \d{2}:\d{2}:\d{2}\z') 'claude_fixed_body'
+        $InputText = '{"hook_event_name":"' + $ClaudeCase.Event + '","last_assistant_message":"private-answer"' + $ClaudeCase.Fields + '}'
+        $ClaudeInput = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($InputText))
+        try {
+            Assert-Condition ((Invoke-ClaudeStopHook -InputStream $ClaudeInput) -ceq '{}') "claude_inert_$($ClaudeCase.Name)"
+            if ($null -eq $ClaudeCase.Message) {
+                Assert-Condition ($FixtureHandler.Calls -eq 0) "claude_no_send_$($ClaudeCase.Name)"
+            } else {
+                $BodyPattern = '\A' + [regex]::Escape($ClaudeCase.Message) + ' \d{2}:\d{2}:\d{2}\z'
+                Assert-Condition ($FixtureHandler.Calls -eq 1) "claude_one_send_$($ClaudeCase.Name)"
+                Assert-Condition ($FixtureHandler.Body -cmatch $BodyPattern) "claude_fixed_body_$($ClaudeCase.Name)"
+            }
+        }
+        finally {
+            $ClaudeInput.Dispose()
         }
     }
 
+    $InvalidUtf8Input = [byte[]]([Text.Encoding]::UTF8.GetBytes('{"hook_event_name":"Stop') +
+        [byte]0xFF + [Text.Encoding]::UTF8.GetBytes('"}'))
     $UnknownInputCases = @(
         @{ Name = 'absent'; Stream = $null },
         @{ Name = 'malformed'; Stream = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes('{')) },
+        @{ Name = 'invalid_utf8'; Stream = [IO.MemoryStream]::new($InvalidUtf8Input) },
+        @{ Name = 'missing_event'; Stream = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes('{"background_tasks":[1]}')) },
         @{ Name = 'oversized_busy'; Stream = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes(
-                    '{"background_tasks":[{"id":"fixture"}],"padding":"' + ('x' * 16MB) + '"}')) }
+                    '{"hook_event_name":"StopFailure","padding":"' + ('x' * 16MB) + '"}')) }
     )
     foreach ($UnknownInputCase in $UnknownInputCases) {
         $script:FixtureHandler = [NotificationFixtureHandler]::new()
         Assert-Condition ((Invoke-ClaudeStopHook -InputStream $UnknownInputCase.Stream) -ceq '{}') 'claude_unknown_input_inert'
-        Assert-Condition ($FixtureHandler.Calls -eq 1) 'claude_unknown_input_notifies'
+        Assert-Condition ($FixtureHandler.Calls -eq 1) "claude_unknown_input_notifies_$($UnknownInputCase.Name)"
+        Assert-Condition ($FixtureHandler.Body -cmatch '\AClaude turn finished \d{2}:\d{2}:\d{2}\z') "claude_fail_open_body_$($UnknownInputCase.Name)"
     }
     $OpenHookProducer = [IO.Pipes.AnonymousPipeServerStream]::new([IO.Pipes.PipeDirection]::Out)
     $OpenHookConsumer = [IO.Pipes.AnonymousPipeClientStream]::new(
@@ -268,6 +281,7 @@ public sealed class NotificationFixtureHandler : HttpMessageHandler
         $Stopwatch = [Diagnostics.Stopwatch]::StartNew()
         Assert-Condition ((Invoke-ClaudeStopHook -InputStream $OpenHookConsumer) -ceq '{}') 'claude_open_input_inert'
         Assert-Condition ($FixtureHandler.Calls -eq 1) 'claude_open_input_notifies'
+        Assert-Condition ($FixtureHandler.Body -cmatch '\AClaude turn finished \d{2}:\d{2}:\d{2}\z') 'claude_open_input_finished_body'
         Assert-Condition ($Stopwatch.ElapsedMilliseconds -lt 8000) 'claude_open_input_bounded'
     }
     finally {
@@ -299,6 +313,15 @@ public sealed class NotificationFixtureHandler : HttpMessageHandler
         catch { $Rejected = $true }
         Assert-Condition $Rejected 'source_limited_to_fixed_values'
         Assert-Condition ($FixtureHandler.Calls -eq 0) 'rejected_source_no_http'
+    }
+
+    foreach ($RejectedKind in @('finished', 'FAILED', 'needsinput', 'private-kind', '')) {
+        $script:FixtureHandler = [NotificationFixtureHandler]::new()
+        $Rejected = $false
+        try { $null = Invoke-TurnNotification -Source 'Claude' -Kind $RejectedKind }
+        catch { $Rejected = $true }
+        Assert-Condition $Rejected 'kind_limited_to_fixed_values'
+        Assert-Condition ($FixtureHandler.Calls -eq 0) 'rejected_kind_no_http'
     }
 
     foreach ($StatusCode in @(199, 300, 301, 302, 307, 308, 400, 401, 403, 429, 500, 599)) {
@@ -356,7 +379,10 @@ public sealed class NotificationFixtureHandler : HttpMessageHandler
     Invoke-HookProcess -Topic $null -InputCase open
     Invoke-HookProcess -Topic $null -InputCase large
     Invoke-HookProcess -Topic 'invalid/topic'
-    Invoke-HookProcess -Topic $null -ScriptPath $ClaudeHookPath
+    foreach ($EventName in @('Stop', 'StopFailure', 'PermissionRequest', 'SubagentStop')) {
+        Invoke-HookProcess -Topic $null -ScriptPath $ClaudeHookPath -InputText ('{"hook_event_name":"' + $EventName + '"}')
+    }
+    Invoke-HookProcess -Topic $null -ScriptPath $ClaudeHookPath -InputText '{'
     Invoke-HookProcess -Topic $null -InputCase large -ScriptPath $ClaudeHookPath
     Invoke-HookProcess -Topic $null -InputCase open -ScriptPath $ClaudeHookPath
 
@@ -364,10 +390,26 @@ public sealed class NotificationFixtureHandler : HttpMessageHandler
     Assert-Condition (@($Example.hooks.PSObject.Properties).Count -eq 1) 'stop_only_registration'
     Assert-Condition ($Example.hooks.Stop[0].hooks[0].timeout -eq 20) 'outer_deadline'
     $ClaudeExample = Get-Content (Join-Path $SkillDirectory 'references/claude-settings.json') -Raw | ConvertFrom-Json
-    Assert-Condition (@($ClaudeExample.hooks.PSObject.Properties).Count -eq 1) 'claude_stop_only_registration'
-    Assert-Condition (@($ClaudeExample.hooks.Stop).Count -eq 1 -and @($ClaudeExample.hooks.Stop[0].hooks).Count -eq 1) 'claude_single_handler'
-    Assert-Condition ($ClaudeExample.hooks.Stop[0].hooks[0].timeout -eq 20) 'claude_outer_deadline'
-    Assert-Condition ($ClaudeExample.hooks.Stop[0].hooks[0].command.EndsWith('scripts/claude-stop-hook.ps1"')) 'claude_entry_point'
+    $RegisteredEvents = @($ClaudeExample.hooks.PSObject.Properties)
+    $ExpectedEvents = @('Stop', 'StopFailure', 'PermissionRequest')
+    Assert-Condition ($RegisteredEvents.Count -eq $ExpectedEvents.Count) 'claude_three_registrations'
+    $StopCommand = $ClaudeExample.hooks.Stop[0].hooks[0].command
+    Assert-Condition ($StopCommand -cmatch '\Apwsh\.exe -NoProfile -NonInteractive -File "[^"]+/scripts/claude-stop-hook\.ps1"\z') 'claude_command_form'
+    foreach ($Registration in $RegisteredEvents) {
+        Assert-Condition ($Registration.Name -cin $ExpectedEvents) 'claude_registered_event'
+        Assert-Condition ($Registration.Value -is [array] -and $Registration.Value[0].hooks -is [array]) 'claude_registration_shape'
+        Assert-Condition (@($Registration.Value).Count -eq 1 -and @($Registration.Value[0].hooks).Count -eq 1) 'claude_single_handler'
+        Assert-Condition ($null -eq $Registration.Value[0].PSObject.Properties['matcher']) 'claude_registration_unfiltered'
+        $Handler = $Registration.Value[0].hooks[0]
+        Assert-Condition ($Handler.type -ceq 'command' -and $Handler.command -ceq $StopCommand) 'claude_shared_command'
+        Assert-Condition (($Handler.timeout -is [int] -or $Handler.timeout -is [long]) -and $Handler.timeout -eq 20) 'claude_outer_deadline'
+        $AsyncProperty = $Handler.PSObject.Properties['async']
+        if ($Registration.Name -ceq 'PermissionRequest') {
+            Assert-Condition ($null -ne $AsyncProperty -and $AsyncProperty.Value -is [bool] -and $AsyncProperty.Value) 'claude_permission_request_async'
+        } else {
+            Assert-Condition ($null -eq $AsyncProperty) 'claude_stop_events_sync'
+        }
+    }
     $HookSourceText = Get-Content $HookPath -Raw
     Assert-Condition ($HookSourceText.Contains('$Handler.AllowAutoRedirect = $false')) 'redirects_disabled'
     Assert-Condition ($HookSourceText.Contains('$Handler.UseCookies = $false')) 'cookies_disabled'
