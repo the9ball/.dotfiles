@@ -1,0 +1,16 @@
+# First-run override: lets llama.cpp reach the internet once to download
+# the model into the cache volume. Do not use this for normal runs.
+#
+#   docker compose -f compose.yaml -f compose.download.yaml up llama
+#   # wait until the model has loaded, then Ctrl-C
+#   docker compose -f compose.yaml -f compose.download.yaml down
+#
+# Normal runs use compose.yaml alone, where the network is internal.
+
+services:
+  llama:
+    networks: !override
+      - download-net
+
+networks:
+  download-net:

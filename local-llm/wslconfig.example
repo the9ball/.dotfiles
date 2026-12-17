@@ -1,0 +1,7 @@
+# Copy to %UserProfile%\.wslconfig on Windows, then run: wsl --shutdown
+# Example for a large-RAM host. Set memory below your host RAM,
+# leaving enough for Windows and other WSL workloads.
+
+[wsl2]
+memory=64GB
+swap=0GB

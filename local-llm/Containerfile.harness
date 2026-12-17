@@ -1,0 +1,18 @@
+# Pin the OpenCode version. Do not use :latest blindly; it may lag a major version.
+FROM ghcr.io/anomalyco/opencode:2.5.1
+
+# Minimal tools for editing and running tests.
+# Add your project's toolchain here (language runtimes, build tools),
+# because the harness container has no internet access at runtime.
+RUN apk add --no-cache \
+      bash \
+      git \
+      ripgrep \
+      python3 \
+      nodejs \
+      npm \
+      ca-certificates \
+    && mkdir -p /home/agent/.config/opencode /home/agent/.local/share/opencode \
+    && chmod -R 0777 /home/agent
+
+WORKDIR /workspace
