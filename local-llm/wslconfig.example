@@ -1,7 +1,8 @@
 # Copy to %UserProfile%\.wslconfig on Windows, then run: wsl --shutdown
-# Example for a large-RAM host. Set memory below your host RAM,
-# leaving enough for Windows and other WSL workloads.
+# Example for a large-RAM host. The VM memory limit must exceed the sum of
+# container limits plus other workloads in the VM, while leaving RAM for Windows.
 
 [wsl2]
-memory=64GB
+memory=48GB
+processors=16
 swap=0GB
