@@ -67,8 +67,9 @@ services:
     volumes:
       # Only the dedicated clone is writable from the host.
       - ${WORKSPACE:-./workspace-clone}:/workspace
-      # Harness config, read-only. Contains no credentials.
-      - ./opencode.json:/home/agent/.config/opencode/opencode.json:ro
+      # Harness config as a managed config (highest precedence),
+      # read-only and outside the home volume. Contains no credentials.
+      - ./opencode.json:/etc/opencode/opencode.json:ro
       # Session state stays in a named volume, not in your real home.
       - harness-home:/home/agent
     networks:

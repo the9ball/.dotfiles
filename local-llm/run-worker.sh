@@ -23,24 +23,39 @@ fi
 # Start inference once and keep it resident.
 docker compose up -d llama
 
-# Wait until the model server reports it is listening.
+# Wait until llama.cpp answers HTTP readiness checks. /health returns
+# 503 while the model is loading and 200 once it can serve requests,
+# so this cannot be fooled by stale log lines from a previous run.
+# The probe runs in a throwaway harness container because only the
+# internal agent network can reach the llama service.
 # Fail loudly on timeout or if the llama container died, instead of
 # starting the harness against a dead endpoint.
 ready=0
-for _ in $(seq 1 180); do
+for _ in $(seq 1 120); do
   if [ -z "$(docker compose ps --status running -q llama)" ]; then
     echo "llama container is not running. Recent logs:" >&2
     docker compose logs --tail 50 llama >&2
     exit 1
   fi
-  if docker compose logs llama 2>/dev/null | grep -qi "listening"; then
+  if docker compose run --rm -T --no-deps --entrypoint python3 harness -c '
+import sys
+import urllib.request
+
+try:
+    status = urllib.request.urlopen(
+        "http://llama:8080/health", timeout=3
+    ).status
+except Exception:
+    status = 0
+sys.exit(0 if status == 200 else 1)
+' >/dev/null 2>&1; then
     ready=1
     break
   fi
-  sleep 2
+  sleep 5
 done
 if [ "$ready" -ne 1 ]; then
-  echo "Timed out waiting for llama.cpp to start listening." >&2
+  echo "Timed out waiting for llama.cpp to become ready." >&2
   docker compose logs --tail 50 llama >&2
   exit 1
 fi
