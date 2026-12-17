@@ -18,6 +18,12 @@ case "$(uname -s)" in
     HOST_GID="${HOST_GID-$(id -g)}"
     ;;
 esac
+# Require numeric Linux IDs so Docker cannot resolve an account name to root.
+if [[ ! "$HOST_UID" =~ ^0*[1-9][0-9]{0,9}$ || ! "$HOST_GID" =~ ^0*[1-9][0-9]{0,9}$ ]] ||
+  (( 10#$HOST_UID > 4294967294 || 10#$HOST_GID > 4294967294 )); then
+  printf 'Refusing to start the harness: HOST_UID and HOST_GID must be positive numeric Linux IDs (UID/GID 0 is forbidden).\n' >&2
+  exit 2
+fi
 export HOST_UID HOST_GID
 
 # Exclusive lock: a second invocation fails instead of competing

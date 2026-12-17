@@ -32,6 +32,7 @@ pushはできませんが、ローカルコミットは可能です。ホスト�
 - `~/.ssh`、クラウド認証情報、ブラウザプロファイル等はマウントしない
 - ネットワークは内部のみ。インターネット、git push、パッケージ取得は不可
 - ハーネスは非root、capability全削除、rootfs読み取り専用
+  （`run-worker.sh` は正の数値のUID/GIDのみ受け付け、0での起動を拒否）
 - モデルボリュームはハーネスにマウントしない
 
 コンテナはホストとカーネルを共有します。VMほどの境界ではないので、
@@ -53,8 +54,9 @@ pushはできませんが、ローカルコミットは可能です。ホスト�
 - 中身が見えにくい。確認は次のようにします
 
   ```bash
-  docker compose run --rm --no-deps --entrypoint sh llama \
-    -c 'du -sh /root/.cache && find /root/.cache -name "*.gguf"'
+  docker compose run --rm -T --no-deps --entrypoint sh llama - <<'EOF'
+  du -s -h /root/.cache && find /root/.cache -name "*.gguf"
+  EOF
   ```
 
 - バックアップや移行はボリューム単位になる
@@ -84,17 +86,25 @@ GPUパススルーは不要です。GPU併用に変える場合は、composeの�
    `git worktree` は `.git` が本体リポジトリを指すため、
    worktreeだけをマウントするとコンテナ内でgitが動きません。
    専用cloneにしてください。
+   ローカルパスから通常どおりcloneすると `.git/objects` のファイルが
+   ハードリンクされます。ホストと同じUIDで動くワーカーが本体リポジトリと
+   共有するオブジェクトを書き換えられるため、`--no-local` を指定してください。
 
    ```bash
    mkdir -p ~/work
-   git clone ~/work/myproject ~/work/myproject-qwen
+   git clone --no-local ~/work/myproject ~/work/myproject-qwen
    cd ~/work/myproject-qwen
    git remote remove origin
    git switch -c qwen/worker
    mkdir -p inbox outbox
    ```
 
-3. 初回だけモデルをダウンロードする
+3. 設定リポジトリの `local-llm` ディレクトリに戻る
+
+   以降の `docker compose` と `run-worker.sh` は、設定リポジトリの
+   `local-llm` ディレクトリで実行します。
+
+4. 初回だけモデルをダウンロードする
 
    通常構成は内部ネットワークのみなので、初回ダウンロード用に
    overrideを重ねます。モデルが読み込まれたらCtrl-Cで止めます。
@@ -104,7 +114,7 @@ GPUパススルーは不要です。GPU併用に変える場合は、composeの�
    docker compose -f compose.yaml -f compose.download.yaml down
    ```
 
-4. 入力を置いて通常起動する
+5. 入力を置いて通常起動する
 
    指示書や入力ファイルはclone内（例: `inbox/TASK.md`）に置きます。
 
@@ -112,25 +122,36 @@ GPUパススルーは不要です。GPU併用に変える場合は、composeの�
    WORKSPACE="$HOME/work/myproject-qwen" bash ./run-worker.sh
    ```
 
-5. 終わったらホスト側で差分と出力をレビューする
+6. 終わったら本体リポジトリで差分をレビューする
 
-   ```bash
-   git -C ~/work/myproject-qwen status
-   git -C ~/work/myproject-qwen diff
-   ls ~/work/myproject-qwen/outbox
-   ```
-
-   取り込む場合は本体リポジトリから専用cloneをfetchします。
+   ワーカーは専用cloneの `.git/config` やhookを書き換えられます。
+   `core.fsmonitor`、`core.pager`、`diff.external`、textconv、hookなどを通じて
+   ホストの権限でコマンドが実行されるおそれがあるため、ワーカーが使った
+   専用cloneを対象にホスト上で `git status` や `git diff` などを実行しないでください。
+   Gitは信頼できないリポジトリからのfetchを想定しています。
+   コンテナ内でワーカーに作業ブランチへコミットさせ、本体リポジトリから
+   fetchして `FETCH_HEAD` を確認します。未コミットの成果物は `outbox/` などの
+   ファイルをGitを使わず直接確認できます。
 
    ```bash
    cd ~/work/myproject
    git fetch ../myproject-qwen qwen/worker
+   git diff HEAD...FETCH_HEAD
+   git log FETCH_HEAD
    ```
 
 ### Windows側に専用cloneを置く場合（Git Bash）
 
 WindowsのDocker CLIを使い、`WORKSPACE` には専用cloneのWindows絶対パスを
-指定します。リポジトリの `local-llm` ディレクトリから実行します。
+指定します。専用cloneはWSLの手順と同様に `--no-local` で作ります。
+
+```bash
+git clone --no-local /c/work/myproject /c/work/myproject-qwen
+git -C /c/work/myproject-qwen remote remove origin
+git -C /c/work/myproject-qwen switch -c qwen/worker
+```
+
+起動は設定リポジトリの `local-llm` ディレクトリから実行します。
 
 ```bash
 MSYS_NO_PATHCONV=1 WORKSPACE='C:\work\myproject-qwen' bash ./run-worker.sh
@@ -238,8 +259,6 @@ rm -f -- "$lock_directory/pid" && rmdir -- "$lock_directory"
   `docker compose down -v` はモデルキャッシュも削除します。
 - ハーネス内では依存パッケージを取得できません。必要なツールチェーンは
   `Containerfile.harness` にあらかじめ入れてください。
-- clone内の `.git` も書き換え可能です。ホスト側でhookや
-  `.git/config` の変更を無条件に実行しないでください。
 - 入力ファイルに秘密情報を含める場合は、clone内に置いた時点で
   ワーカーの作業範囲に入ります。必要なものだけを置いてください。
 - コンテキストを64Kに上げる場合は、composeの `-c` と
