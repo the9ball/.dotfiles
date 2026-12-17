@@ -3,13 +3,14 @@
 # llama.cpp stays warm between tasks; the harness container is disposable.
 set -euo pipefail
 
-cd "$(dirname "$0")"
+cd "$(dirname "$0")" || exit 1
 
 : "${WORKSPACE:?Set WORKSPACE to the dedicated clone path}"
 export WORKSPACE
 # UID is a readonly variable in bash, so use HOST_UID/HOST_GID for compose.
-export HOST_UID="$(id -u)"
-export HOST_GID="$(id -g)"
+HOST_UID="$(id -u)"
+HOST_GID="$(id -g)"
+export HOST_UID HOST_GID
 
 # Exclusive lock: a second invocation fails instead of competing
 # for CPU, RAM bandwidth and the single inference slot.

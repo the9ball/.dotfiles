@@ -143,7 +143,7 @@ GPUパススルーは不要です。GPU併用に変える場合は、composeの�
 llamaを起動してからハーネスを1つだけ実行します。
 
 ```bash
-WORKSPACE=$HOME/work/myproject-qwen ./run-worker.sh
+WORKSPACE=$HOME/work/myproject-qwen bash run-worker.sh
 ```
 
 ハーネス側にはCPU上限を付け、テストやビルドが
