@@ -1175,7 +1175,7 @@ claude plugin test link-targets/claude/mods/context
 | `StopFailure` | 異常終了した | `Claude turn failed` |
 | `PermissionRequest` | 選択肢、プランの承認、ツールの許可などで入力を求める | `Claude needs input` |
 
-本文の末尾に送信時刻を付けます（例：`Claude turn finished 18:34:27`）。直前と同じ本文の通知をヘルスバンドなどが転送しないことがあるためです。入力を読み取れなかった場合は`Claude turn finished`を送ります。サブエージェントの終了やEscでの中断では送りません。送信先topicは、Claude Codeが起動元から引き継ぐ環境変数`NTFY_TOPIC`です。未設定または不正な値なら何も送りません。
+本文の末尾に送信時刻を付けます（例：`Claude turn finished 18:34:27`）。直前と同じ本文の通知をヘルスバンドなどが転送しないことがあるためです。入力を読み取れなかった場合は`Claude turn finished`を送ります。`claude -p`で異常終了した場合は、Claude Codeが終了時にフックを打ち切るため、通知は届きません。サブエージェントの終了やEscでの中断では送りません。送信先topicは、Claude Codeが起動元から引き継ぐ環境変数`NTFY_TOPIC`です。未設定または不正な値なら何も送りません。
 
 登録はCodexと同じく手動です。`chezmoi apply`では登録しません。[`references/claude-settings.json`](link-targets/agents/skills/task-complete-notify/references/claude-settings.json)の3つのエントリを、既存のフックや他のキーを残したまま`~/.claude/settings.json`へマージします。暫定の3イベント設定を使っている場合は、`PreToolUse`からこの通知の登録を削除し、`StopFailure`を追加し、`PermissionRequest`に`"async": true`を指定します。スクリプトのパスを実際の絶対パスに置き換え、新しいClaude Codeセッションを開始してください。手順と制約は[`SKILL.md`](link-targets/agents/skills/task-complete-notify/SKILL.md)の「Claude Code」節を参照してください。
 

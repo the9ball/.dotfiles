@@ -61,7 +61,7 @@ The example's 20-second synchronous timeout covers process startup, the input re
 - A Claude Code question asked as ordinary text is silent while background work remains.
 - In both agents, another hook can continue a turn after a `Stop` that already sent a completion notification. A language guard can therefore cause an extra early notification.
 - Pressing Esc triggers no interruption notification. The user is already interacting with the session.
-- Claude Code can terminate an asynchronous hook during `-p` shutdown. The child-agent launch workflows clear `NTFY_TOPIC` from their child processes.
+- In print mode (`-p`), Claude Code exits without waiting for `StopFailure` hooks, cutting off the failure notification. Shutdown can also cut off asynchronous `PermissionRequest` notifications. Failure notifications were delivered in interactive testing. The child-agent launch workflows clear `NTFY_TOPIC` from their child processes.
 - Claude desktop dispatch of `StopFailure` and asynchronous `PermissionRequest` remains unverified.
 
 ## Windows, WSL, and permissions
