@@ -47,11 +47,13 @@ class NotSent(OAuthError, MutationNotSent):
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
+    def redirect_request(self, request, file_pointer, status_code, message, headers, new_url):
+        """Refuse every redirect so a bearer is never forwarded to another location."""
         return None
 
 
 def _request(method, url, headers, body):
+    """Send one bounded HTTPS request without proxies or redirects and return (status, headers, data)."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     try:
         with opener.open(urllib.request.Request(url, body, headers, method=method),
@@ -70,40 +72,45 @@ def _reason(error):
 
 
 def _pairs(pairs):
-    obj = {}
+    """Build a JSON object from key/value pairs, rejecting duplicate keys."""
+    result = {}
     for name, value in pairs:
-        if name in obj:
+        if name in result:
             raise ValueError()
-        obj[name] = value
-    return obj
+        result[name] = value
+    return result
 
 
 def _invalid(_):
+    """Reject a non-finite JSON constant such as NaN or Infinity."""
     raise ValueError()
 
 
 def _json(data):
+    """Strictly decode a JSON object from bytes with a fixed error on any failure."""
     try:
-        obj = json.loads(data.decode("utf-8"), object_pairs_hook=_pairs,
-                         parse_constant=_invalid)
-        if not isinstance(obj, dict):
+        document = json.loads(data.decode("utf-8"), object_pairs_hook=_pairs,
+                              parse_constant=_invalid)
+        if not isinstance(document, dict):
             raise ValueError()
-        return obj
+        return document
     except Exception:
         raise OAuthError("invalid JSON response or OAuth configuration") from None
 
 
 def _identity(claims):
-    sub, mail = claims.get("sub"), claims.get("email")
-    if (not isinstance(sub, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,255}", sub)
-            or not isinstance(mail, str)
-            or not re.fullmatch(r"[a-z0-9][a-z0-9.]{0,63}@gmail\.com", mail)
+    """Return the (subject, email) pair of a verified personal Gmail account, or raise OAuthError."""
+    subject, email = claims.get("sub"), claims.get("email")
+    if (not isinstance(subject, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,255}", subject)
+            or not isinstance(email, str)
+            or not re.fullmatch(r"[a-z0-9][a-z0-9.]{0,63}@gmail\.com", email)
             or claims.get("email_verified") is not True or "hd" in claims):
         raise OAuthError("verified personal Gmail account required")
-    return sub, mail
+    return subject, email
 
 
 def _item_id(value):
+    """Validate a Gmail filter ID and return its URL-quoted path segment."""
     if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_=.-]{1,512}", value):
         raise OAuthError("invalid Gmail filter ID")
     if value in (".", ".."):
@@ -119,6 +126,7 @@ class GmailTransport:
     _send: object = _request
 
     def _token(self):
+        """Return the bearer after checking that it has not expired and has a valid shape."""
         if time.monotonic() + 5 >= self._expires:
             raise OAuthError("login expired; authenticate again without retrying a write")
         if not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", self._bearer):
@@ -126,6 +134,7 @@ class GmailTransport:
         return self._bearer
 
     def _bound(self, token, expected):
+        """Verify through userinfo that the exact bearer identifies the expected enrolled account."""
         if expected != self._account:
             raise OAuthError("Google account differs from the enrolled account")
         status, _, data = self._send("GET", _USERINFO, {"Authorization": "Bearer " + token}, None)
@@ -136,6 +145,7 @@ class GmailTransport:
         return expected
 
     def identity(self):
+        """Return the (subject, email) pair that the current bearer identifies."""
         return self._bound(self._token(), self._account)
 
     def _gmail(self, method, suffix, account, body=None):
@@ -178,20 +188,24 @@ class GmailTransport:
         return _json(raw)
 
     def _list(self, suffix, key):
-        obj = self._gmail("GET", suffix, self._account)
-        values = obj.get(key, [])
-        if (obj.get("nextPageToken") or not isinstance(values, list)
+        """Fetch one complete, single-page Gmail listing and return its list of objects."""
+        response_object = self._gmail("GET", suffix, self._account)
+        values = response_object.get(key, [])
+        if (response_object.get("nextPageToken") or not isinstance(values, list)
                 or any(not isinstance(value, dict) for value in values)):
             raise OAuthError("incomplete or invalid Gmail listing")
         return values
 
     def list_filters(self):
+        """Return every Gmail filter, refusing an incomplete listing."""
         return self._list("/settings/filters", "filter")
 
     def list_labels(self):
+        """Return every Gmail label, refusing an incomplete listing."""
         return self._list("/labels", "labels")
 
     def get_filter(self, filter_id):
+        """Return one Gmail filter by ID."""
         return self._gmail("GET", "/settings/filters/" + _item_id(filter_id), self._account)
 
     def create_filter(self, payload, account):
@@ -232,6 +246,7 @@ class GmailTransport:
 
 
 def _client(path):
+    """Read and validate the private OAuth Desktop client file and return (client_id, client_secret)."""
     with contextlib.ExitStack() as resources:
         path = Path(path)
         parent = open_dir_nofollow(path.parent)
@@ -249,30 +264,34 @@ def _client(path):
     desktop = config.get("installed")
     if set(config) != {"installed"} or not isinstance(desktop, dict):
         raise OAuthError("OAuth Desktop app configuration required")
-    client, key = desktop.get("client_id"), desktop.get("client_secret")
-    if (not isinstance(client, str)
-            or not re.fullmatch(r"[A-Za-z0-9_-]+\.apps\.googleusercontent\.com", client)
-            or not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,512}", key)
+    client_id, client_secret = desktop.get("client_id"), desktop.get("client_secret")
+    if (not isinstance(client_id, str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]+\.apps\.googleusercontent\.com", client_id)
+            or not isinstance(client_secret, str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,512}", client_secret)
             or desktop.get("auth_uri") not in (_AUTH, "https://accounts.google.com/o/oauth2/auth")
             or desktop.get("token_uri") != _TOKEN):
         raise OAuthError("invalid OAuth Desktop app configuration")
-    return client, key
+    return client_id, client_secret
 
 
 class _Loopback(http.server.HTTPServer):
     allow_reuse_address = False
 
     def get_request(self):
-        socket, address = super().get_request()
-        socket.settimeout(2)
-        return socket, address
+        """Accept a connection and bound how long a slow client may block the loopback server."""
+        client_socket, address = super().get_request()
+        client_socket.settimeout(2)
+        return client_socket, address
 
 
 class _Callback(http.server.BaseHTTPRequestHandler):
-    def log_message(self, format, *args):
+    def log_message(self, message_format, *args):
+        """Suppress request logging so callback details never reach the terminal."""
         pass
 
     def do_GET(self):
+        """Accept exactly one valid callback carrying the expected state and an authorization code."""
         target = urllib.parse.urlsplit(self.path)
         params = urllib.parse.parse_qs(target.query, max_num_fields=16)
         expected = self.server.oauth_state
@@ -297,6 +316,7 @@ class _Callback(http.server.BaseHTTPRequestHandler):
 
 class _QuietLoopback(_Loopback):
     def handle_error(self, request, client_address):
+        """Discard server errors silently so callback details are never printed."""
         pass
 
 
@@ -308,12 +328,14 @@ class _CertificateResponse:
 
 
 def _certificate(url, method="GET", body=None, headers=None, **kwargs):
+    """Fetch Google's signing certificates through the pinned request path and refuse any other endpoint."""
     if (url, method, body) != (_CERTS, "GET", None):
         raise OAuthError("unexpected Google signing certificate endpoint")
     return _CertificateResponse(*_request(method, url, headers or {}, body))
 
 
 def _id_claims(raw, client_id, nonce):
+    """Verify the signed ID token and its audience and nonce, and return its claims."""
     from google.oauth2 import id_token
 
     claims = id_token.verify_oauth2_token(raw, _certificate, audience=client_id)
@@ -327,6 +349,7 @@ def _id_claims(raw, client_id, nonce):
 
 
 def _token_result(result):
+    """Validate the token endpoint response and return (expires_in, access_token, id_token)."""
     expires, raw_scope, bearer, raw_id = (result.get(key) for key in
                                          ("expires_in", "scope", "access_token", "id_token"))
     if not isinstance(raw_scope, str):

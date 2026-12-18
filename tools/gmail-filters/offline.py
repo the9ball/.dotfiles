@@ -27,19 +27,22 @@ class InputError(ValueError):
 
 
 def _pairs(pairs):
+    """Build a JSON object from key/value pairs, rejecting duplicate keys."""
     result = {}
-    for k, v in pairs:
-        if k in result:
+    for key, value in pairs:
+        if key in result:
             raise InputError("duplicate_json_key")
-        result[k] = v
+        result[key] = value
     return result
 
 
 def _constant(_):
+    """Reject a non-finite JSON constant such as NaN or Infinity."""
     raise InputError("nonfinite_json_number")
 
 
 def _float(value):
+    """Parse a JSON float and reject values that overflow to infinity."""
     number = float(value)
     if not (-float("inf") < number < float("inf")):
         raise InputError("nonfinite_json_number")
@@ -47,6 +50,7 @@ def _float(value):
 
 
 def parse_json(data):
+    """Strictly parse bounded UTF-8 JSON bytes, rejecting duplicate keys, non-finite numbers and deep nesting."""
     try:
         if not isinstance(data, bytes):
             raise InputError("invalid_json_input")
@@ -101,12 +105,14 @@ def open_dir_nofollow(path):
 
 
 def require_private_dir(fd):
+    """Require an open directory to be owned by this user with mode 0700."""
     info = os.fstat(fd)
     if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
         raise OSError('private directory required')
 
 
 def read_json(path):
+    """Read a regular file through non-following opens and parse it as strict JSON."""
     path = Path(path)
     try:
         parent = open_dir_nofollow(path.parent)
@@ -124,6 +130,7 @@ def read_json(path):
 
 
 def canonical_bytes(value):
+    """Return the canonical newline-terminated ASCII JSON encoding of a value."""
     try:
         return (json.dumps(value, sort_keys=True, ensure_ascii=True,
                            allow_nan=False, separators=(",", ":")) + "\n").encode("ascii")
@@ -132,6 +139,7 @@ def canonical_bytes(value):
 
 
 def write_private(path, value):
+    """Exclusively create a private (0600) file holding the canonical JSON of a value, durably."""
     data = canonical_bytes(value)
     path = Path(path)
     if len(data) > LIMIT:
@@ -160,6 +168,7 @@ def write_private(path, value):
 
 
 def valid_uuid(value):
+    """Return whether a value is a canonical lowercase, non-nil UUID string."""
     if not isinstance(value, str) or len(value) != 36:
         return False
     try:
@@ -170,14 +179,16 @@ def valid_uuid(value):
 
 
 def normalize_domain(value):
+    """Validate an ASCII domain name and return it lowercased."""
     if (not isinstance(value, str) or not 1 <= len(value) <= 253
             or not value.isascii() or "." not in value
-            or not all(LABEL.fullmatch(x) for x in value.split("."))):
+            or not all(LABEL.fullmatch(label) for label in value.split("."))):
         raise InputError("invalid_domain")
     return value.lower()
 
 
 def normalize_address(value):
+    """Validate an email address and return it with a lowercased domain."""
     if not isinstance(value, str) or not 3 <= len(value) <= 254 or value.count("@") != 1:
         raise InputError("invalid_address")
     local, domain = value.split("@")
@@ -187,11 +198,13 @@ def normalize_address(value):
 
 
 def _scope(address, domain, subdomains):
+    """Return whether an address belongs to the domain, or to a descendant when subdomains are included."""
     host = address.rsplit("@", 1)[1]
     return host == domain or (subdomains and host.endswith("." + domain))
 
 
 def _extract_text(value, source, domain, subdomains, addresses, warnings):
+    """Collect in-scope addresses from one searchable field into addresses, noting unsupported ones in warnings."""
     if value is None:
         return
     if not isinstance(value, str) or len(value) > MAX_FIELD:
@@ -207,7 +220,7 @@ def _extract_text(value, source, domain, subdomains, addresses, warnings):
             continue
         # Delimiters are whitespace, comma, semicolon and angle brackets.
         # Do not treat address-looking fragments in quoted strings/comments as standalone.
-        if any(c in value for c in '"()\\'):
+        if any(character in value for character in '"()\\'):
             warnings.add("unsupported_address")
             continue
         if _scope(address, domain, subdomains):
@@ -226,11 +239,12 @@ def extract(vault, *, vault_id, domain, include_subdomains=False):
             or len(vault["items"]) > MAX_ROWS):
         raise InputError("invalid_individual_vault")
     items = vault["items"]
-    if any(not isinstance(i, dict) or type(i.get("type")) is not int for i in items):
+    if any(not isinstance(vault_item, dict) or type(vault_item.get("type")) is not int
+           for vault_item in items):
         raise InputError("invalid_vault_item")
-    if any(i.get("organizationId") is not None for i in items):
+    if any(vault_item.get("organizationId") is not None for vault_item in items):
         raise InputError("invalid_individual_vault")
-    ids = Counter(i["id"] for i in items if valid_uuid(i.get("id")))
+    ids = Counter(vault_item["id"] for vault_item in items if valid_uuid(vault_item.get("id")))
     rows = []
     for item in items:
         if item["type"] != 1:
@@ -271,12 +285,14 @@ def extract(vault, *, vault_id, domain, include_subdomains=False):
 
 
 def _valid_sources(value):
+    """Return whether a value is a non-empty list of distinct known candidate sources."""
     return (isinstance(value, list) and 0 < len(value) <= len(SOURCES)
-            and all(isinstance(s, str) and s in SOURCES for s in value)
+            and all(isinstance(source, str) and source in SOURCES for source in value)
             and len(set(value)) == len(value))
 
 
 def validate_scan(scan):
+    """Validate the structure and scope of a derived scan, raising InputError with a fixed code."""
     if (not isinstance(scan, dict)
             or set(scan) != {"version", "vault_id", "domain", "include_subdomains", "items"}
             or type(scan["version"]) is not int or scan["version"] != 1
@@ -289,7 +305,8 @@ def validate_scan(scan):
     for item in scan["items"]:
         if (not isinstance(item, dict) or set(item) != {"item_id", "warnings", "candidates"}
                 or not isinstance(item["warnings"], list)
-                or not all(isinstance(w, str) and w in WARNINGS for w in item["warnings"])
+                or not all(isinstance(warning, str) and warning in WARNINGS
+                         for warning in item["warnings"])
                 or len(item["warnings"]) != len(set(item["warnings"]))
                 or not isinstance(item["candidates"], list)):
             raise InputError("invalid_scan_item")
@@ -311,12 +328,14 @@ def validate_scan(scan):
             addresses.add(candidate["address"])
 
 def rule_key(rule):
-    return tuple(rule[k] for k in ("vault_id", "item_id", "address", "label"))
+    """Return the logical identity tuple of a rule: vault, item, address and label."""
+    return tuple(rule[field_name] for field_name in ("vault_id", "item_id", "address", "label"))
 
 
 def _text(value, max_chars):
+    """Return whether a value is a trimmed, printable string within the length limit."""
     return (isinstance(value, str) and 0 < len(value) <= max_chars
-            and value.strip() == value and all(c.isprintable() for c in value))
+            and value.strip() == value and all(character.isprintable() for character in value))
 
 
 def validate_rules(rules, *, proposed=False):
@@ -334,26 +353,31 @@ def validate_rules(rules, *, proposed=False):
     if not proposed:
         fields.add("attestation")
     seen = set()
-    for r in rules:
-        if (not isinstance(r, dict) or set(r) != fields or not valid_uuid(r["vault_id"])
-                or not valid_uuid(r["item_id"]) or normalize_address(r["address"]) != r["address"]
-                or not _text(r["label"], 225) or not _valid_sources(r["sources"])):
+    for rule in rules:
+        if (not isinstance(rule, dict) or set(rule) != fields or not valid_uuid(rule["vault_id"])
+                or not valid_uuid(rule["item_id"])
+                or normalize_address(rule["address"]) != rule["address"]
+                or not _text(rule["label"], 225) or not _valid_sources(rule["sources"])):
             raise InputError("invalid_rule")
-        key = rule_key(r)
+        key = rule_key(rule)
         if key in seen:
             raise InputError("duplicate_rule")
         seen.add(key)
         if not proposed:
-            a = r["attestation"]
-            if (not isinstance(a, dict)
-                    or set(a) != {"sub", "email", "condition", "route", "positive", "negative", "bcc"}
-                    or a["condition"] != {"to": r["address"]}
-                    or not all(_text(a[k], 256) for k in ("sub", "route"))
-                    or not all(isinstance(a[k], str) and EVIDENCE_REFERENCE.fullmatch(a[k])
-                               for k in ("positive", "negative", "bcc"))
-                    or len({a[k] for k in ("positive", "negative", "bcc")}) != 3
-                    or normalize_address(a["email"]) != a["email"]
-                    or a["email"].rsplit("@", 1)[1] != "gmail.com"):
+            attestation = rule["attestation"]
+            if (not isinstance(attestation, dict)
+                    or set(attestation) != {"sub", "email", "condition", "route", "positive",
+                                            "negative", "bcc"}
+                    or attestation["condition"] != {"to": rule["address"]}
+                    or not all(_text(attestation[field_name], 256)
+                               for field_name in ("sub", "route"))
+                    or not all(isinstance(attestation[field_name], str)
+                               and EVIDENCE_REFERENCE.fullmatch(attestation[field_name])
+                               for field_name in ("positive", "negative", "bcc"))
+                    or len({attestation[field_name]
+                            for field_name in ("positive", "negative", "bcc")}) != 3
+                    or normalize_address(attestation["email"]) != attestation["email"]
+                    or attestation["email"].rsplit("@", 1)[1] != "gmail.com"):
                 raise InputError("invalid_attestation")
     return rules
 
@@ -366,17 +390,19 @@ def reconcile(scan, rules, *, proposed_rules=None):
         validate_rules(proposed_rules, proposed=True)
     vault_id = scan["vault_id"]
     by_item = defaultdict(list)
-    for r in rules:
-        if r["vault_id"] == vault_id:
-            by_item[r["item_id"]].append(r)
+    for rule in rules:
+        if rule["vault_id"] == vault_id:
+            by_item[rule["item_id"]].append(rule)
     proposals = defaultdict(set)
-    for r in proposed_rules or []:
-        if r["vault_id"] == vault_id:
-            proposals[(r["item_id"], r["address"])].add(r["label"])
+    for proposed_rule in proposed_rules or []:
+        if proposed_rule["vault_id"] == vault_id:
+            proposals[(proposed_rule["item_id"], proposed_rule["address"])].add(
+                proposed_rule["label"])
     seen_ids = set()
     events = []
 
     def event(item_id, reason, **info):
+        """Append one reconciliation event with its reason and any extra detail fields."""
         events.append({"item_id": item_id, "reason": reason, **info})
 
     for item in scan["items"]:
@@ -392,25 +418,28 @@ def reconcile(scan, rules, *, proposed_rules=None):
             continue
         seen_ids.add(item_id)
         known = by_item[item_id]
-        observed = {c["address"] for c in candidates}
-        for c in candidates:
-            address = c["address"]
-            matches = [r for r in known if r["address"] == address]
+        observed = {candidate["address"] for candidate in candidates}
+        for candidate in candidates:
+            address = candidate["address"]
+            matches = [known_rule for known_rule in known if known_rule["address"] == address]
             if not matches:
-                event(item_id, "address_change" if known else "addition", **c)
-            for r in matches:
-                if set(r["sources"]) != set(c["sources"]):
-                    event(item_id, "source_change", **c, label=r["label"])
+                event(item_id, "address_change" if known else "addition", **candidate)
+            for known_rule in matches:
+                if set(known_rule["sources"]) != set(candidate["sources"]):
+                    event(item_id, "source_change", **candidate, label=known_rule["label"])
                 else:
-                    event(item_id, "confirmed", **c, label=r["label"])
-            old_labels = {r["label"] for r in matches}
+                    event(item_id, "confirmed", **candidate, label=known_rule["label"])
+            old_labels = {known_rule["label"] for known_rule in matches}
             for label in sorted(proposals[(item_id, address)] - old_labels):
-                event(item_id, "action_change" if matches else "addition", **c, label=label)
-        for r in known:
-            if r["address"] not in observed:
-                event(item_id, "unobserved", address=r["address"], label=r["label"])
+                event(item_id, "action_change" if matches else "addition", **candidate,
+                      label=label)
+        for known_rule in known:
+            if known_rule["address"] not in observed:
+                event(item_id, "unobserved", address=known_rule["address"],
+                      label=known_rule["label"])
     for item_id, known in by_item.items():
         if item_id not in seen_ids:
-            for r in known:
-                event(item_id, "unobserved", address=r["address"], label=r["label"])
+            for known_rule in known:
+                event(item_id, "unobserved", address=known_rule["address"],
+                      label=known_rule["label"])
     return {"version": 1, "vault_id": vault_id, "events": sorted(events, key=canonical_bytes)}

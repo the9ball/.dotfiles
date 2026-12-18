@@ -16,9 +16,11 @@ BODY = {"criteria": {"to": "alias@example.test"}, "action": {"addLabelIds": ["La
 
 class OAuthTransportTests(unittest.TestCase):
     def session(self, claims=GOOD, status=200, response=None):
+        """Build a transport over a recording fake sender and return it with the recorded calls."""
         calls = []
 
         def send(method, url, headers, data):
+            """Record the request, answer userinfo with the claims and every other request with the configured response."""
             calls.append((method, url, headers, data))
             if url == oauth._USERINFO:
                 return 200, {}, json.dumps(claims).encode()
@@ -30,11 +32,12 @@ class OAuthTransportTests(unittest.TestCase):
         return client, calls
 
     def test_create_and_delete_each_use_exact_checked_bearer(self):
+        """Each write is preceded by a userinfo check and sends the same bearer."""
         client, calls = self.session()
         client.create_filter(BODY, ACCOUNT)
         client.delete_filter("id_42=", ACCOUNT)
         root = oauth._GMAIL + "synthetic%40gmail.com/settings/filters"
-        self.assertEqual([(m, u) for m, u, _, _ in calls], [
+        self.assertEqual([(method, url) for method, url, _, _ in calls], [
             ("GET", oauth._USERINFO), ("POST", root),
             ("GET", oauth._USERINFO), ("DELETE", root + "/id_42%3D"),
         ])
@@ -43,6 +46,7 @@ class OAuthTransportTests(unittest.TestCase):
         self.assertNotIn(BEARER, repr(client))
 
     def test_subject_email_verified_and_hd_checked_before_any_mutation(self):
+        """A wrong subject, email, verification flag or hosted domain stops a write after the userinfo call only."""
         for defect in ({"sub": "other"}, {"email": "other@gmail.com"},
                        {"email_verified": "true"}, {"email_verified": 1},
                        {"email": "synthetic@example.test"}, {"hd": "example.test"}):
@@ -55,12 +59,14 @@ class OAuthTransportTests(unittest.TestCase):
                     self.assertEqual(calls[0][1], oauth._USERINFO)
 
     def test_different_enrolled_account_stops_before_api(self):
+        """A write for a different enrolled account makes no API call."""
         client, calls = self.session()
         with self.assertRaises(oauth.OAuthError):
             client.delete_filter("managed_id", ("different", ACCOUNT[1]))
         self.assertFalse(calls)
 
     def test_token_change_after_userinfo_blocks_write(self):
+        """A bearer that changes after the userinfo check blocks the write."""
         client, calls = self.session()
         with patch.object(oauth.GmailTransport, "_token", side_effect=[BEARER, "other-token"]):
             with self.assertRaises(oauth.OAuthError):
@@ -68,6 +74,7 @@ class OAuthTransportTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
     def test_no_generic_paths_or_label_and_forward_writes(self):
+        """Path-like IDs and forwarding actions are rejected without any call."""
         client, calls = self.session()
         for identifier in ("../labels", "x?ignore=", "..", "https://wrong.example"):
             with self.subTest(identifier=identifier), self.assertRaises(oauth.OAuthError):
@@ -78,13 +85,14 @@ class OAuthTransportTests(unittest.TestCase):
         self.assertFalse(calls)
 
     def test_failed_write_has_no_retry_or_redirection(self):
+        """A failed write is never retried, never leaks the bearer, and redirects are refused."""
         for status in (302, 401, 429, 500):
             with self.subTest(status=status):
                 client, calls = self.session(status=status, response={"diagnostic": BEARER})
-                with self.assertRaises(oauth.OAuthError) as exc:
+                with self.assertRaises(oauth.OAuthError) as raised:
                     client.create_filter(BODY, ACCOUNT)
-                self.assertNotIn(BEARER, str(exc.exception))
-                self.assertEqual([m for m, *_ in calls], ["GET", "POST"])
+                self.assertNotIn(BEARER, str(raised.exception))
+                self.assertEqual([method for method, *_ in calls], ["GET", "POST"])
         self.assertIsNone(oauth._NoRedirect().redirect_request(
             None, None, 307, "Redirect", {}, "https://unexpected.example/",
         ))
@@ -103,7 +111,7 @@ class OAuthTransportTests(unittest.TestCase):
                     client, calls = self.session(claims)
                     with self.assertRaises(oauth.NotSent):
                         getattr(client, mutation)(value, account)
-                    self.assertEqual({m for m, *_ in calls} - {"GET"}, set())
+                    self.assertEqual({method for method, *_ in calls} - {"GET"}, set())
 
     def test_expired_token_and_failed_userinfo_are_not_sent(self):
         """Token expiry and a failed userinfo request stop a write before it is sent."""
@@ -123,7 +131,7 @@ class OAuthTransportTests(unittest.TestCase):
         with patch.object(oauth.GmailTransport, "_token", side_effect=[BEARER, "other-token"]):
             with self.assertRaises(oauth.NotSent):
                 client.create_filter(BODY, ACCOUNT)
-        self.assertEqual([m for m, *_ in calls], ["GET"])
+        self.assertEqual([method for method, *_ in calls], ["GET"])
 
     def test_failures_of_the_send_call_are_never_not_sent(self):
         """A failure from the write's own send call or response stays uncertain."""
@@ -156,6 +164,7 @@ class OAuthTransportTests(unittest.TestCase):
         self.assertNotIsInstance(raised.exception, oauth.NotSent)
 
     def test_expiry_has_no_hidden_refresh(self):
+        """An expired token fails without any request or refresh."""
         send = Mock()
         transport = oauth.GmailTransport(BEARER, ACCOUNT, time.monotonic() - 1, send)
         with self.assertRaises(oauth.OAuthError):
@@ -163,6 +172,7 @@ class OAuthTransportTests(unittest.TestCase):
         send.assert_not_called()
 
     def test_list_cannot_silently_accept_incomplete_snapshot(self):
+        """A paged or malformed listing is refused, while an empty complete one is accepted."""
         client, _ = self.session(response={"filter": [], "nextPageToken": "remaining"})
         with self.assertRaises(oauth.OAuthError):
             client.list_filters()
@@ -174,8 +184,9 @@ class OAuthTransportTests(unittest.TestCase):
             self.assertEqual(getattr(client, action)(), [])
 
     def test_client_rejects_swapped_endpoint_mode_and_symlink(self):
-        with tempfile.TemporaryDirectory() as d:
-            client_path = Path(d, "client.json")
+        """The client file is refused when it is a symlink, not mode 0600, or names another token endpoint."""
+        with tempfile.TemporaryDirectory() as directory:
+            client_path = Path(directory, "client.json")
             data = {"installed": {
                 "client_id": "synthetic.apps.googleusercontent.com",
                 "client_secret": "synthetic_value",
@@ -185,7 +196,7 @@ class OAuthTransportTests(unittest.TestCase):
             client_path.write_text(json.dumps(data))
             client_path.chmod(0o600)
             self.assertEqual(oauth._client(client_path)[0], data["installed"]["client_id"])
-            alias = Path(d, "alias.json")
+            alias = Path(directory, "alias.json")
             alias.symlink_to(client_path)
             with self.assertRaises(OSError):
                 oauth._client(alias)
@@ -199,6 +210,7 @@ class OAuthTransportTests(unittest.TestCase):
                 oauth._client(client_path)
 
     def test_grants_are_exact_and_expiration_not_boolean(self):
+        """Only the exact required scopes and an integer lifetime are accepted from the token response."""
         scopes = " ".join(oauth._SCOPES).replace(oauth._EMAIL_SCOPE, "email")
         valid = {"expires_in": 3600, "scope": scopes, "token_type": "Bearer",
                  "access_token": BEARER, "id_token": "synthetic.idtoken"}

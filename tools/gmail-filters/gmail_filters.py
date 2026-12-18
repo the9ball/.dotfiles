@@ -10,42 +10,44 @@ import oauth
 
 
 def parser():
-    p = argparse.ArgumentParser(description=__doc__)
-    cmds = p.add_subparsers(dest='cmd', required=True)
-    x = cmds.add_parser('extract')
-    for a in ('vault', 'vault-id', 'domain', 'output'):
-        x.add_argument('--' + a, required=True)
-    x.add_argument('--include-subdomains', action='store_true')
-    x = cmds.add_parser('reconcile')
-    for a in ('scan', 'rules', 'output'):
-        x.add_argument('--' + a, required=True)
-    x.add_argument('--proposed-rules')
+    """Build the command line parser with one subparser per subcommand."""
+    argument_parser = argparse.ArgumentParser(description=__doc__)
+    subcommands = argument_parser.add_subparsers(dest='cmd', required=True)
+    subparser = subcommands.add_parser('extract')
+    for option_name in ('vault', 'vault-id', 'domain', 'output'):
+        subparser.add_argument('--' + option_name, required=True)
+    subparser.add_argument('--include-subdomains', action='store_true')
+    subparser = subcommands.add_parser('reconcile')
+    for option_name in ('scan', 'rules', 'output'):
+        subparser.add_argument('--' + option_name, required=True)
+    subparser.add_argument('--proposed-rules')
     for name in ('enroll', 'pull', 'diff', 'backup', 'apply', 'recover'):
-        x = cmds.add_parser(name)
-        x.add_argument('--client', required=True)
-        x.add_argument('--account', required=True)
+        subparser = subcommands.add_parser(name)
+        subparser.add_argument('--client', required=True)
+        subparser.add_argument('--account', required=True)
         if name != 'pull':
-            x.add_argument('--state', help=argparse.SUPPRESS)
+            subparser.add_argument('--state', help=argparse.SUPPRESS)
         if name == 'enroll':
-            x.add_argument('--first-ever', action='store_true', required=True)
+            subparser.add_argument('--first-ever', action='store_true', required=True)
         if name != 'enroll':
-            x.add_argument('--subject', required=True)
+            subparser.add_argument('--subject', required=True)
         if name in ('diff', 'backup', 'apply'):
-            x.add_argument('--rules', required=True)
-            x.add_argument('--route', required=True)
-            x.add_argument('--output')
+            subparser.add_argument('--rules', required=True)
+            subparser.add_argument('--route', required=True)
+            subparser.add_argument('--output')
         if name == 'pull':
-            x.add_argument('--output', required=True)
+            subparser.add_argument('--output', required=True)
         if name == 'apply':
-            mode = x.add_mutually_exclusive_group()
+            mode = subparser.add_mutually_exclusive_group()
             mode.add_argument('--dry-run', action='store_true')
             mode.add_argument('--execute', action='store_true')
-            x.add_argument('--confirm-sha256')
-            x.add_argument('--backup-file')
-    return p
+            subparser.add_argument('--confirm-sha256')
+            subparser.add_argument('--backup-file')
+    return argument_parser
 
 
 def run(args, login=oauth.login, *, home=None):
+    """Execute one parsed subcommand; login and home are injectable for tests."""
     if args.cmd == 'extract':
         scan = offline.extract(offline.read_json(args.vault), vault_id=args.vault_id,
                                domain=args.domain, include_subdomains=args.include_subdomains)
@@ -87,21 +89,23 @@ def run(args, login=oauth.login, *, home=None):
                                                        args.confirm_sha256, args.backup_file))
             return
         engine.require(engine.pending(conn) is None, 'PENDING_OPERATION_HOLD')
-        p = engine.plan(rules, args.route, account, engine.pull(api), engine.managed_rows(conn))
+        built_plan = engine.plan(rules, args.route, account, engine.pull(api),
+                                 engine.managed_rows(conn))
         if args.cmd == 'backup':
-            engine.store_backup(args.output, p)
+            engine.store_backup(args.output, built_plan)
         else:
-            sha = engine.digest(p)
-            offline.write_private(args.output, {'plan_sha256': sha, 'plan': p})
-            print(sha)
+            plan_sha256 = engine.digest(built_plan)
+            offline.write_private(args.output, {'plan_sha256': plan_sha256, 'plan': built_plan})
+            print(plan_sha256)
 
 
 def main(argv=None):
+    """Run the CLI and map failures to fixed, non-sensitive messages and exit codes."""
     try:
         run(parser().parse_args(argv))
         return 0
-    except (offline.InputError, oauth.OAuthError, engine.Blocked) as exc:
-        print(str(exc), file=sys.stderr)
+    except (offline.InputError, oauth.OAuthError, engine.Blocked) as error:
+        print(str(error), file=sys.stderr)
         return 1
     except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
         print('INPUT_STATE_OR_SERVICE_FAILURE', file=sys.stderr)

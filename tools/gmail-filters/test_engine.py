@@ -35,6 +35,7 @@ def rule(label='one', address='A+x@example.test'):
 
 class Fake:
     def __init__(self):
+        """Start with no filters, the default labels and no failure injection."""
         self.rows = {}
         self.calls = []
         self.mode = None
@@ -45,6 +46,7 @@ class Fake:
         self.list_hooks = {}
 
     def identity(self):
+        """Return the account that this fake signs in as."""
         return self.account
 
     def list_filters(self):
@@ -53,17 +55,17 @@ class Fake:
         hook = self.list_hooks.get(self.list_count)
         if hook:
             hook()
-        return [{'id': k, **v} for k, v in self.rows.items()]
+        return [{'id': filter_id, **body} for filter_id, body in self.rows.items()]
 
     def list_labels(self):
         """Return the synthetic user labels, which a test may replace."""
         return copy.deepcopy(self.labels)
 
-    def get_filter(self, rid):
+    def get_filter(self, filter_id):
         """Return one filter, or a changed body when self.mode asks for it."""
         if self.mode == 'changed-get':
-            return {'id': rid, **self.rows[rid], 'unexpected': True}
-        return {'id': rid, **self.rows[rid]}
+            return {'id': filter_id, **self.rows[filter_id], 'unexpected': True}
+        return {'id': filter_id, **self.rows[filter_id]}
 
     def create_filter(self, payload, account):
         """Simulate filters.create, with failure injection selected by self.mode."""
@@ -73,21 +75,21 @@ class Fake:
         if self.mode == 'not-sent':
             raise MutationNotSent('Gmail write not sent; login expired')
         self.calls.append('create')
-        rid = 'made-' + str(len(self.calls))
-        self.rows[rid] = copy.deepcopy(payload)
+        filter_id = 'made-' + str(len(self.calls))
+        self.rows[filter_id] = copy.deepcopy(payload)
         if self.mode == 'lost-create':
             raise TimeoutError
         if self.mode == 'drift-after-create':
             self.rows['concurrent'] = {'unknown': True}
         if self.mode == 'mismatched-create-response':
-            return {'id': rid, **payload, 'unexpected': True}
+            return {'id': filter_id, **payload, 'unexpected': True}
         if self.mode == 'missing-create-id':
             return dict(payload)
         if self.mode == 'reused-create-id':
             return {'id': 'external', **payload}
-        return {'id': rid, **payload}
+        return {'id': filter_id, **payload}
 
-    def delete_filter(self, rid, account):
+    def delete_filter(self, filter_id, account):
         """Simulate filters.delete, with failure injection selected by self.mode."""
         assert self.account == account
         if self.mode == 'not-sent':
@@ -96,10 +98,10 @@ class Fake:
         if self.mode == 'surviving-delete':
             raise TimeoutError
         if self.mode == 'changed-surviving-delete':
-            self.rows[rid] = {'criteria': {'to': 'changed@example.test'},
+            self.rows[filter_id] = {'criteria': {'to': 'changed@example.test'},
                               'action': {'addLabelIds': ['Label_2']}}
             raise TimeoutError
-        del self.rows[rid]
+        del self.rows[filter_id]
         if self.mode == 'lost-delete':
             raise TimeoutError
         if self.mode == 'drift-after-delete':
@@ -108,24 +110,28 @@ class Fake:
 
 class Transactions(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.path = Path(self.tmp.name)
+        """Enroll a fresh ledger in a temporary directory on a faked supported filesystem."""
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary_directory.cleanup)
+        self.path = Path(self.temporary_directory.name)
         supported_filesystem(self)
         self.api = Fake()
         with state(self.path, ACCOUNT, enroll=True):
             pass
-        self.seq = 0
+        self.sequence_number = 0
 
     def confirmed(self, conn, rules):
+        """Return the digest that confirms the plan for the given rules against the current snapshot."""
         return digest(plan(rules, 'route-v1', ACCOUNT, pull(self.api), managed_rows(conn)))
 
     def write(self, conn, rules, backup=None):
-        self.seq += 1
+        """Apply the rules with a freshly confirmed plan and return the operation count."""
+        self.sequence_number += 1
         return apply(self.api, conn, ACCOUNT, rules, 'route-v1', self.confirmed(conn, rules),
-                     backup or self.path / ('backup-' + str(self.seq)))
+                     backup or self.path / ('backup-' + str(self.sequence_number)))
 
     def test_canonical_state_rejects_overrides_and_preserves_loss_hold(self):
+        """A non-canonical state path is refused, and a lost ledger keeps enrollment on HOLD."""
         with account_state(ACCOUNT, enroll=True, home=self.path):
             pass
         with self.assertRaisesRegex(Blocked, 'NONCANONICAL_STATE'):
@@ -145,6 +151,7 @@ class Transactions(unittest.TestCase):
         self.assertFalse((canonical / 'ledger.sqlite3').exists())
 
     def test_missing_enrollment_marker_holds(self):
+        """A missing enrollment marker cannot be reopened and does not allow reenrollment."""
         with account_state(ACCOUNT, enroll=True, home=self.path):
             pass
         canonical = canonical_state_path(ACCOUNT, self.path)
@@ -159,6 +166,7 @@ class Transactions(unittest.TestCase):
         self.assertFalse((canonical.parent / (canonical.name + '.enrolled')).exists())
 
     def test_durability_must_match_before_send(self):
+        """Weakened SQLite durability blocks a write before anything is sent."""
         with state(self.path, ACCOUNT) as conn:
             self.assertEqual(conn.execute('PRAGMA synchronous').fetchone(), (3,))
             conn.execute('PRAGMA synchronous=FULL')
@@ -168,6 +176,7 @@ class Transactions(unittest.TestCase):
             self.assertEqual(self.api.calls, [])
 
     def test_replace_then_noop(self):
+        """Changing a rule's label replaces the filter, and repeating the same rules does nothing."""
         with state(self.path, ACCOUNT) as conn:
             self.assertEqual(self.write(conn, [rule()]), 1)
             self.assertEqual(self.write(conn, [rule('two')]), 2)
@@ -176,6 +185,7 @@ class Transactions(unittest.TestCase):
             self.assertEqual(len(managed_rows(conn)), 1)
 
     def test_identity_mismatch(self):
+        """A different signed-in account blocks apply before any call."""
         with state(self.path, ACCOUNT) as conn:
             self.api.account = OTHER
             with self.assertRaisesRegex(Blocked, 'ACCOUNT_MISMATCH'):
@@ -183,6 +193,7 @@ class Transactions(unittest.TestCase):
             self.assertEqual(self.api.calls, [])
 
     def test_exact_digest_snapshot_change(self):
+        """A remote change after the plan was confirmed invalidates the confirmation."""
         with state(self.path, ACCOUNT) as conn:
             rules = [rule()]
             token = self.confirmed(conn, rules)
@@ -192,6 +203,7 @@ class Transactions(unittest.TestCase):
             self.assertEqual(self.api.calls, [])
 
     def test_attestation_replay(self):
+        """An attestation that disagrees with the account, route, condition or evidence is rejected."""
         good = rule()
         with state(self.path, ACCOUNT) as conn:
             for field, wrong in [('sub', 'new-sub'), ('email', 'other@gmail.com'),
@@ -205,6 +217,7 @@ class Transactions(unittest.TestCase):
             self.assertEqual(self.api.calls, [])
 
     def test_duplicate_unmanaged_never_adopted(self):
+        """An unmanaged remote filter with the same body is never adopted or duplicated."""
         self.api.rows['external'] = {'criteria': {'to': rule()['address']},
                                      'action': {'addLabelIds': ['Label_1']}}
         with state(self.path, ACCOUNT) as conn:
@@ -214,6 +227,7 @@ class Transactions(unittest.TestCase):
             self.assertEqual(self.api.calls, [])
 
     def test_backup_conflict_no_mutation(self):
+        """A backup path that cannot be created stops apply before any intent or write."""
         path = self.path / 'existing'
         path.symlink_to(self.path / 'not-created')
         with state(self.path, ACCOUNT) as conn:
@@ -223,12 +237,14 @@ class Transactions(unittest.TestCase):
             self.assertEqual(self.api.calls, [])
 
     def test_backup_fsync_failure(self):
+        """A failing fsync while writing the backup stops apply before any write."""
         with state(self.path, ACCOUNT) as conn, patch('engine.os.fsync', side_effect=OSError):
             with self.assertRaises(OSError):
                 self.write(conn, [rule()])
             self.assertEqual(self.api.calls, [])
 
     def test_before_intent_commit(self):
+        """A failure while recording the intent leaves no pending operation and sends nothing."""
         with state(self.path, ACCOUNT) as conn:
             conn.execute("CREATE TRIGGER trap BEFORE INSERT ON history BEGIN SELECT RAISE(ABORT,'no'); END")
             with self.assertRaises(sqlite3.DatabaseError):
@@ -237,6 +253,7 @@ class Transactions(unittest.TestCase):
             self.assertEqual(self.api.calls, [])
 
     def test_after_remote_success_before_manifest_commit(self):
+        """A manifest failure after a successful create leaves a pending HOLD that recover refuses to settle."""
         with state(self.path, ACCOUNT) as conn:
             conn.execute("CREATE TRIGGER trap BEFORE INSERT ON managed BEGIN SELECT RAISE(ABORT,'no'); END")
             with self.assertRaises(sqlite3.DatabaseError):
@@ -249,6 +266,7 @@ class Transactions(unittest.TestCase):
             self.assertEqual(self.api.calls, ['create'])
 
     def test_ambiguous_create_reopen_replan_new_provenance(self):
+        """After an ambiguous create, even a rule with new provenance cannot replay it."""
         self.api.mode = 'lost-create'
         with state(self.path, ACCOUNT) as conn:
             with self.assertRaises(TimeoutError):
@@ -266,6 +284,7 @@ class Transactions(unittest.TestCase):
             self.assertEqual(self.api.calls, ['create'])
 
     def test_ambiguous_delete_wrong_account_no_settlement(self):
+        """Recover refuses a wrong account and later settles an ambiguous delete locally only."""
         with state(self.path, ACCOUNT) as conn:
             self.write(conn, [rule()])
             self.api.mode = 'lost-delete'
@@ -283,6 +302,7 @@ class Transactions(unittest.TestCase):
             self.assertEqual(self.api.calls, ['create', 'delete'])
 
     def test_surviving_delete_never_replayed(self):
+        """A delete whose target survived is never replayed and stays on HOLD."""
         with state(self.path, ACCOUNT) as conn:
             self.write(conn, [rule()])
             self.api.mode = 'surviving-delete'
@@ -294,6 +314,7 @@ class Transactions(unittest.TestCase):
             self.assertEqual(self.api.calls, ['create', 'delete'])
 
     def test_external_drift_after_lost_delete(self):
+        """External drift after a lost delete keeps recover on HOLD."""
         with state(self.path, ACCOUNT) as conn:
             self.write(conn, [rule()])
             self.api.mode = 'lost-delete'
@@ -305,7 +326,8 @@ class Transactions(unittest.TestCase):
             self.assertEqual(self.api.calls, ['create', 'delete'])
 
     def test_999_to_1000_and_replacement_cap(self):
-        self.api.rows.update({str(i): {'unknown': True} for i in range(999)})
+        """The 1000-filter cap allows reaching 1000 but blocks a replacement that would exceed it."""
+        self.api.rows.update({str(index): {'unknown': True} for index in range(999)})
         with state(self.path, ACCOUNT) as conn:
             self.write(conn, [rule()])
             self.assertEqual(len(self.api.rows), 1000)
@@ -522,7 +544,7 @@ class Transactions(unittest.TestCase):
 
     def test_replacement_reaching_exactly_1000_succeeds(self):
         """A replacement whose temporary peak is exactly the cap is allowed."""
-        self.api.rows.update({str(i): {'unknown': True} for i in range(998)})
+        self.api.rows.update({str(index): {'unknown': True} for index in range(998)})
         with state(self.path, ACCOUNT) as conn:
             self.write(conn, [rule()])
             self.api.labels[0]['id'] = 'Label_9'

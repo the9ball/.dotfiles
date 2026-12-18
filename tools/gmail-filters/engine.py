@@ -40,32 +40,38 @@ class MutationNotSent(Blocked):
 
 
 def require(ok, reason):
+    """Raise Blocked with the fixed reason unless the condition holds."""
     if not ok:
         raise Blocked(reason)
 
 
 def jsonbytes(value):
+    """Return the canonical ASCII JSON encoding of a value, with sorted keys and no spaces."""
     return json.dumps(value, sort_keys=True, ensure_ascii=True, allow_nan=False,
                       separators=(',', ':')).encode('ascii')
 
 
 def digest(value):
+    """Return the SHA-256 hex digest of the canonical JSON encoding of a value."""
     return hashlib.sha256(jsonbytes(value)).hexdigest()
 
 
 def pull(api):
+    """Read the complete remote filter and label snapshot, refusing malformed or duplicate entries."""
     rows, labels = api.list_filters(), api.list_labels()
     filters = {}
     for item in rows:
         require(isinstance(item, dict) and isinstance(item.get('id'), str)
                 and bool(item['id']) and item['id'] not in filters, 'FILTER_SNAPSHOT_INVALID')
-        filters[item['id']] = {k: v for k, v in item.items() if k != 'id'}
-    user_labels, ids = {}, set()
+        filters[item['id']] = {field_name: field_value
+                               for field_name, field_value in item.items() if field_name != 'id'}
+    user_labels, label_ids = {}, set()
     for item in labels:
         require(isinstance(item, dict) and item.get('type') in ('user', 'system')
-                and all(isinstance(item.get(k), str) and item[k] for k in ('id', 'name'))
-                and item['id'] not in ids, 'LABEL_SNAPSHOT_INVALID')
-        ids.add(item['id'])
+                and all(isinstance(item.get(field_name), str) and item[field_name]
+                        for field_name in ('id', 'name'))
+                and item['id'] not in label_ids, 'LABEL_SNAPSHOT_INVALID')
+        label_ids.add(item['id'])
         if item['type'] == 'user':
             require(item['name'] not in user_labels, 'LABEL_SNAPSHOT_INVALID')
             user_labels[item['name']] = item['id']
@@ -109,23 +115,25 @@ def plan(rules, route, account, snapshot, managed):
                 and normalize_address(row["address"]) == row["address"] and isinstance(row['label'], str)
                 and row['label'] in snapshot['labels']
                 and isinstance(row['sources'], list) and bool(row['sources'])
-                and all(isinstance(s, str) and s in {'username', 'email_field', 'text_field'} for s in row['sources'])
+                and all(isinstance(source, str) and source in {'username', 'email_field', 'text_field'}
+                        for source in row['sources'])
                 and len(row['sources']) == len(set(row['sources'])), 'RULE_INVALID')
         condition = {'to': row['address']}
-        attest = row['attestation']
-        require(isinstance(attest, dict) and set(attest) == {
+        attestation = row['attestation']
+        require(isinstance(attestation, dict) and set(attestation) == {
             'sub', 'email', 'condition', 'route', 'positive', 'negative', 'bcc'
-        } and (attest['sub'], attest['email']) == account
-            and attest['route'] == route and attest['condition'] == condition
-            and all(isinstance(attest[k], str) and EVIDENCE_REFERENCE.fullmatch(attest[k])
-                    for k in ('positive', 'negative', 'bcc'))
-            and len({attest[k] for k in ('positive', 'negative', 'bcc')}) == 3,
+        } and (attestation['sub'], attestation['email']) == account
+            and attestation['route'] == route and attestation['condition'] == condition
+            and all(isinstance(attestation[field_name], str)
+                    and EVIDENCE_REFERENCE.fullmatch(attestation[field_name])
+                    for field_name in ('positive', 'negative', 'bcc'))
+            and len({attestation[field_name] for field_name in ('positive', 'negative', 'bcc')}) == 3,
             'ATTESTATION_INVALID')
         payload = {'criteria': condition,
                    'action': {'addLabelIds': [snapshot['labels'][row['label']]]}}
-        key, ph = owned_key(row), digest(payload)
-        require(key not in desired and ph not in payloads, 'DUPLICATE_RULE')
-        payloads.add(ph)
+        key, payload_digest = owned_key(row), digest(payload)
+        require(key not in desired and payload_digest not in payloads, 'DUPLICATE_RULE')
+        payloads.add(payload_digest)
         desired[key] = payload
     creates, deletes = [], []
     for key, entry in sorted(managed.items()):
@@ -236,6 +244,7 @@ def private_dir(path):
 
 
 def canonical_state_path(account, home=None):
+    """Return the canonical per-account state directory path under the OS account's home directory."""
     # The OS account database, not HOME or a CLI flag, selects production state.
     home = Path(pwd.getpwuid(os.geteuid()).pw_dir) if home is None else Path(home)
     key = digest(account[0])
@@ -307,6 +316,7 @@ def account_state(account, enroll=False, supplied=None, home=None):
 
 
 def durability(conn):
+    """Require the ledger connection to use fully synchronous, rollback-journal durability."""
     require(conn.execute('PRAGMA synchronous').fetchone() == (3,)
             and conn.execute('PRAGMA journal_mode').fetchone() == ('delete',),
             'STATE_DURABILITY_UNVERIFIED')
@@ -330,8 +340,8 @@ def state(path, account, enroll=False):
         OSError: The ledger is missing or locked by another process.
     """
     path = Path(path).absolute()
-    d = private_dir(path)
-    lock = os.open('lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=d)
+    directory_fd = private_dir(path)
+    lock = os.open('lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=directory_fd)
     conn = None
     try:
         _owner_file(lock)
@@ -339,13 +349,14 @@ def state(path, account, enroll=False):
         flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
         if enroll:
             flags |= os.O_CREAT | os.O_EXCL
-        dbfd = os.open('ledger.sqlite3', flags, 0o600, dir_fd=d)
+        database_fd = os.open('ledger.sqlite3', flags, 0o600, dir_fd=directory_fd)
         try:
-            _owner_file(dbfd)
+            _owner_file(database_fd)
             for suffix in ('-journal', '-wal', '-shm'):
                 try:
                     sidecar = os.open('ledger.sqlite3' + suffix,
-                                      os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=d)
+                                      os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                      dir_fd=directory_fd)
                 except FileNotFoundError:
                     continue
                 try:
@@ -357,17 +368,17 @@ def state(path, account, enroll=False):
             # is still the checked file under the locked directory.
             conn = sqlite3.connect(str(path / 'ledger.sqlite3'))
             conn.execute('SELECT count(*) FROM sqlite_master').fetchone()
-            checked = os.fstat(dbfd)
+            checked = os.fstat(database_fd)
             for opened in (os.stat(path / 'ledger.sqlite3', follow_symlinks=False),
-                           os.stat('ledger.sqlite3', dir_fd=d, follow_symlinks=False)):
+                           os.stat('ledger.sqlite3', dir_fd=directory_fd, follow_symlinks=False)):
                 require((opened.st_dev, opened.st_ino) == (checked.st_dev, checked.st_ino),
                         'STATE_FILE_CHANGED')
-            locked = os.fstat(d)
+            locked = os.fstat(directory_fd)
             current = os.stat(path, follow_symlinks=False)
             require((current.st_dev, current.st_ino) == (locked.st_dev, locked.st_ino),
                     'STATE_FILE_CHANGED')
         finally:
-            os.close(dbfd)
+            os.close(database_fd)
         conn.execute('PRAGMA journal_mode=DELETE')
         conn.execute('PRAGMA synchronous=EXTRA')
         durability(conn)
@@ -381,7 +392,7 @@ def state(path, account, enroll=False):
             """)
             with conn:
                 conn.execute('INSERT INTO account VALUES (?)', (jsonbytes(account).decode(),))
-            os.fsync(d)
+            os.fsync(directory_fd)
         require(conn.execute('SELECT binding FROM account').fetchall()
                 == [(jsonbytes(account).decode(),)], 'STATE_ACCOUNT_MISMATCH')
         yield conn
@@ -389,53 +400,60 @@ def state(path, account, enroll=False):
         if conn is not None:
             conn.close()
         os.close(lock)
-        os.close(d)
+        os.close(directory_fd)
 
 
 def _owner_file(fd):
-    st = os.fstat(fd)
-    require(stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid()
-            and stat.S_IMODE(st.st_mode) == 0o600 and st.st_nlink == 1, 'PRIVATE_FILE_REQUIRED')
+    """Require an open descriptor to be a single-link regular file owned by this user with mode 0600."""
+    file_status = os.fstat(fd)
+    require(stat.S_ISREG(file_status.st_mode) and file_status.st_uid == os.geteuid()
+            and stat.S_IMODE(file_status.st_mode) == 0o600 and file_status.st_nlink == 1,
+            'PRIVATE_FILE_REQUIRED')
 
 
 def managed_rows(conn):
+    """Return the owned remote filters recorded in the ledger, keyed by logical rule key."""
     return {rule: {'id': remote, 'body': json.loads(body)}
             for rule, remote, body in conn.execute('SELECT rule,remote,body FROM managed')}
 
 
 def pending(conn):
+    """Return the prepared but unsettled operation from the ledger, or None."""
     row = conn.execute('SELECT info FROM intent').fetchone()
     return json.loads(row[0]) if row else None
 
 
 def verify_account(api, account):
+    """Require the live Google identity to equal the enrolled account."""
     require(api.identity() == account, 'ACCOUNT_MISMATCH')
 
 
 def store_backup(path, plan_value):
+    """Durably write and verify a private, exclusive backup of the plan and the remote snapshot."""
     path = Path(path).absolute()
-    d = private_dir(path.parent)
+    directory_fd = private_dir(path.parent)
     record = {'plan_sha256': digest(plan_value), 'account': plan_value['account'],
               'snapshot': plan_value['before'], 'managed': plan_value['managed']}
     data = jsonbytes(record) + b'\n'
     try:
         fd = os.open(path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                     0o600, dir_fd=d)
-        with os.fdopen(fd, 'wb') as f:
-            _owner_file(f.fileno())
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        os.fsync(d)
-        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=d)
-        with os.fdopen(fd, 'rb') as f:
-            _owner_file(f.fileno())
-            require(f.read(len(data) + 1) == data, 'BACKUP_VERIFICATION_FAILED')
+                     0o600, dir_fd=directory_fd)
+        with os.fdopen(fd, 'wb') as backup_file:
+            _owner_file(backup_file.fileno())
+            backup_file.write(data)
+            backup_file.flush()
+            os.fsync(backup_file.fileno())
+        os.fsync(directory_fd)
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
+        with os.fdopen(fd, 'rb') as backup_file:
+            _owner_file(backup_file.fileno())
+            require(backup_file.read(len(data) + 1) == data, 'BACKUP_VERIFICATION_FAILED')
     finally:
-        os.close(d)
+        os.close(directory_fd)
 
 
 def prepare(conn, op):
+    """Durably record the intent (and, for a create, its reservation) before the remote write is sent."""
     durability(conn)
     raw = jsonbytes(op).decode()
     with conn:
@@ -490,22 +508,24 @@ def _send_or_release(conn, op, send):
         raise
 
 
-def done(conn, op, rid):
-    raw = jsonbytes({'op': op, 'remote': rid}).decode()
+def done(conn, op, remote_id):
+    """Settle a completed operation by updating the manifest and history and clearing the intent."""
+    raw = jsonbytes({'op': op, 'remote': remote_id}).decode()
     with conn:
         if op['kind'] == 'create':
             conn.execute('INSERT INTO managed VALUES (?,?,?)',
-                         (op['key'], rid, jsonbytes(op['body']).decode()))
+                         (op['key'], remote_id, jsonbytes(op['body']).decode()))
             conn.execute('DELETE FROM tombstone WHERE rule=?', (op['key'],))
         else:
             changed = conn.execute('DELETE FROM managed WHERE rule=? AND remote=? AND body=?',
-                                   (op['key'], rid, jsonbytes(op['body']).decode())).rowcount
+                                   (op['key'], remote_id, jsonbytes(op['body']).decode())).rowcount
             require(changed == 1, 'MANIFEST_OWNERSHIP_MISMATCH')
         conn.execute("INSERT INTO history(status,info) VALUES ('settled',?)", (raw,))
         conn.execute('DELETE FROM intent WHERE single=1')
 
 
 def recover(api, conn, account):
+    """Settle a pending delete locally only when the remote snapshot proves it completed; creates always stay on HOLD."""
     verify_account(api, account)
     op = pending(conn)
     if not op:
@@ -520,33 +540,37 @@ def recover(api, conn, account):
 
 
 def apply(api, conn, account, rules, route, confirmation, backup_path):
+    """Execute a digest-confirmed plan one write-ahead operation at a time and return the operation count."""
     verify_account(api, account)
     require(pending(conn) is None, 'PENDING_OPERATION_HOLD')
     initial = pull(api)
-    p = plan(rules, route, account, initial, managed_rows(conn))
-    require(confirmation == digest(p), 'PLAN_CHANGED_OR_NOT_CONFIRMED')
-    operations = p['create'] + p['delete']
+    confirmed_plan = plan(rules, route, account, initial, managed_rows(conn))
+    require(confirmation == digest(confirmed_plan), 'PLAN_CHANGED_OR_NOT_CONFIRMED')
+    operations = confirmed_plan['create'] + confirmed_plan['delete']
     if not operations:
         return 0
     blocked = conn.execute('SELECT rule,payload FROM tombstone').fetchall()
-    for c in p['create']:
-        require(not any(k == c['key'] or h == digest(c['body']) for k, h in blocked),
+    for create_operation in confirmed_plan['create']:
+        require(not any(blocked_key == create_operation['key']
+                        or blocked_digest == digest(create_operation['body'])
+                        for blocked_key, blocked_digest in blocked),
                 'AMBIGUOUS_CREATE_HOLD')
-    store_backup(backup_path, p)
+    store_backup(backup_path, confirmed_plan)
     expected = initial
     # A replacement temporarily stores two rows under different internal keys.
-    for create in p['create']:
+    for create in confirmed_plan['create']:
         require(pull(api) == expected, 'SNAPSHOT_CHANGED')
-        old = next((x for x in p['delete'] if x['key'] == create['key']), None)
+        old = next((candidate for candidate in confirmed_plan['delete']
+                    if candidate['key'] == create['key']), None)
         op = dict(create, kind='create', account=list(account), before=expected)
         if old:
             op['old'] = old
         prepare(conn, op)
         result = _send_or_release(conn, op, lambda: api.create_filter(op['body'], account))
-        rid = result.get('id') if isinstance(result, dict) else None
-        require(isinstance(rid, str) and bool(rid) and rid not in expected['filters']
-                and result == {'id': rid, **op['body']}, 'CREATE_RESPONSE_UNCERTAIN')
-        after = {**expected, 'filters': {**expected['filters'], rid: op['body']}}
+        remote_id = result.get('id') if isinstance(result, dict) else None
+        require(isinstance(remote_id, str) and bool(remote_id) and remote_id not in expected['filters']
+                and result == {'id': remote_id, **op['body']}, 'CREATE_RESPONSE_UNCERTAIN')
+        after = {**expected, 'filters': {**expected['filters'], remote_id: op['body']}}
         require(pull(api) == after, 'CREATE_RESULT_UNCERTAIN')
         if old:
             # Archive the prior owned row under a unique internal key; it stays
@@ -556,37 +580,40 @@ def apply(api, conn, account, rules, route, confirmation, backup_path):
                 changed = conn.execute('UPDATE managed SET rule=? WHERE rule=? AND remote=?',
                                        (stored, old['key'], old['id'])).rowcount
                 require(changed == 1, 'MANIFEST_OWNERSHIP_MISMATCH')
-                _settle_create(conn, op, rid)
+                _settle_create(conn, op, remote_id)
         else:
-            done(conn, op, rid)
+            done(conn, op, remote_id)
         expected = after
-    for delete in p['delete']:
+    for delete in confirmed_plan['delete']:
         require(pull(api) == expected, 'SNAPSHOT_CHANGED')
-        rid = delete['id']
-        require(api.get_filter(rid) == {'id': rid, **delete['body']},
+        remote_id = delete['id']
+        require(api.get_filter(remote_id) == {'id': remote_id, **delete['body']},
                 'DELETE_OWNERSHIP_UNVERIFIED')
-        after = {**expected, 'filters': {k: v for k, v in expected['filters'].items() if k != rid}}
+        after = {**expected, 'filters': {filter_id: body for filter_id, body in expected['filters'].items()
+                                         if filter_id != remote_id}}
         op = dict(delete, kind='delete', account=list(account), before=expected, after=after)
-        if any(c['key'] == op['key'] for c in p['create']):
-            op['key'] = _archive_key(op['key'], rid)
-        require(managed_rows(conn).get(op['key']) == {'id': rid, 'body': op['body']},
+        if any(create_operation['key'] == op['key'] for create_operation in confirmed_plan['create']):
+            op['key'] = _archive_key(op['key'], remote_id)
+        require(managed_rows(conn).get(op['key']) == {'id': remote_id, 'body': op['body']},
                 'DELETE_OWNERSHIP_UNVERIFIED')
         prepare(conn, op)
-        _send_or_release(conn, op, lambda: api.delete_filter(rid, account))
+        _send_or_release(conn, op, lambda: api.delete_filter(remote_id, account))
         require(pull(api) == after, 'DELETE_RESULT_UNCERTAIN')
-        done(conn, op, rid)
+        done(conn, op, remote_id)
         expected = after
     return len(operations)
 
 
-def _archive_key(key, rid):
-    return 'prior:' + digest([key, rid])
+def _archive_key(key, remote_id):
+    """Return the unique internal ledger key under which a replaced owned filter stays managed."""
+    return 'prior:' + digest([key, remote_id])
 
 
-def _settle_create(conn, op, rid):
+def _settle_create(conn, op, remote_id):
+    """Record a confirmed create in the manifest and history inside the caller's transaction."""
     conn.execute('INSERT INTO managed VALUES (?,?,?)',
-                 (op['key'], rid, jsonbytes(op['body']).decode()))
+                 (op['key'], remote_id, jsonbytes(op['body']).decode()))
     conn.execute('DELETE FROM tombstone WHERE rule=?', (op['key'],))
     conn.execute("INSERT INTO history(status,info) VALUES ('settled',?)",
-                 (jsonbytes({'op': op, 'remote': rid}).decode(),))
+                 (jsonbytes({'op': op, 'remote': remote_id}).decode(),))
     conn.execute('DELETE FROM intent WHERE single=1')
