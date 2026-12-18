@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 import gmail_filters
-from test_engine import ACCOUNT, Fake, ITEM, VAULT, rule
+from test_engine import ACCOUNT, OTHER, Fake, ITEM, VAULT, rule, supported_filesystem
 
 SCRIPT = Path(__file__).with_name('gmail_filters.py')
 
@@ -69,6 +69,8 @@ class ActualCLI(unittest.TestCase):
             self.assertFalse((real / 'result').exists())
 
     def test_actual_command_handlers_with_fake_provider(self):
+        """The real enroll, dry-run and execute handlers work end to end against the fake."""
+        supported_filesystem(self)
         with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
             d = Path(d)
             api = Fake()
@@ -89,6 +91,28 @@ class ActualCLI(unittest.TestCase):
             self.assertEqual(api.calls, ['create'])
             self.assertEqual(json.loads(backup.read_text())['plan_sha256'], sha)
 
+
+    def test_online_account_mismatch_is_fixed_and_private(self):
+        """A wrong signed account stops with a fixed code that leaks no input values."""
+        supported_filesystem(self)
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()) as out:
+            d = Path(d)
+            api = Fake()
+            login = lambda path, expected_account: api
+            rules = d / 'rules'
+            rules.write_text(json.dumps([rule()]))
+            cli = gmail_filters.parser()
+            shared = ['--client', 'secret-client-sentinel', '--account', ACCOUNT[1]]
+            gmail_filters.run(cli.parse_args(['enroll', '--first-ever', *shared]), login, home=d)
+            api.account = OTHER
+            args = cli.parse_args(['diff', *shared, '--subject', ACCOUNT[0], '--rules', str(rules),
+                                   '--route', 'secret-route-sentinel', '--output', str(d / 'plan')])
+            with self.assertRaises(gmail_filters.engine.Blocked) as raised:
+                gmail_filters.run(args, login, home=d)
+            self.assertEqual(str(raised.exception), 'ACCOUNT_MISMATCH')
+            self.assertNotIn('secret-', out.getvalue())
+            self.assertEqual(api.calls, [])
+            self.assertFalse((d / 'plan').exists())
 
 if __name__ == '__main__':
     unittest.main()

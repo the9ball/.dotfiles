@@ -7,8 +7,13 @@ importer. All examples and tests here use synthetic data.
 
 ## Isolation and setup
 
-Use Python 3.11+ on POSIX with a private local filesystem supporting owner
-modes, flock, SQLite locking and fsync. Windows, NFS and synced/shared
+Use Python 3.11+ on Linux with a private local disk filesystem supporting owner
+modes, flock, SQLite locking and fsync. The tool refuses state and backup
+directories unless /proc/self/mountinfo reports ext4, ext3, xfs, btrfs, f2fs
+or zfs, and refuses platforms where it cannot determine the filesystem
+(including macOS and Windows). Every ancestor of those directories must be
+owned by root or you and not writable by others (a root-owned sticky directory
+such as /tmp is accepted). NFS, overlay, FUSE, tmpfs and synced/shared
 directories are not supported. Never share one managed Gmail account across
 OS users or machines running this tool. Keep the vault export and OAuth client under a
 separate OS account or isolated environment with neither mounted to the agent.
@@ -68,9 +73,9 @@ Example row (all values fictitious):
         "email": "example@gmail.com",
         "condition": {"to": "alias@example.test"},
         "route": "route-v1",
-        "positive": "operator-note-positive-ref",
-        "negative": "operator-note-negative-ref",
-        "bcc": "operator-note-bcc-ref"
+        "positive": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "negative": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "bcc": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
       }
     }
 
@@ -86,15 +91,25 @@ detectable. No content-based adoption is implemented.
 
 The operator must independently check known positive, negative and BCC messages
 at the individual-message level in Gmail after forwarding. Thread search,
-docs and upstream address lists do not prove matches. Document private
-evidence references and the current forwarding route revision/fingerprint; the
-tool cannot verify either factual claim. Revise the route when forwarding
+docs and upstream address lists do not prove matches. Write one private
+evidence record per check (what was checked, when, the exact condition and the
+result; no message bodies, headers or secrets), keep it unchanged, and use
+`sha256:` followed by the lowercase SHA-256 of its exact bytes as the
+reference. The three references of a rule must differ. The reviewed plan
+digest covers these references, so editing a record invalidates the approval.
+Also declare the current forwarding route revision/fingerprint. The tool
+cannot verify either factual claim or read the records. Revise the route when forwarding
 changes and re-check conditions. Evidence is bound to exact condition, Gmail
 subject and email, plus that current route. Retain obsolete rules explicitly
 if the address should still be handled. Never delete a rule because a scan
 stopped observing it. Editing the desired rules list is a separate explicit
 decision; removing a confirmed rule proposes deleting its owned remote filter.
-A rule can use one label per literal address/provenance.
+A rule is identified by vault, item, literal address and label, so one address
+can add several labels through separate rules. Only recipient (`to`) filters
+that add one existing user label are created; any other criteria or action is
+refused. Moving a rule to another item with the same address and label needs
+two applies (remove the old rule, then add the new one), because the new rule
+would otherwise duplicate the existing filter.
 
     python gmail_filters.py enroll --first-ever --client /private/oauth.json --account example@gmail.com
     python gmail_filters.py diff --client /private/oauth.json --account example@gmail.com --subject sample-subject --rules /private/rules.json --route route-v1 --output /private/plan.json
@@ -112,12 +127,22 @@ filter cap includes unmanaged rules. A matching unmanaged rule is not adopted.
 ## Recovery
 
 Do not run Gmail or other automation concurrently while modifying filters.
+If an owned filter is changed or deleted in Gmail (including by deleting its
+label), every later plan stops with MANAGED_DRIFT, even with an empty rules
+list. There is no command to forget an owned filter; restore the exact filter
+or treat the account as held and inspect it manually.
 A race remains possible after a snapshot or ownership check. Gmail API and
 local SQLite cannot share a transaction. The private local ledger uses
 SQLite DELETE journaling with synchronous=EXTRA (directory sync on commits). Do not blindly rerun on timeout. The
 recover command can settle an exact previously owned delete only if its ID is
 gone and the complete expected remote snapshot otherwise matches. An ID still
 present, any unexpected change or another account stops without a mutation.
+A write that fails before its request is handed to the HTTP sender (expired
+login, failed userinfo identity check, or an unsupported request) is recorded
+as not_sent: its intent and reservations are removed in one transaction and the
+ledger stays unchanged, so the operation can be planned again. Any failure from
+the send call itself, any unexpected response, and any interrupt (including
+Ctrl-C) leaves the outcome unknown and keeps the hold below.
 For an ambiguous create, a matching remote filter is not proof of ownership.
 The durable intent and payload/rule reservations block all further writes;
 there is no reset or abandon command. Inspect Gmail manually and coordinate
@@ -131,4 +156,13 @@ filters get new IDs and prior message processing cannot be undone.
     PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -v
 
 Uses only synthetic data, fake Gmail transport and offline CLI. No actual
-Google account, OAuth flow or Gmail session is needed.
+Google account, OAuth flow or Gmail session is needed. The tests replace
+the filesystem-type check (and test it separately), so they run in any Linux
+temporary directory.
+
+The tests establish synthetic acceptance only. They do not show that Google
+stores a created filter exactly as sent (the tool requires an exact echo and
+holds otherwise; for example, a different case in the address or label form
+would hold the first real create), how long Google's tokens actually last,
+how Gmail matches forwarded or BCC mail, or that a deployment host's disk
+honors fsync. Check these separately, by hand, before relying on the tool.

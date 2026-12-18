@@ -16,6 +16,7 @@ import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
 
+from engine import MutationNotSent
 from offline import open_dir_nofollow
 
 _AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -35,6 +36,16 @@ class OAuthError(ValueError):
     """Fixed diagnostic; never embeds a response or auth value."""
 
 
+class NotSent(OAuthError, MutationNotSent):
+    """A Gmail write failed before its request was handed to the HTTP sender.
+
+    Raised only for checks that run before the send call: token lifetime,
+    the exact-bearer userinfo identity check, and request validation. Any
+    failure from the send call itself is a plain OAuthError, because the
+    request may have reached Google.
+    """
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -51,6 +62,11 @@ def _request(method, url, headers, body):
             return response.status, response.headers, data
     except Exception:
         raise OAuthError("Google request failed; no automatic retry") from None
+
+
+def _reason(error):
+    """Return a fixed, non-sensitive reason; only OAuthError messages are fixed text."""
+    return str(error) if isinstance(error, OAuthError) else "invalid request"
 
 
 def _pairs(pairs):
@@ -123,15 +139,35 @@ class GmailTransport:
         return self._bound(self._token(), self._account)
 
     def _gmail(self, method, suffix, account, body=None):
-        token = self._token()
-        # The immutable local token value is used in both calls; no refresh path.
-        _, email = self._bound(token, account)
-        url = _GMAIL + urllib.parse.quote(email, safe="") + suffix
-        headers = {"Authorization": "Bearer " + token}
-        payload = None
-        if body is not None:
-            headers["Content-Type"] = "application/json"
-            payload = json.dumps(body, allow_nan=False, separators=(",", ":")).encode()
+        """Send one Gmail API request after an exact-bearer identity check.
+
+        Args:
+            method: HTTP method; POST and DELETE are writes.
+            suffix: Path below the pinned users/{email} prefix.
+            account: Enrolled (subject, email) pair the bearer must identify.
+            body: Optional JSON request body.
+
+        Returns:
+            The decoded JSON response, or None for a delete.
+
+        Raises:
+            NotSent: A write failed before the request reached the sender.
+            OAuthError: Any other failure, including every failure of the send.
+        """
+        try:
+            token = self._token()
+            # The immutable local token value is used in both calls; no refresh path.
+            _, email = self._bound(token, account)
+            url = _GMAIL + urllib.parse.quote(email, safe="") + suffix
+            headers = {"Authorization": "Bearer " + token}
+            payload = None
+            if body is not None:
+                headers["Content-Type"] = "application/json"
+                payload = json.dumps(body, allow_nan=False, separators=(",", ":")).encode()
+        except (OAuthError, ValueError, TypeError) as error:
+            if method in ("POST", "DELETE"):
+                raise NotSent("Gmail write not sent; " + _reason(error)) from None
+            raise
         status, _, raw = self._send(method, url, headers, payload)
         if method == "DELETE":
             if status not in (200, 204) or (raw.strip() and _json(raw) != {}):
@@ -159,6 +195,13 @@ class GmailTransport:
         return self._gmail("GET", "/settings/filters/" + _item_id(filter_id), self._account)
 
     def create_filter(self, payload, account):
+        """Create one recipient filter that adds one existing user label.
+
+        Raises:
+            NotSent: The payload is outside the supported closed schema or a
+                pre-send check failed; nothing was sent.
+            OAuthError: The send failed or returned an unexpected response.
+        """
         if (not isinstance(payload, dict) or set(payload) != {"criteria", "action"}
                 or not isinstance(payload["criteria"], dict)
                 or set(payload["criteria"]) != {"to"}
@@ -166,15 +209,26 @@ class GmailTransport:
                 or not payload["criteria"]["to"]
                 or not isinstance(payload["action"], dict)
                 or set(payload["action"]) != {"addLabelIds"}):
-            raise OAuthError("only recipient filters adding one existing label are supported")
-        ids = payload["action"]["addLabelIds"]
-        if (not isinstance(ids, list) or len(ids) != 1 or not isinstance(ids[0], str)
-                or not re.fullmatch(r"Label_[0-9]+", ids[0])):
-            raise OAuthError("only recipient filters adding one existing user label are supported")
+            raise NotSent("only recipient filters adding one existing label are supported")
+        label_ids = payload["action"]["addLabelIds"]
+        if (not isinstance(label_ids, list) or len(label_ids) != 1
+                or not isinstance(label_ids[0], str)
+                or not re.fullmatch(r"Label_[0-9]+", label_ids[0])):
+            raise NotSent("only recipient filters adding one existing user label are supported")
         return self._gmail("POST", "/settings/filters", account, payload)
 
     def delete_filter(self, filter_id, account):
-        self._gmail("DELETE", "/settings/filters/" + _item_id(filter_id), account)
+        """Delete one filter by ID after the same pre-send checks as create.
+
+        Raises:
+            NotSent: The ID is invalid or a pre-send check failed; nothing was sent.
+            OAuthError: The send failed or returned an unexpected response.
+        """
+        try:
+            quoted_id = _item_id(filter_id)
+        except OAuthError as error:
+            raise NotSent(str(error)) from None
+        self._gmail("DELETE", "/settings/filters/" + quoted_id, account)
 
 
 def _client(path):

@@ -1,24 +1,42 @@
 """A conservative Gmail filter planner and write-ahead executor."""
 import hashlib
 import json
+import re
 import sqlite3
 import stat
 import os
 import fcntl
 import pwd
+import sys
 from pathlib import Path
 from contextlib import contextmanager
 
-from offline import open_dir_nofollow, require_private_dir
+from offline import require_private_dir
 
 
 
 CAP = 1000
 RULE_FIELDS = {'vault_id', 'item_id', 'address', 'sources', 'label', 'attestation'}
+# An evidence reference is the SHA-256 of the operator's private evidence
+# record, so the reviewed plan digest also binds that record's content.
+EVIDENCE_REFERENCE = re.compile(r'sha256:[0-9a-f]{64}', re.ASCII)
+# Local disk filesystems whose flock, SQLite locking and fsync semantics the
+# state ledger relies on. Network, overlay, FUSE and memory filesystems are
+# refused because they cannot provide those guarantees or durability.
+SUPPORTED_FILESYSTEMS = frozenset({'ext4', 'ext3', 'xfs', 'btrfs', 'f2fs', 'zfs'})
 
 
 class Blocked(Exception):
     """Always raised with a fixed, non-sensitive reason."""
+
+
+class MutationNotSent(Blocked):
+    """Marker for a transport failure that provably happened before a write was sent.
+
+    Only a transport raises this, and only from checks that run before its
+    send call. Any other exception during a write, including an interrupt,
+    leaves whether Google received the request unknown and keeps the HOLD.
+    """
 
 
 def require(ok, reason):
@@ -55,12 +73,32 @@ def pull(api):
 
 
 def owned_key(rule):
-    # One managed slot per confirmed literal address and provenance. Changing the
-    # label is a replacement; different addresses remain separate unless removed.
-    return digest([rule['vault_id'], rule['item_id'], rule['address']])
+    """Return the logical rule identity keyed by provenance, literal address and label.
+
+    The key never contains a replaceable local or remote ID, so a replan or a
+    new local enrollment cannot mint a fresh identity for the same rule.
+    """
+    return digest([rule['vault_id'], rule['item_id'], rule['address'], rule['label']])
 
 
 def plan(rules, route, account, snapshot, managed):
+    """Build the exact create/delete plan that an apply must confirm by digest.
+
+    Args:
+        rules: Human-confirmed rules, each bound to an attestation whose
+            evidence references are SHA-256 digests of private evidence records.
+        route: Operator-declared current forwarding route revision.
+        account: Enrolled (subject, email) pair.
+        snapshot: Complete remote snapshot from pull().
+        managed: Owned remote filters from the local ledger.
+
+    Returns:
+        The plan, including every definition, the full snapshot and the operations.
+
+    Raises:
+        Blocked: Invalid rules or attestations, drift of an owned filter, an
+            unmanaged duplicate, or a breach of the filter cap.
+    """
     from offline import normalize_address, valid_uuid
     require(isinstance(rules, list) and len(rules) <= CAP and isinstance(route, str)
             and bool(route.strip()), 'RULES_INVALID')
@@ -79,8 +117,10 @@ def plan(rules, route, account, snapshot, managed):
             'sub', 'email', 'condition', 'route', 'positive', 'negative', 'bcc'
         } and (attest['sub'], attest['email']) == account
             and attest['route'] == route and attest['condition'] == condition
-            and all(isinstance(attest[k], str) and 0 < len(attest[k].strip()) <= 512
-                    for k in ('positive', 'negative', 'bcc')), 'ATTESTATION_INVALID')
+            and all(isinstance(attest[k], str) and EVIDENCE_REFERENCE.fullmatch(attest[k])
+                    for k in ('positive', 'negative', 'bcc'))
+            and len({attest[k] for k in ('positive', 'negative', 'bcc')}) == 3,
+            'ATTESTATION_INVALID')
         payload = {'criteria': condition,
                    'action': {'addLabelIds': [snapshot['labels'][row['label']]]}}
         key, ph = owned_key(row), digest(payload)
@@ -101,10 +141,94 @@ def plan(rules, route, account, snapshot, managed):
             'before': snapshot, 'managed': managed, 'create': creates, 'delete': deletes}
 
 
+def _trusted_directory(info):
+    """Return whether no other non-root user can rename or replace entries in a directory.
+
+    A directory is trusted when root or the current user owns it and it is not
+    group or world writable, or when it is a root-owned sticky directory such
+    as /tmp, where other users cannot rename entries they do not own.
+    """
+    if info.st_uid not in (0, os.geteuid()):
+        return False
+    writable_by_others = info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+    return not writable_by_others or (info.st_uid == 0 and bool(info.st_mode & stat.S_ISVTX))
+
+
+def open_trusted_dir(path):
+    """Open a directory whose every ancestor is a non-symlink trusted directory.
+
+    Args:
+        path: Directory path; '..' components are refused.
+
+    Returns:
+        A directory file descriptor that the caller must close.
+
+    Raises:
+        Blocked: An ancestor or the directory itself could be replaced by
+            another non-root user, so later pathname opens would be unsafe.
+        OSError: A component is missing, not a directory, or a symlink.
+    """
+    path = Path(path).absolute()
+    require('..' not in path.parts, 'UNTRUSTED_PATH')
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(path.anchor, flags)
+    try:
+        require(_trusted_directory(os.fstat(fd)), 'UNTRUSTED_PATH')
+        for component in path.parts[1:]:
+            next_fd = os.open(component, flags, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+            require(_trusted_directory(os.fstat(fd)), 'UNTRUSTED_PATH')
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _decode_mount_field(field):
+    r"""Decode the octal escapes (such as \040 for a space) used in mountinfo fields."""
+    return re.sub(r'\\([0-7]{3})', lambda match: chr(int(match.group(1), 8)), field)
+
+
+def filesystem_type(path):
+    """Return the filesystem type of the mount that contains an existing path.
+
+    Only Linux exposes the type reliably through /proc/self/mountinfo, so other
+    platforms return None and are refused by the caller.
+    """
+    if not sys.platform.startswith('linux'):
+        return None
+    target = os.path.realpath(path)
+    best_mount, best_type = None, None
+    with open('/proc/self/mountinfo', encoding='utf-8', errors='surrogateescape') as mounts:
+        for line in mounts:
+            fields = line.split()
+            if '-' not in fields:
+                continue
+            separator = fields.index('-')
+            mount = _decode_mount_field(fields[4])
+            inside = target == mount or target.startswith(mount.rstrip('/') + '/')
+            # A later entry for the same or a deeper mount point overmounts earlier ones.
+            if inside and (best_mount is None or len(mount) >= len(best_mount)):
+                best_mount, best_type = mount, fields[separator + 1]
+    return best_type
+
+
+def require_supported_filesystem(path):
+    """Refuse a state or backup location without the required local filesystem guarantees."""
+    require(filesystem_type(path) in SUPPORTED_FILESYSTEMS, 'UNSUPPORTED_FILESYSTEM')
+
+
 def private_dir(path):
-    fd = open_dir_nofollow(path)
+    """Open an owner-only (0700) directory on a trusted path and a supported filesystem.
+
+    Returns:
+        A directory file descriptor that the caller must close.
+    """
+    fd = open_trusted_dir(path)
     try:
         require_private_dir(fd)
+        require_supported_filesystem(path)
         return fd
     except BaseException:
         os.close(fd)
@@ -120,9 +244,24 @@ def canonical_state_path(account, home=None):
 
 @contextmanager
 def account_state(account, enroll=False, supplied=None, home=None):
+    """Open the canonical per-account ledger under the OS account's home directory.
+
+    Args:
+        account: Enrolled (subject, email) pair.
+        enroll: Create the durable enrollment marker and a new ledger; refused
+            if any state for this account already exists.
+        supplied: Optional path that must equal the canonical state path.
+        home: Home directory override for tests.
+
+    Yields:
+        The locked SQLite connection from state().
+
+    Raises:
+        Blocked: Non-canonical, untrusted, unsupported or mismatched state.
+    """
     path = canonical_state_path(account, home)
     require(supplied is None or Path(supplied).absolute() == path, 'NONCANONICAL_STATE')
-    home_fd = open_dir_nofollow(path.parent.parent)
+    home_fd = open_trusted_dir(path.parent.parent)
     try:
         parent = os.fstat(home_fd)
         require(parent.st_uid == os.geteuid() and not parent.st_mode & 0o022, 'UNTRUSTED_HOME')
@@ -175,6 +314,21 @@ def durability(conn):
 
 @contextmanager
 def state(path, account, enroll=False):
+    """Lock a private state directory and open its durable, account-bound SQLite ledger.
+
+    Args:
+        path: Owner-only state directory on a trusted path and supported filesystem.
+        account: Enrolled (subject, email) pair that the ledger must record.
+        enroll: Create the ledger and its schema; refused if it already exists.
+
+    Yields:
+        The SQLite connection, valid while the exclusive lock is held.
+
+    Raises:
+        Blocked: Untrusted or unsupported location, a changed state file,
+            unverifiable durability, or another account's ledger.
+        OSError: The ledger is missing or locked by another process.
+    """
     path = Path(path).absolute()
     d = private_dir(path)
     lock = os.open('lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=d)
@@ -188,19 +342,32 @@ def state(path, account, enroll=False):
         dbfd = os.open('ledger.sqlite3', flags, 0o600, dir_fd=d)
         try:
             _owner_file(dbfd)
+            for suffix in ('-journal', '-wal', '-shm'):
+                try:
+                    sidecar = os.open('ledger.sqlite3' + suffix,
+                                      os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=d)
+                except FileNotFoundError:
+                    continue
+                try:
+                    _owner_file(sidecar)
+                finally:
+                    os.close(sidecar)
+            # SQLite opens by pathname. The trusted ancestor chain keeps other
+            # users from swapping it; also require that the name SQLite opens
+            # is still the checked file under the locked directory.
+            conn = sqlite3.connect(str(path / 'ledger.sqlite3'))
+            conn.execute('SELECT count(*) FROM sqlite_master').fetchone()
+            checked = os.fstat(dbfd)
+            for opened in (os.stat(path / 'ledger.sqlite3', follow_symlinks=False),
+                           os.stat('ledger.sqlite3', dir_fd=d, follow_symlinks=False)):
+                require((opened.st_dev, opened.st_ino) == (checked.st_dev, checked.st_ino),
+                        'STATE_FILE_CHANGED')
+            locked = os.fstat(d)
+            current = os.stat(path, follow_symlinks=False)
+            require((current.st_dev, current.st_ino) == (locked.st_dev, locked.st_ino),
+                    'STATE_FILE_CHANGED')
         finally:
             os.close(dbfd)
-        for suffix in ('-journal', '-wal', '-shm'):
-            try:
-                sidecar = os.open('ledger.sqlite3' + suffix,
-                                  os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=d)
-            except FileNotFoundError:
-                continue
-            try:
-                _owner_file(sidecar)
-            finally:
-                os.close(sidecar)
-        conn = sqlite3.connect(str(path / 'ledger.sqlite3'))
         conn.execute('PRAGMA journal_mode=DELETE')
         conn.execute('PRAGMA synchronous=EXTRA')
         durability(conn)
@@ -278,6 +445,51 @@ def prepare(conn, op):
         conn.execute("INSERT INTO history(status,info) VALUES ('prepared',?)", (raw,))
 
 
+def release_not_sent(conn, op):
+    """Atomically undo a prepared intent whose write the transport proved was not sent.
+
+    Removes the intent and, for a create, the reservation row that prepare()
+    inserted, and records 'not_sent' in the history. The manifest is never
+    touched, so ownership is unchanged.
+
+    Raises:
+        Blocked: The pending intent or reservation is not exactly the one
+            prepared for this operation; the HOLD then stays in place.
+    """
+    durability(conn)
+    with conn:
+        require(pending(conn) == op, 'NOT_SENT_INTENT_MISMATCH')
+        if op['kind'] == 'create':
+            removed = conn.execute('DELETE FROM tombstone WHERE rule=? AND payload=?',
+                                   (op['key'], digest(op['body']))).rowcount
+            require(removed == 1, 'NOT_SENT_INTENT_MISMATCH')
+        conn.execute("INSERT INTO history(status,info) VALUES ('not_sent',?)",
+                     (jsonbytes(op).decode(),))
+        conn.execute('DELETE FROM intent WHERE single=1')
+
+
+def _send_or_release(conn, op, send):
+    """Run one prepared write and release its intent only on a proven not-sent failure.
+
+    Args:
+        conn: Ledger connection holding the prepared intent for op.
+        op: The prepared operation.
+        send: Zero-argument callable that performs the single remote write.
+
+    Returns:
+        The transport result.
+
+    Raises:
+        MutationNotSent: After the intent was released; nothing reached Google.
+        BaseException: Any other failure propagates with the intent kept (HOLD).
+    """
+    try:
+        return send()
+    except MutationNotSent:
+        release_not_sent(conn, op)
+        raise
+
+
 def done(conn, op, rid):
     raw = jsonbytes({'op': op, 'remote': rid}).decode()
     with conn:
@@ -330,7 +542,7 @@ def apply(api, conn, account, rules, route, confirmation, backup_path):
         if old:
             op['old'] = old
         prepare(conn, op)
-        result = api.create_filter(op['body'], account)
+        result = _send_or_release(conn, op, lambda: api.create_filter(op['body'], account))
         rid = result.get('id') if isinstance(result, dict) else None
         require(isinstance(rid, str) and bool(rid) and rid not in expected['filters']
                 and result == {'id': rid, **op['body']}, 'CREATE_RESPONSE_UNCERTAIN')
@@ -360,7 +572,7 @@ def apply(api, conn, account, rules, route, confirmation, backup_path):
         require(managed_rows(conn).get(op['key']) == {'id': rid, 'body': op['body']},
                 'DELETE_OWNERSHIP_UNVERIFIED')
         prepare(conn, op)
-        api.delete_filter(rid, account)
+        _send_or_release(conn, op, lambda: api.delete_filter(rid, account))
         require(pull(api) == after, 'DELETE_RESULT_UNCERTAIN')
         done(conn, op, rid)
         expected = after

@@ -89,6 +89,72 @@ class OAuthTransportTests(unittest.TestCase):
             None, None, 307, "Redirect", {}, "https://unexpected.example/",
         ))
 
+    def test_write_failures_before_the_send_call_are_not_sent(self):
+        """Every pre-send failure of a write is NotSent and makes no Gmail call."""
+        cases = [
+            ("identity", GOOD | {"sub": "other"}, ACCOUNT, BODY, "managed_id"),
+            ("unverified", GOOD | {"email_verified": False}, ACCOUNT, BODY, "managed_id"),
+            ("account", GOOD, ("different", ACCOUNT[1]), BODY, "managed_id"),
+            ("payload-or-id", GOOD, ACCOUNT, BODY | {"action": {"forward": "x@example.test"}}, ".."),
+        ]
+        for name, claims, account, body, filter_id in cases:
+            for mutation, value in (("create_filter", body), ("delete_filter", filter_id)):
+                with self.subTest(case=name, mutation=mutation):
+                    client, calls = self.session(claims)
+                    with self.assertRaises(oauth.NotSent):
+                        getattr(client, mutation)(value, account)
+                    self.assertEqual({m for m, *_ in calls} - {"GET"}, set())
+
+    def test_expired_token_and_failed_userinfo_are_not_sent(self):
+        """Token expiry and a failed userinfo request stop a write before it is sent."""
+        expired = oauth.GmailTransport(BEARER, ACCOUNT, time.monotonic() - 1, Mock())
+        with self.assertRaises(oauth.NotSent):
+            expired.create_filter(BODY, ACCOUNT)
+        expired._send.assert_not_called()
+        failing = Mock(side_effect=oauth.OAuthError("Google request failed; no automatic retry"))
+        transport = oauth.GmailTransport(BEARER, ACCOUNT, time.monotonic() + 600, failing)
+        with self.assertRaises(oauth.NotSent):
+            transport.delete_filter("managed_id", ACCOUNT)
+        self.assertEqual([call.args[1] for call in failing.call_args_list], [oauth._USERINFO])
+
+    def test_token_change_after_userinfo_is_not_sent(self):
+        """A bearer change between the identity check and the send is NotSent."""
+        client, calls = self.session()
+        with patch.object(oauth.GmailTransport, "_token", side_effect=[BEARER, "other-token"]):
+            with self.assertRaises(oauth.NotSent):
+                client.create_filter(BODY, ACCOUNT)
+        self.assertEqual([m for m, *_ in calls], ["GET"])
+
+    def test_failures_of_the_send_call_are_never_not_sent(self):
+        """A failure from the write's own send call or response stays uncertain."""
+        for status in (401, 500):
+            with self.subTest(status=status):
+                client, _ = self.session(status=status)
+                with self.assertRaises(oauth.OAuthError) as raised:
+                    client.create_filter(BODY, ACCOUNT)
+                self.assertNotIsInstance(raised.exception, oauth.NotSent)
+
+        def send_failing_on_write(method, url, headers, data):
+            """Answer userinfo, then fail the write as a transport error would."""
+            if url == oauth._USERINFO:
+                return 200, {}, json.dumps(GOOD).encode()
+            raise oauth.OAuthError("Google request failed; no automatic retry")
+
+        transport = oauth.GmailTransport(BEARER, ACCOUNT, time.monotonic() + 600,
+                                         send_failing_on_write)
+        for mutation, value in (("create_filter", BODY), ("delete_filter", "managed_id")):
+            with self.subTest(mutation=mutation):
+                with self.assertRaises(oauth.OAuthError) as raised:
+                    getattr(transport, mutation)(value, ACCOUNT)
+                self.assertNotIsInstance(raised.exception, oauth.NotSent)
+
+    def test_read_failures_are_never_not_sent(self):
+        """NotSent is reserved for writes; failed reads keep their ordinary error."""
+        client, _ = self.session(GOOD | {"sub": "other"})
+        with self.assertRaises(oauth.OAuthError) as raised:
+            client.list_filters()
+        self.assertNotIsInstance(raised.exception, oauth.NotSent)
+
     def test_expiry_has_no_hidden_refresh(self):
         send = Mock()
         transport = oauth.GmailTransport(BEARER, ACCOUNT, time.monotonic() - 1, send)

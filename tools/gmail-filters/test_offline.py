@@ -3,7 +3,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from offline import InputError, canonical_bytes, extract, normalize_address, parse_json, reconcile, write_private
+from offline import (InputError, canonical_bytes, extract, normalize_address, parse_json, reconcile,
+                     validate_rules, write_private)
 
 VAULT = "10000000-0000-4000-8000-000000000000"
 ITEM = "20000000-0000-4000-8000-000000000000"
@@ -11,8 +12,8 @@ ITEM2 = "30000000-0000-4000-8000-000000000000"
 ADDRESS = "U.ser+tag@example.test"
 RULE = {"vault_id": VAULT, "item_id": ITEM, "address": ADDRESS, "label": "Read later",
         "sources": ["username"], "attestation": {"sub": "fixture", "email": "fixture@gmail.com",
-        "condition": {"to": ADDRESS}, "route": "r1", "positive": "example1",
-        "negative": "example2", "bcc": "example3"}}
+        "condition": {"to": ADDRESS}, "route": "r1", "positive": "sha256:" + "1" * 64,
+        "negative": "sha256:" + "2" * 64, "bcc": "sha256:" + "3" * 64}}
 
 
 def entry(item_id=ITEM, username=ADDRESS, fields=None):
@@ -132,6 +133,16 @@ class OfflineTests(unittest.TestCase):
                 write_private(link, {})
             self.assertEqual(path.read_bytes(), previous)
 
+
+    def test_evidence_references_are_distinct_content_digests(self):
+        """Confirmed rules accept only distinct lowercase sha256:<hex> evidence references."""
+        self.assertEqual(validate_rules([RULE]), [RULE])
+        for field, wrong in (("positive", "example1"), ("negative", "sha256:" + "A" * 64),
+                             ("bcc", "sha256:" + "3" * 65), ("bcc", RULE["attestation"]["positive"])):
+            with self.subTest(field=field, wrong=wrong):
+                bad = {**RULE, "attestation": {**RULE["attestation"], field: wrong}}
+                with self.assertRaises(InputError):
+                    validate_rules([bad])
 
 if __name__ == "__main__":
     unittest.main()

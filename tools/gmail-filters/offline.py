@@ -17,6 +17,9 @@ TOKEN = re.compile(r'[^\s,;<>]+')
 ATOM = r"[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~]+"
 LOCAL = re.compile(ATOM + r"(?:\." + ATOM + ")*", re.ASCII)
 LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", re.ASCII)
+# SHA-256 of a private evidence record; binding content keeps a reviewed plan
+# digest from silently covering edited evidence.
+EVIDENCE_REFERENCE = re.compile(r"sha256:[0-9a-f]{64}", re.ASCII)
 
 
 class InputError(ValueError):
@@ -317,6 +320,14 @@ def _text(value, max_chars):
 
 
 def validate_rules(rules, *, proposed=False):
+    """Validate confirmed (or proposed) rules without reading any remote state.
+
+    Confirmed rules carry an attestation whose positive, negative and BCC
+    evidence references are distinct SHA-256 digests of private evidence records.
+
+    Raises:
+        InputError: With a fixed code for any invalid or duplicate rule.
+    """
     if not isinstance(rules, list) or len(rules) > MAX_ROWS:
         raise InputError("invalid_rules")
     fields = {"vault_id", "item_id", "address", "label", "sources"}
@@ -337,7 +348,9 @@ def validate_rules(rules, *, proposed=False):
             if (not isinstance(a, dict)
                     or set(a) != {"sub", "email", "condition", "route", "positive", "negative", "bcc"}
                     or a["condition"] != {"to": r["address"]}
-                    or not all(_text(a[k], 256) for k in ("sub", "route", "positive", "negative", "bcc"))
+                    or not all(_text(a[k], 256) for k in ("sub", "route"))
+                    or not all(isinstance(a[k], str) and EVIDENCE_REFERENCE.fullmatch(a[k])
+                               for k in ("positive", "negative", "bcc"))
                     or len({a[k] for k in ("positive", "negative", "bcc")}) != 3
                     or normalize_address(a["email"]) != a["email"]
                     or a["email"].rsplit("@", 1)[1] != "gmail.com"):
