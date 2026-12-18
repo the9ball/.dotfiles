@@ -92,6 +92,8 @@ class Fake:
     def delete_filter(self, filter_id, account):
         """Simulate filters.delete, with failure injection selected by self.mode."""
         assert self.account == account
+        if self.mode == 'interrupted-before-send':
+            raise KeyboardInterrupt
         if self.mode == 'not-sent':
             raise MutationNotSent('Gmail write not sent; login expired')
         self.calls.append('delete')
@@ -450,6 +452,54 @@ class Transactions(unittest.TestCase):
                     self.write(conn, [rule()])
             self.assertEqual(pending(conn), {})
             self.assertEqual(self.reservations(conn), 1)
+
+    def test_interrupt_before_delete_send_keeps_hold(self):
+        """An interrupted delete keeps its intent; recover settles it only if the filter is gone."""
+        with state(self.path, ACCOUNT) as conn:
+            self.write(conn, [rule()])
+            self.api.mode = 'interrupted-before-send'
+            with self.assertRaises(KeyboardInterrupt):
+                self.write(conn, [])
+            self.api.mode = None
+            self.assertEqual(pending(conn)['kind'], 'delete')
+            with self.assertRaisesRegex(Blocked, 'AMBIGUOUS_DELETE_HOLD'):
+                recover(self.api, conn, ACCOUNT)
+            self.assertEqual(len(managed_rows(conn)), 1)
+        self.assertEqual(self.api.calls, ['create'])
+
+    def test_settlement_failure_after_delete_is_recovered_exactly(self):
+        """A ledger failure after a successful delete holds, then recover settles without a write."""
+        with state(self.path, ACCOUNT) as conn:
+            self.write(conn, [rule()])
+            with patch('engine.done', side_effect=sqlite3.OperationalError('disk I/O error')):
+                with self.assertRaises(sqlite3.OperationalError):
+                    self.write(conn, [])
+            self.assertIsNotNone(pending(conn))
+            self.assertEqual(recover(self.api, conn, ACCOUNT), 'DELETE_SETTLED_LOCAL_ONLY')
+            self.assertEqual(managed_rows(conn), {})
+        self.assertEqual(self.api.calls, ['create', 'delete'])
+
+    def test_recover_refuses_a_pending_delete_without_its_manifest_row(self):
+        """Recover never settles a delete whose ownership row no longer matches the intent."""
+        with state(self.path, ACCOUNT) as conn:
+            self.write(conn, [rule()])
+            self.api.mode = 'lost-delete'
+            with self.assertRaises(TimeoutError):
+                self.write(conn, [])
+            with conn:
+                conn.execute('DELETE FROM managed')
+            with self.assertRaisesRegex(Blocked, 'MANIFEST_OWNERSHIP_MISMATCH'):
+                recover(self.api, conn, ACCOUNT)
+            self.assertIsNotNone(pending(conn))
+
+    def test_rule_naming_a_missing_label_is_refused(self):
+        """A rule whose label does not exist in Gmail is refused before any write."""
+        missing = rule()
+        missing['label'] = 'absent'
+        with state(self.path, ACCOUNT) as conn:
+            with self.assertRaisesRegex(Blocked, 'RULE_INVALID'):
+                self.write(conn, [missing])
+        self.assertEqual(self.api.calls, [])
 
     def test_interrupt_before_send_keeps_hold_across_restart(self):
         """An interrupt is never proof of not sending, so the create HOLD survives restart."""

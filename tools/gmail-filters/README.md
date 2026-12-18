@@ -154,8 +154,8 @@ gone and the complete expected remote snapshot otherwise matches. An ID still
 present, any unexpected change or another account stops without a mutation.
 A write that fails before its request is handed to the HTTP sender (expired
 login, failed userinfo identity check, or an unsupported request) is recorded
-as not_sent: its intent and reservations are removed in one transaction and the
-ledger stays unchanged, so the operation can be planned again. Any failure from
+as not_sent: its intent and reservations are removed in one transaction, the
+manifest stays unchanged and history records not_sent, so the operation can be planned again. Any failure from
 the send call itself, any unexpected response, and any interrupt (including
 Ctrl-C) leaves the outcome unknown and keeps the hold below.
 For an ambiguous create, a matching remote filter is not proof of ownership.

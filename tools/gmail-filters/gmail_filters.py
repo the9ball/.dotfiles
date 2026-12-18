@@ -65,6 +65,10 @@ def run(args, login=oauth.login, *, home=None):
         offline.validate_rules(rules)
         # Missing or altered evidence stops before login, so before any mutation.
         offline.verify_evidence(rules, args.evidence)
+        # Rules attested for another account or route never start a login.
+        engine.require(all((rule['attestation']['sub'], rule['attestation']['email'],
+                            rule['attestation']['route']) == (args.subject, args.account, args.route)
+                           for rule in rules), 'ATTESTATION_INVALID')
         if args.cmd == 'apply' and args.execute:
             engine.require(args.confirm_sha256 and args.backup_file and not args.output,
                            'CONFIRMATION_AND_BACKUP_REQUIRED')
@@ -116,6 +120,10 @@ def main(argv=None):
     except KeyboardInterrupt:
         print('INTERRUPTED', file=sys.stderr)
         return 130
+    except Exception:
+        # Any other failure still prints only a fixed code, never a traceback.
+        print('INPUT_STATE_OR_SERVICE_FAILURE', file=sys.stderr)
+        return 1
 
 
 if __name__ == '__main__':

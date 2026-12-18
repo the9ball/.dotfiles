@@ -8,7 +8,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
+import engine
 import gmail_filters
 from test_engine import ACCOUNT, OTHER, Fake, ITEM, VAULT, rule, supported_filesystem
 
@@ -152,7 +154,7 @@ class ActualCLI(unittest.TestCase):
             gmail_filters.run(cli.parse_args(['enroll', '--first-ever', *shared]), login, home=directory)
             api.account = OTHER
             args = cli.parse_args(['diff', *shared, '--subject', ACCOUNT[0], '--rules', str(rules),
-                                   '--route', 'secret-route-sentinel', '--evidence', str(evidence),
+                                   '--route', 'route-v1', '--evidence', str(evidence),
                                    '--output', str(directory / 'plan')])
             with self.assertRaises(gmail_filters.engine.Blocked) as raised:
                 gmail_filters.run(args, login, home=directory)
@@ -208,6 +210,93 @@ class ActualCLI(unittest.TestCase):
                     gmail_filters.run(args, login, home=directory)
                 self.assertEqual(str(raised.exception), reason)
                 self.assertEqual(logins, [])
+
+    def signed_arguments(self, directory, *extra, route='route-v1'):
+        """Write an evidence-bound rule and return diff/apply arguments for it."""
+        confirmed, evidence = evidence_rule(directory)
+        rules = Path(directory) / 'rules'
+        rules.write_text(json.dumps([confirmed]))
+        return ['--client', 'synthetic-injected', '--account', ACCOUNT[1],
+                '--subject', ACCOUNT[0], '--rules', str(rules), '--route', route,
+                '--evidence', str(evidence), *extra], evidence
+
+    def refuse_before_login(self, arguments, reason, error_type):
+        """Assert that running the arguments fails with the reason and never logs in."""
+        def login(path, expected_account):
+            """Fail the test if a login is attempted."""
+            raise AssertionError('login must not start')
+
+        with self.assertRaises(error_type) as raised:
+            gmail_filters.run(gmail_filters.parser().parse_args(arguments), login)
+        self.assertEqual(str(raised.exception), reason)
+
+    def test_execute_requires_confirmation_and_backup_without_output(self):
+        """Execute without its digest or backup, or with an output file, stops before login."""
+        with tempfile.TemporaryDirectory() as directory:
+            for extra in (['--execute', '--backup-file', 'backup'],
+                          ['--execute', '--confirm-sha256', '0' * 64],
+                          ['--execute', '--confirm-sha256', '0' * 64, '--backup-file', 'backup',
+                           '--output', 'plan']):
+                with self.subTest(extra=extra):
+                    arguments, _ = self.signed_arguments(directory, *extra)
+                    self.refuse_before_login(['apply', *arguments],
+                                             'CONFIRMATION_AND_BACKUP_REQUIRED', engine.Blocked)
+
+    def test_evidence_directory_and_records_must_be_private(self):
+        """A group-readable evidence directory or record is treated as missing evidence."""
+        with tempfile.TemporaryDirectory() as directory:
+            arguments, evidence = self.signed_arguments(directory, '--output', 'plan')
+            evidence.chmod(0o750)
+            self.refuse_before_login(['diff', *arguments], 'evidence_missing',
+                                     gmail_filters.offline.InputError)
+            evidence.chmod(0o700)
+            next(evidence.iterdir()).chmod(0o640)
+            self.refuse_before_login(['diff', *arguments], 'evidence_missing',
+                                     gmail_filters.offline.InputError)
+
+    def test_rules_attested_for_another_route_never_log_in(self):
+        """Evidence-valid rules attested for another route stop before login."""
+        with tempfile.TemporaryDirectory() as directory:
+            arguments, _ = self.signed_arguments(directory, '--output', 'plan', route='route-v2')
+            self.refuse_before_login(['diff', *arguments], 'ATTESTATION_INVALID', engine.Blocked)
+
+    def test_diff_refuses_during_a_hold(self):
+        """After an uncertain create, diff stops with the hold code and plans nothing."""
+        supported_filesystem(self)
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()):
+            directory = Path(directory)
+            api = Fake()
+
+            def login(path, expected_account):
+                """Return the fake provider instead of starting an interactive login."""
+                return api
+
+            cli = gmail_filters.parser()
+            gmail_filters.run(cli.parse_args(['enroll', '--first-ever', '--client', 'synthetic-injected',
+                                              '--account', ACCOUNT[1]]), login, home=directory)
+            arguments, _ = self.signed_arguments(directory, '--output', str(directory / 'plan'))
+            gmail_filters.run(cli.parse_args(['diff', *arguments]), login, home=directory)
+            plan_sha256 = json.loads((directory / 'plan').read_text())['plan_sha256']
+            api.mode = 'lost-create'
+            execute = [argument for argument in arguments
+                       if argument not in ('--output', str(directory / 'plan'))]
+            with self.assertRaises(TimeoutError):
+                gmail_filters.run(cli.parse_args(['apply', *execute, '--execute', '--confirm-sha256',
+                                                  plan_sha256, '--backup-file',
+                                                  str(directory / 'backup')]), login, home=directory)
+            (directory / 'plan').unlink()
+            with self.assertRaises(engine.Blocked) as raised:
+                gmail_filters.run(cli.parse_args(['diff', *arguments]), login, home=directory)
+            self.assertEqual(str(raised.exception), 'PENDING_OPERATION_HOLD')
+            self.assertFalse((directory / 'plan').exists())
+
+    def test_unexpected_errors_print_only_a_fixed_code(self):
+        """An unexpected exception type is reported as a fixed code without a traceback."""
+        with patch('gmail_filters.run', side_effect=RuntimeError('secret-sentinel')), \
+                contextlib.redirect_stderr(io.StringIO()) as error_output:
+            self.assertEqual(gmail_filters.main(['enroll', '--first-ever', '--client', 'c',
+                                                  '--account', ACCOUNT[1]]), 1)
+        self.assertEqual(error_output.getvalue().strip(), 'INPUT_STATE_OR_SERVICE_FAILURE')
 
     @unittest.skipUnless(Path('/dev/shm').is_dir(), 'needs a tmpfs at /dev/shm')
     def test_shipped_state_and_backup_paths_refuse_unsupported_filesystems(self):
