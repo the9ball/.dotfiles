@@ -37,7 +37,7 @@
 
 ## ChatGPT からの早期 Draft 引き渡し
 
-- `early_draft_review_route: chatgpt-draft-handoff` を指定する。ChatGPT Dot または Desktop Commander を使用する ChatGPT Chat で、ユーザーが対象タスクの Draft 引き渡しを明示指定した場合に限り、`execution-lifecycle-gate` の「ChatGPT early Draft handoff」を適用する。この指定は操作の追加認可ではなく、導入・変更候補自身には適用しない。
+- `early_draft_review_route: chatgpt-draft-handoff` を指定する。ChatGPT Dot、または Desktop Commander を使用する ChatGPT Chat で、ユーザーが対象タスクについてこの経路を明示的に選び、Draft 引き渡しを承認した場合に限り、`execution-lifecycle-gate` の「ChatGPT early Draft handoff」を適用する。この指定は操作の追加認可ではなく、導入・変更候補自身には適用しない。
 
 ## Issue・Pull Request 運用
 
