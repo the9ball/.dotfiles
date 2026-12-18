@@ -209,17 +209,31 @@ class ActualCLI(unittest.TestCase):
                 self.assertEqual(str(raised.exception), reason)
                 self.assertEqual(logins, [])
 
-    def test_shipped_entry_point_has_no_filesystem_bypass(self):
-        """The real module refuses an unsupported filesystem without any test patch."""
-        script = ('import sys, engine\n'
-                  'try:\n'
-                  '    engine.require_supported_filesystem(sys.argv[1])\n'
-                  'except engine.Blocked as error:\n'
-                  '    print(error)\n')
-        result = subprocess.run([sys.executable, '-c', script, '/proc'], capture_output=True,
-                                text=True, check=False, timeout=5, cwd=SCRIPT.parent,
-                                env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'})
-        self.assertEqual(result.stdout.strip(), 'UNSUPPORTED_FILESYSTEM', result.stderr)
+    @unittest.skipUnless(Path('/dev/shm').is_dir(), 'needs a tmpfs at /dev/shm')
+    def test_shipped_state_and_backup_paths_refuse_unsupported_filesystems(self):
+        """Unpatched enrollment and backup on tmpfs stop before writing anything."""
+        script = (
+            'import sys, engine\n'
+            'home = sys.argv[1]\n'
+            'attempts = [\n'
+            '    lambda: engine.account_state(("subject", "e@example.test"), enroll=True,\n'
+            '                                 home=home).__enter__(),\n'
+            '    lambda: engine.store_backup(home + "/backup", {"account": [], "before": {},\n'
+            '                                                    "managed": []}),\n'
+            ']\n'
+            'for attempt in attempts:\n'
+            '    try:\n'
+            '        attempt()\n'
+            '        print("ACCEPTED")\n'
+            '    except engine.Blocked as error:\n'
+            '        print(error)\n')
+        with tempfile.TemporaryDirectory(dir='/dev/shm') as home:
+            result = subprocess.run([sys.executable, '-c', script, home], capture_output=True,
+                                    text=True, check=False, timeout=10, cwd=SCRIPT.parent,
+                                    env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'})
+            self.assertEqual(result.stdout.split(), ['UNSUPPORTED_FILESYSTEM'] * 2, result.stderr)
+            self.assertEqual(os.listdir(home), [])
+
 
 if __name__ == '__main__':
     unittest.main()

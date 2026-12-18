@@ -161,7 +161,8 @@ Ctrl-C) leaves the outcome unknown and keeps the hold below.
 For an ambiguous create, a matching remote filter is not proof of ownership.
 The durable intent and payload/rule reservations block all further writes for
 the whole account, not only the affected rule; there is no reset or abandon
-command. While a hold is unresolved, only inspect (pull, diff). Do not resume
+command. While a hold is unresolved, only inspect with pull (diff, backup and apply refuse while an operation is
+pending). Do not resume
 writes for that account through a new or recreated state directory: that would
 discard the reservations that prevent a duplicate of an uncertain create, and
 the tool cannot detect it. A concurrent edit in Gmail during apply can also

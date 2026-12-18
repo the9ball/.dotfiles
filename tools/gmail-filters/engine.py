@@ -274,6 +274,8 @@ def account_state(account, enroll=False, supplied=None, home=None):
     try:
         parent = os.fstat(home_fd)
         require(parent.st_uid == os.geteuid() and not parent.st_mode & 0o022, 'UNTRUSTED_HOME')
+        # Refuse an unsupported filesystem before enrollment creates anything.
+        require_supported_filesystem(path.parent.parent)
         if enroll:
             try:
                 os.mkdir(path.parent.name, 0o700, dir_fd=home_fd)
