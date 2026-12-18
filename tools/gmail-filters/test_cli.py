@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -12,6 +13,35 @@ import gmail_filters
 from test_engine import ACCOUNT, OTHER, Fake, ITEM, VAULT, rule, supported_filesystem
 
 SCRIPT = Path(__file__).with_name('gmail_filters.py')
+
+
+def evidence_rule(directory, route='route-v1', overrides=None):
+    """Write private evidence records for rule() and return the rule bound to their digests.
+
+    Args:
+        directory: Parent directory; an owner-only 'evidence' directory is created in it.
+        route: Route revision the records are bound to.
+        overrides: Optional {kind: {field: value}} changes applied to a record.
+
+    Returns:
+        (rule, evidence directory path).
+    """
+    evidence = Path(directory) / 'evidence'
+    evidence.mkdir(mode=0o700, exist_ok=True)
+    confirmed = rule()
+    results = {'positive': 'matched', 'negative': 'not_matched', 'bcc': 'matched'}
+    for kind, result in results.items():
+        record = {'kind': kind, 'result': result, 'sub': ACCOUNT[0], 'email': ACCOUNT[1],
+                  'condition': {'to': confirmed['address']}, 'route': route,
+                  'checked_on': '2026-12-01'}
+        record.update((overrides or {}).get(kind, {}))
+        data = json.dumps(record, sort_keys=True).encode()
+        digest = hashlib.sha256(data).hexdigest()
+        path = evidence / (digest + '.json')
+        path.write_bytes(data)
+        path.chmod(0o600)
+        confirmed['attestation'][kind] = 'sha256:' + digest
+    return confirmed, evidence
 
 
 class ActualCLI(unittest.TestCase):
@@ -86,12 +116,13 @@ class ActualCLI(unittest.TestCase):
                 return api
 
             rules, planfile, backup = [directory / name for name in ('rules', 'plan', 'backup')]
-            rules.write_text(json.dumps([rule()]))
+            confirmed, evidence = evidence_rule(directory)
+            rules.write_text(json.dumps([confirmed]))
             cli = gmail_filters.parser()
             shared = ['--client', 'synthetic-injected', '--account', ACCOUNT[1]]
             gmail_filters.run(cli.parse_args(['enroll', '--first-ever', *shared]), login, home=directory)
             signed = [*shared, '--subject', ACCOUNT[0], '--rules', str(rules),
-                      '--route', 'route-v1']
+                      '--route', 'route-v1', '--evidence', str(evidence)]
             gmail_filters.run(cli.parse_args(['apply', *signed, '--dry-run', '--output',
                                              str(planfile)]), login, home=directory)
             self.assertEqual(api.calls, [])
@@ -114,19 +145,81 @@ class ActualCLI(unittest.TestCase):
                 return api
 
             rules = directory / 'rules'
-            rules.write_text(json.dumps([rule()]))
+            confirmed, evidence = evidence_rule(directory)
+            rules.write_text(json.dumps([confirmed]))
             cli = gmail_filters.parser()
             shared = ['--client', 'secret-client-sentinel', '--account', ACCOUNT[1]]
             gmail_filters.run(cli.parse_args(['enroll', '--first-ever', *shared]), login, home=directory)
             api.account = OTHER
             args = cli.parse_args(['diff', *shared, '--subject', ACCOUNT[0], '--rules', str(rules),
-                                   '--route', 'secret-route-sentinel', '--output', str(directory / 'plan')])
+                                   '--route', 'secret-route-sentinel', '--evidence', str(evidence),
+                                   '--output', str(directory / 'plan')])
             with self.assertRaises(gmail_filters.engine.Blocked) as raised:
                 gmail_filters.run(args, login, home=directory)
             self.assertEqual(str(raised.exception), 'ACCOUNT_MISMATCH')
             self.assertNotIn('secret-', out.getvalue())
             self.assertEqual(api.calls, [])
             self.assertFalse((directory / 'plan').exists())
+
+    def test_missing_altered_or_replayed_evidence_stops_before_login(self):
+        """Evidence that is missing, edited, bound elsewhere or wrong stops before any login."""
+        def remove_positive(evidence, confirmed):
+            """Delete the positive record."""
+            (evidence / (confirmed['attestation']['positive'][7:] + '.json')).unlink()
+
+        def edit_negative(evidence, confirmed):
+            """Change the negative record's bytes after it was referenced."""
+            path = evidence / (confirmed['attestation']['negative'][7:] + '.json')
+            path.write_bytes(path.read_bytes().replace(b'2026-12-01', b'2026-12-02'))
+
+        cases = {
+            'missing': ({}, 'route-v1', remove_positive, 'evidence_missing'),
+            'edited': ({}, 'route-v1', edit_negative, 'evidence_digest_mismatch'),
+            'other-route': ({}, 'route-v0', None, 'evidence_binding_mismatch'),
+            'other-condition': ({'bcc': {'condition': {'to': 'other@example.test'}}}, 'route-v1',
+                                None, 'evidence_binding_mismatch'),
+            'wrong-result': ({'negative': {'result': 'matched'}}, 'route-v1', None,
+                             'evidence_binding_mismatch'),
+            'wrong-kind': ({'positive': {'kind': 'negative'}}, 'route-v1', None,
+                           'evidence_binding_mismatch'),
+        }
+        for name, (overrides, route, damage, reason) in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory:
+                directory = Path(directory)
+                confirmed, evidence = evidence_rule(directory, route, overrides)
+                if route != 'route-v1':
+                    confirmed['attestation']['route'] = 'route-v1'
+                if damage:
+                    damage(evidence, confirmed)
+                rules = directory / 'rules'
+                rules.write_text(json.dumps([confirmed]))
+                logins = []
+
+                def login(path, expected_account):
+                    """Record that a login was attempted."""
+                    logins.append(path)
+                    raise AssertionError('login must not start')
+
+                args = gmail_filters.parser().parse_args([
+                    'diff', '--client', 'synthetic-injected', '--account', ACCOUNT[1],
+                    '--subject', ACCOUNT[0], '--rules', str(rules), '--route', 'route-v1',
+                    '--evidence', str(evidence), '--output', str(directory / 'plan')])
+                with self.assertRaises(gmail_filters.offline.InputError) as raised:
+                    gmail_filters.run(args, login, home=directory)
+                self.assertEqual(str(raised.exception), reason)
+                self.assertEqual(logins, [])
+
+    def test_shipped_entry_point_has_no_filesystem_bypass(self):
+        """The real module refuses an unsupported filesystem without any test patch."""
+        script = ('import sys, engine\n'
+                  'try:\n'
+                  '    engine.require_supported_filesystem(sys.argv[1])\n'
+                  'except engine.Blocked as error:\n'
+                  '    print(error)\n')
+        result = subprocess.run([sys.executable, '-c', script, '/proc'], capture_output=True,
+                                text=True, check=False, timeout=5, cwd=SCRIPT.parent,
+                                env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'})
+        self.assertEqual(result.stdout.strip(), 'UNSUPPORTED_FILESYSTEM', result.stderr)
 
 if __name__ == '__main__':
     unittest.main()

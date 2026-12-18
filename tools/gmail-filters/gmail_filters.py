@@ -34,6 +34,7 @@ def parser():
         if name in ('diff', 'backup', 'apply'):
             subparser.add_argument('--rules', required=True)
             subparser.add_argument('--route', required=True)
+            subparser.add_argument('--evidence', required=True)
             subparser.add_argument('--output')
         if name == 'pull':
             subparser.add_argument('--output', required=True)
@@ -62,6 +63,8 @@ def run(args, login=oauth.login, *, home=None):
     if args.cmd in ('diff', 'backup', 'apply'):
         rules = offline.read_json(args.rules)
         offline.validate_rules(rules)
+        # Missing or altered evidence stops before login, so before any mutation.
+        offline.verify_evidence(rules, args.evidence)
         if args.cmd == 'apply' and args.execute:
             engine.require(args.confirm_sha256 and args.backup_file and not args.output,
                            'CONFIRMATION_AND_BACKUP_REQUIRED')

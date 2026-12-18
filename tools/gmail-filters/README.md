@@ -91,14 +91,24 @@ detectable. No content-based adoption is implemented.
 
 The operator must independently check known positive, negative and BCC messages
 at the individual-message level in Gmail after forwarding. Thread search,
-docs and upstream address lists do not prove matches. Write one private
-evidence record per check (what was checked, when, the exact condition and the
-result; no message bodies, headers or secrets), keep it unchanged, and use
-`sha256:` followed by the lowercase SHA-256 of its exact bytes as the
-reference. The three references of a rule must differ. The reviewed plan
-digest covers these references, so editing a record invalidates the approval.
-Also declare the current forwarding route revision/fingerprint. The tool
-cannot verify either factual claim or read the records. Revise the route when forwarding
+docs and upstream address lists do not prove matches. Write one private JSON
+evidence record per check, with exactly these keys and no message bodies,
+headers or secrets:
+
+    {"kind": "positive", "result": "matched", "sub": "sample-subject",
+     "email": "example@gmail.com", "condition": {"to": "alias@example.test"},
+     "route": "route-v1", "checked_on": "2026-12-01"}
+
+kind is positive, negative or bcc; result must be matched, not_matched and
+matched respectively. Name the file `<sha256-of-its-bytes>.json`, mode 0600,
+in an owner-only (0700) directory passed as --evidence to diff, backup and
+apply, and use `sha256:<that digest>` as the reference. diff, backup and apply
+re-read every record before logging in and stop if one is missing, edited, or
+bound to another subject, address, condition or route (including reuse of an
+older route's evidence). The reviewed plan digest covers the references, so
+editing a record also invalidates the approval. Also declare the current
+forwarding route revision/fingerprint. The records remain your own assertions:
+the tool cannot check Gmail's actual matching or the route. Revise the route when forwarding
 changes and re-check conditions. Evidence is bound to exact condition, Gmail
 subject and email, plus that current route. Retain obsolete rules explicitly
 if the address should still be handled. Never delete a rule because a scan
@@ -112,7 +122,7 @@ two applies (remove the old rule, then add the new one), because the new rule
 would otherwise duplicate the existing filter.
 
     python gmail_filters.py enroll --first-ever --client /private/oauth.json --account example@gmail.com
-    python gmail_filters.py diff --client /private/oauth.json --account example@gmail.com --subject sample-subject --rules /private/rules.json --route route-v1 --output /private/plan.json
+    python gmail_filters.py diff --client /private/oauth.json --account example@gmail.com --subject sample-subject --rules /private/rules.json --route route-v1 --evidence /private/evidence --output /private/plan.json
 
 pull writes a full snapshot; diff and apply (default or --dry-run) write a
 private plan and print its digest. backup saves a verified private snapshot
@@ -130,7 +140,11 @@ Do not run Gmail or other automation concurrently while modifying filters.
 If an owned filter is changed or deleted in Gmail (including by deleting its
 label), every later plan stops with MANAGED_DRIFT, even with an empty rules
 list. There is no command to forget an owned filter; restore the exact filter
-or treat the account as held and inspect it manually.
+or treat the account as held and inspect it manually. Renaming or deleting a
+label that a managed filter adds, or recreating it under the same name with a
+new ID, is not handled silently: a rule naming a missing label is refused, a
+recreated label is planned as an explicit replacement for review, and a filter
+that Gmail changed shows as MANAGED_DRIFT.
 A race remains possible after a snapshot or ownership check. Gmail API and
 local SQLite cannot share a transaction. The private local ledger uses
 SQLite DELETE journaling with synchronous=EXTRA (directory sync on commits). Do not blindly rerun on timeout. The
@@ -144,8 +158,9 @@ ledger stays unchanged, so the operation can be planned again. Any failure from
 the send call itself, any unexpected response, and any interrupt (including
 Ctrl-C) leaves the outcome unknown and keeps the hold below.
 For an ambiguous create, a matching remote filter is not proof of ownership.
-The durable intent and payload/rule reservations block all further writes;
-there is no reset or abandon command. Inspect Gmail manually and coordinate
+The durable intent and payload/rule reservations block all further writes for
+the whole account, not only the affected rule; there is no reset or abandon
+command. Inspect Gmail manually and coordinate
 recovery while preserving the journal and backup. Even after manual Gmail
 cleanup, the tool will not claim any remote ID or erase uncertainty. A backup
 is evidence for manual inspection and restoration, not a rollback: recreated
@@ -156,9 +171,10 @@ filters get new IDs and prior message processing cannot be undone.
     PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -v
 
 Uses only synthetic data, fake Gmail transport and offline CLI. No actual
-Google account, OAuth flow or Gmail session is needed. The tests replace
-the filesystem-type check (and test it separately), so they run in any Linux
-temporary directory.
+Google account, OAuth flow or Gmail session is needed. Engine and CLI tests
+replace the filesystem-type check in-process only (a test also confirms the
+shipped module refuses an unsupported filesystem with no bypass), so they run
+in any Linux temporary directory, including a container.
 
 The tests establish synthetic acceptance only. They do not show that Google
 stores a created filter exactly as sent (the tool requires an exact echo and

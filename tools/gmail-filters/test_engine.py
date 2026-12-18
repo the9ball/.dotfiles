@@ -387,6 +387,34 @@ class Transactions(unittest.TestCase):
             self.assertEqual(managed_rows(conn), {})
         self.assertEqual(self.api.calls, ['create', 'delete'])
 
+    def test_earlier_reservation_is_never_released_by_a_later_not_sent(self):
+        """A reservation from an earlier attempt blocks a new attempt before send and survives."""
+        with state(self.path, ACCOUNT) as conn:
+            body = {'criteria': {'to': rule()['address']}, 'action': {'addLabelIds': ['Label_1']}}
+            with conn:
+                conn.execute('INSERT INTO tombstone VALUES (?,?)', ('earlier-attempt', digest(body)))
+            self.api.mode = 'not-sent'
+            with self.assertRaisesRegex(Blocked, 'AMBIGUOUS_CREATE_HOLD'):
+                self.write(conn, [rule()])
+            self.assertEqual(self.reservations(conn), 1)
+            self.assertIsNone(pending(conn))
+        self.assertEqual(self.api.calls, [])
+
+    def test_item_move_by_two_applies_across_restart(self):
+        """Moving a rule to another item works as a removal apply then an addition apply."""
+        moved = rule()
+        moved['item_id'] = '1a3db25c-1027-42d3-acd9-8d9242b0a314'
+        with state(self.path, ACCOUNT) as conn:
+            self.write(conn, [rule()])
+            with self.assertRaisesRegex(Blocked, 'UNMANAGED_OR_DUPLICATE_MATCH'):
+                self.confirmed(conn, [moved])
+            self.assertEqual(self.write(conn, []), 1)
+            self.assertEqual(self.reservations(conn), 0)
+        with state(self.path, ACCOUNT) as conn:
+            self.assertEqual(self.write(conn, [moved]), 1)
+            self.assertEqual(len(managed_rows(conn)), 1)
+        self.assertEqual(self.api.calls, ['create', 'delete', 'create'])
+
     def test_not_sent_release_refuses_a_different_pending_intent(self):
         """The release never removes an intent other than the one just prepared."""
         with state(self.path, ACCOUNT) as conn:

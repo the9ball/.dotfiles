@@ -1,6 +1,7 @@
 """Offline vault projection and confirmed-rule reconciliation (no network)."""
 
 from collections import Counter, defaultdict
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -380,6 +381,86 @@ def validate_rules(rules, *, proposed=False):
                     or attestation["email"].rsplit("@", 1)[1] != "gmail.com"):
                 raise InputError("invalid_attestation")
     return rules
+
+
+# Each attestation field names the evidence kind; the result it must record.
+EVIDENCE_RESULTS = {"positive": "matched", "negative": "not_matched", "bcc": "matched"}
+EVIDENCE_FIELDS = {"kind", "result", "sub", "email", "condition", "route", "checked_on"}
+EVIDENCE_LIMIT = 4096
+CHECKED_ON = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
+
+
+def _evidence_record(directory_fd, reference):
+    """Read one private evidence record named after its digest and verify its bytes.
+
+    Args:
+        directory_fd: Descriptor of the owner-only evidence directory.
+        reference: A validated ``sha256:<hex>`` evidence reference.
+
+    Returns:
+        The parsed record.
+
+    Raises:
+        InputError: The record is missing, not a private regular file, too
+            large, or its bytes do not hash to the reference.
+    """
+    hex_digest = reference.split(":", 1)[1]
+    try:
+        record_fd = os.open(hex_digest + ".json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                            dir_fd=directory_fd)
+        with os.fdopen(record_fd, "rb") as record_file:
+            info = os.fstat(record_file.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                    or stat.S_IMODE(info.st_mode) != 0o600):
+                raise OSError("private evidence record required")
+            data = record_file.read(EVIDENCE_LIMIT + 1)
+    except OSError:
+        raise InputError("evidence_missing") from None
+    if len(data) > EVIDENCE_LIMIT or hashlib.sha256(data).hexdigest() != hex_digest:
+        raise InputError("evidence_digest_mismatch")
+    return parse_json(data)
+
+
+def verify_evidence(rules, evidence_directory):
+    """Verify every evidence reference of confirmed rules against its private record.
+
+    The record of each reference must exist in the owner-only directory under
+    ``<hex>.json``, hash to the reference, and state the required kind and
+    result for the same subject, Gmail address, exact condition and route as
+    the attestation. A record bound to any other tuple is a replay and is
+    refused. The records are the operator's own assertions; the tool does not
+    read Gmail to confirm them.
+
+    Args:
+        rules: Rules already accepted by validate_rules().
+        evidence_directory: Owner-only (0700) directory holding the records.
+
+    Raises:
+        InputError: With a fixed code for a missing, altered or mismatched record.
+    """
+    try:
+        directory_fd = open_dir_nofollow(evidence_directory)
+    except OSError:
+        raise InputError("evidence_missing") from None
+    try:
+        try:
+            require_private_dir(directory_fd)
+        except OSError:
+            raise InputError("evidence_missing") from None
+        for rule in rules:
+            attestation = rule["attestation"]
+            for kind, required_result in EVIDENCE_RESULTS.items():
+                record = _evidence_record(directory_fd, attestation[kind])
+                if (not isinstance(record, dict) or set(record) != EVIDENCE_FIELDS
+                        or record["kind"] != kind
+                        or record["result"] != required_result
+                        or not isinstance(record["checked_on"], str)
+                        or not CHECKED_ON.fullmatch(record["checked_on"])
+                        or any(record[field_name] != attestation[field_name]
+                               for field_name in ("sub", "email", "condition", "route"))):
+                    raise InputError("evidence_binding_mismatch")
+    finally:
+        os.close(directory_fd)
 
 
 def reconcile(scan, rules, *, proposed_rules=None):
