@@ -387,6 +387,24 @@ class Transactions(unittest.TestCase):
             self.assertEqual(managed_rows(conn), {})
         self.assertEqual(self.api.calls, ['create', 'delete'])
 
+    def test_not_sent_release_requires_the_attempts_own_reservation(self):
+        """Without the reservation the attempt created, the release refuses and keeps the intent."""
+        with state(self.path, ACCOUNT) as conn:
+            original = engine.prepare
+
+            def prepare_then_drop_reservation(connection, op):
+                """Prepare normally, then remove the reservation row it inserted."""
+                original(connection, op)
+                with connection:
+                    connection.execute('DELETE FROM tombstone')
+
+            self.api.mode = 'not-sent'
+            with patch('engine.prepare', prepare_then_drop_reservation):
+                with self.assertRaisesRegex(Blocked, 'NOT_SENT_INTENT_MISMATCH'):
+                    self.write(conn, [rule()])
+            self.assertIsNotNone(pending(conn))
+            self.assertNotIn('not_sent', self.history(conn))
+
     def test_earlier_reservation_is_never_released_by_a_later_not_sent(self):
         """A reservation from an earlier attempt blocks a new attempt before send and survives."""
         with state(self.path, ACCOUNT) as conn:
@@ -591,7 +609,7 @@ class Transactions(unittest.TestCase):
     def test_evidence_references_must_be_distinct_content_digests(self):
         """Only distinct lowercase sha256:<hex> evidence references are accepted."""
         with state(self.path, ACCOUNT) as conn:
-            for field, wrong in [('positive', 'operator-note'), ('negative', EVIDENCE[1].upper()),
+            for field, wrong in [('positive', 'operator-note'), ('negative', 'sha256:' + 'B' * 64),
                                  ('bcc', 'sha256:' + 'c' * 63), ('bcc', EVIDENCE[0])]:
                 with self.subTest(field=field, wrong=wrong):
                     bad = copy.deepcopy(rule())

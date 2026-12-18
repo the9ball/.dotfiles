@@ -144,7 +144,8 @@ or treat the account as held and inspect it manually. Renaming or deleting a
 label that a managed filter adds, or recreating it under the same name with a
 new ID, is not handled silently: a rule naming a missing label is refused, a
 recreated label is planned as an explicit replacement for review, and a filter
-that Gmail changed shows as MANAGED_DRIFT.
+that Gmail changed shows as MANAGED_DRIFT. Such a replacement completes only
+while the old filter is unchanged in Gmail.
 A race remains possible after a snapshot or ownership check. Gmail API and
 local SQLite cannot share a transaction. The private local ledger uses
 SQLite DELETE journaling with synchronous=EXTRA (directory sync on commits). Do not blindly rerun on timeout. The
@@ -160,7 +161,11 @@ Ctrl-C) leaves the outcome unknown and keeps the hold below.
 For an ambiguous create, a matching remote filter is not proof of ownership.
 The durable intent and payload/rule reservations block all further writes for
 the whole account, not only the affected rule; there is no reset or abandon
-command. Inspect Gmail manually and coordinate
+command. While a hold is unresolved, only inspect (pull, diff). Do not resume
+writes for that account through a new or recreated state directory: that would
+discard the reservations that prevent a duplicate of an uncertain create, and
+the tool cannot detect it. A concurrent edit in Gmail during apply can also
+cause a hold. Inspect Gmail manually and coordinate
 recovery while preserving the journal and backup. Even after manual Gmail
 cleanup, the tool will not claim any remote ID or erase uncertainty. A backup
 is evidence for manual inspection and restoration, not a rollback: recreated
