@@ -71,6 +71,14 @@ repos:
         stages: [manual]
         pass_filenames: false
         files: '^(scripts/(ci-gitleaks-range|test-ci-gitleaks-range)\.sh|\.pre-commit-config\.yaml)$'
+      # Tests write only to private temporary directories, never into the checkout.
+      - id: gmail-filters-tests
+        name: Gmail filter generator tests
+        language: system
+        entry: sh -c 'cd tools/gmail-filters && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -q -s . -p "test_*.py"'
+        stages: [manual]
+        pass_filenames: false
+        files: '^(tools/gmail-filters/|\.pre-commit-config\.yaml$)'
       - id: test-winget-versions
         name: Pinned winget version regression
         language: system
