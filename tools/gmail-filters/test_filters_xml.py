@@ -139,6 +139,10 @@ class ParseFilterExport(unittest.TestCase):
         self.assert_refused(too_many, "XML_TOO_MANY_FILTERS")
         self.assertEqual(len(parse_filter_export(document(entry(("to", "a@example.test"))
                                                            * MAX_FILTERS))), MAX_FILTERS)
+        many_properties = "".join(f"<apps:property name='p{index}' value=''/>"
+                                  for index in range(50_000))
+        self.assert_refused(document(f"<entry><category term='filter'/>{many_properties}</entry>"),
+                            "XML_TOO_LARGE")
         self.assert_refused(b"", "XML_MALFORMED")
         self.assert_refused(b"<feed", "XML_MALFORMED")
 

@@ -88,6 +88,7 @@ class _FilterExportParser:
     def on_start(self, name, attributes):
         """Open an element after checking its place in the grammar, its attributes and the limits."""
         self.element_count += 1
+        # The closed grammar already stops nesting at depth 3; the depth limit is a backstop.
         if self.element_count > MAX_ELEMENTS or len(self.stack) >= MAX_DEPTH:
             raise InputError("XML_TOO_LARGE")
         kind = self._child_kind(name)
