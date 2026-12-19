@@ -153,7 +153,14 @@ jobs:
                   if result[3].startswith("skipped "):
                       skipped[name] = result[3].removeprefix("skipped ")
                   position = result.end()
-          if not summary or position != summary.start() or len(seen) != int(summary[1]) or skipped != expected:
+          # Keep the current suite size as a floor so added tests can still pass.
+          if (
+              not summary
+              or position != summary.start()
+              or len(seen) != int(summary[1])
+              or len(seen) < 142
+              or skipped != expected
+          ):
               raise SystemExit(f"Incomplete or unexpected instruction test results; observed skips: {skipped!r}")
           PY
 
