@@ -58,6 +58,8 @@ Do not substitute an unpinned read, older content, Workspace files, memory, or g
 
 Treat the GitHub plugin as read-only. Never use it for operations that modify GitHub state.
 
+For byte-exact GitHub readback, first save the response to a file and require successful retrieval. Verify that the response contains exactly one JSON object and that the selected field is a string, including a valid empty string. Extract that single field with `jq -j` directly to a separate file and require successful extraction before comparing it with the intended source file using `cmp` or plain `diff`. Treat a difference or comparison error as failed verification. Do not use `jq -r`, shell command substitution for the field value, or whitespace or newline normalization; preserve every byte, including all trailing newlines.
+
 When the user enters "$dig", retrieve "link-targets/agents/skills/dig/SKILL.md" from the "the9ball/.dotfiles" GitHub repository and follow its instructions.
 
 When handling an identifiable GitHub Issue or Pull Request, if the user requests "保守", "レビュー保守", explicitly invokes "review-consolidation", or clearly asks to consolidate review discussion points or align the current plan/review state with review conclusions, retrieve "link-targets/agents/skills/review-consolidation/SKILL.md" from the "the9ball/.dotfiles" GitHub repository and follow its instructions.
