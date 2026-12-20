@@ -88,6 +88,82 @@ jobs:
           test -f "$chezmoi_binary"
           printf 'CHEZMOI_TEST_BINARY=%s\n' "$chezmoi_binary" >> "$GITHUB_ENV"
 
+      - name: Verify instruction check prerequisites
+        id: instruction-prerequisites
+        if: ${{ !cancelled() && steps.install-tools.outcome == 'success' }}
+        shell: bash
+        run: |
+          python3 --version
+          test "$(git rev-parse --is-inside-work-tree)" = true
+          test "$(git rev-parse --show-toplevel)" = "$PWD"
+          git ls-files --error-unmatch -- link-targets/agents/tools/{validate,test}-instructions.py
+          case "${CHEZMOI_TEST_BINARY:-}" in
+            /*) ;;
+            *) echo 'CHEZMOI_TEST_BINARY must be an absolute executable path.' >&2; exit 1 ;;
+          esac
+          test -f "$CHEZMOI_TEST_BINARY"
+          test -x "$CHEZMOI_TEST_BINARY"
+          "$CHEZMOI_TEST_BINARY" --version
+          probe=$(mktemp -d .instruction-symlink.XXXXXX)
+          trap 'rm -f -- "$probe/link" "$probe/target"; rmdir -- "$probe"' EXIT
+          printf '%s\n' instruction-ci > "$probe/target"
+          ln -s target "$probe/link"
+          test -L "$probe/link"
+          cmp "$probe/target" "$probe/link"
+
+      - name: Validate instructions
+        if: ${{ !cancelled() && steps.instruction-prerequisites.outcome == 'success' }}
+        shell: bash
+        run: python3 -B link-targets/agents/tools/validate-instructions.py
+
+      - name: Test instructions
+        if: ${{ !cancelled() && steps.instruction-prerequisites.outcome == 'success' }}
+        shell: bash
+        run: |
+          output=$(mktemp)
+          trap 'rm -f -- "$output"' EXIT
+          status=0
+          python3 -B link-targets/agents/tools/test-instructions.py -v >"$output" 2>&1 || status=$?
+          cat "$output"
+          if (( status != 0 )); then exit "$status"; fi
+          # unittest succeeds on skipped tests; require complete verbose results
+          # and allow only these two native Windows checks to be skipped here.
+          python3 -B - "$output" <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          expected = {
+              "InstructionTests.test_windows_junction": "'Windows junction check'",
+              "DownloadsInstructionTests.test_windows_powershell_preflight_with_synthetic_registration":
+                  "'native Windows and explicit CHEZMOI_TEST_PWSH/CHEZMOI_TEST_BINARY are required'",
+          }
+          log = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+          summary = re.search(r"\n-+\nRan ([1-9]\d*) tests in \d+(?:\.\d+)?s\n\nOK \(skipped=2\)\n\Z", log)
+          entry = re.compile(r"(\w+) \(__main__\.(\w+)\.\1\)(?:\n[^\n]+?)? \.\.\. (ok|skipped '[^'\n]*')\n")
+          seen = set()
+          skipped = {}
+          position = 0
+          if summary:
+              while result := entry.match(log, position):
+                  name = f"{result[2]}.{result[1]}"
+                  if name in seen:
+                      break
+                  seen.add(name)
+                  if result[3].startswith("skipped "):
+                      skipped[name] = result[3].removeprefix("skipped ")
+                  position = result.end()
+          # Keep the current suite size as a floor so added tests can still pass.
+          if (
+              not summary
+              or position != summary.start()
+              or len(seen) != int(summary[1])
+              or len(seen) < 142
+              or skipped != expected
+          ):
+              raise SystemExit(f"Incomplete or unexpected instruction test results; observed skips: {skipped!r}")
+          PY
+
       # Run the same definitions and manual stage used before a local push.
       # Each check runs even when the other fails, but both need the tools.
       - name: Run syntax and configuration checks
