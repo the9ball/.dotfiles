@@ -35,6 +35,10 @@
 - `independent_detailed_review_backend: model-diverse` を、このリポジトリの通常の独立詳細レビューに適用する。`execution-lifecycle-gate` の「Repository opt-in for the independent detailed reviewer」に従い、Advisor の最終評価に加え、実装担当から独立し、互いに異なることを確認できるモデルによるレビューを別々に行う。既存の権限と公開範囲で利用できるなら、異なるサービスを優先する。
 - この指定は、他の規定が個別に要求する Codex のレビューや Worker の役割、検証、CI、ユーザー承認、Ready 化やマージの条件を変更しない。この指定を導入・変更する候補自身のレビューには、変更前の規定を適用する。
 
+## autonomous-agents 文書の独立レビュー
+
+- `autonomous_agents_review_route: independent-agent` を指定する。変更全体が `autonomous-agents/` 配下の通常の Markdown 文書だけで、安全策を緩めず、認可を拡張せず、レビュー方針を変更しない場合に限り、`execution-lifecycle-gate` の「Independent agent review for autonomous-agents documentation」に従って通常のローカルレビューを代替できる。導入候補自身や別途指定されたレビューには適用せず、検証・承認を省略しない。
+
 ## ChatGPT からの早期 Draft 引き渡し
 
 - `early_draft_review_route: chatgpt-draft-handoff` を指定する。ChatGPT Dot、または Desktop Commander を使用する ChatGPT Chat で、ユーザーが対象タスクについてこの経路を明示的に選び、Draft 引き渡しを承認した場合に、`execution-lifecycle-gate` の「ChatGPT early Draft handoff」を適用する。この指定は操作の追加認可ではなく、導入・変更候補自身には適用しない。
