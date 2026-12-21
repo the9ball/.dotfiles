@@ -33,7 +33,12 @@
 ## 独立詳細レビューの担当
 
 - `independent_detailed_review_backend: model-diverse` を、このリポジトリの通常の独立詳細レビューに適用する。`execution-lifecycle-gate` の「Repository opt-in for the independent detailed reviewer」に従い、Advisor の最終評価に加え、実装担当から独立し、互いに異なることを確認できるモデルによるレビューを別々に行う。既存の権限と公開範囲で利用できるなら、異なるサービスを優先する。
-- この指定は、他の規定が個別に要求する Codex のレビューや Worker の役割、検証、CI、ユーザー承認、Ready 化やマージの条件を変更しない。この指定を導入・変更する候補自身のレビューには、変更前の規定を適用する。
+- この指定自体は、他の規定が個別に要求する Codex のレビューや Worker の役割、検証、CI、ユーザー承認、Ready 化やマージの条件を変更しない。Ready 化の条件は、下記の別途宣言する `cross_model_ready_route` が `execution-lifecycle-gate` に従って定める場合に限る。この指定を導入・変更する候補自身のレビューには、変更前の規定を適用する。
+
+## 別系統モデルレビューによる Ready 化
+
+- `cross_model_ready_route: enabled` を指定する。実装に参加していない別系統モデル（同系統の版・ティア違いは別系統として数えない。例: Muse＋Dot、Claude＋Codex は数えられるが、同系統の Codex＋Dot は2つと数えない）の独立詳細レビューが同一の exact head で2つ以上そろい、すべて承認相当で未解消ブロッカーがない場合に限り、`execution-lifecycle-gate` の「Cross-model ready route」に従って ready check のレビュー証拠を満たせる。stage 1・stage 2、必須CI、ミューテーションテスト証拠、Ready 遷移の認可など、レビュー以外の条件は従来どおり必要である。
+- Ready 化は最終ゲート通過でもマージ認可でもない。最終ゲートとマージ判断は Ready 後に従来どおり別途行い、`review_gate` は最終ゲートまで未設定とする。この経路や宣言を導入・変更する候補自身には適用せず、変更前の規定で評価する。
 
 ## autonomous-agents 文書の独立レビュー
 
