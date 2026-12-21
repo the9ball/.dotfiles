@@ -1,0 +1,7 @@
+__pycache__/
+mailFilters-*.xml
+report-*.txt
+import-all-*.xml
+exported-again-*.xml
+synthetic.xml
+pending-item.txt
