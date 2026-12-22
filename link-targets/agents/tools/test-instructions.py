@@ -1284,7 +1284,7 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("When authorized, create the PR and update the task's own Draft PR autonomously, including before stage 2 or the final gate, unless a mandatory stop or specific restriction applies. Early creation is optional; the executor, such as the Coordinator, decides when to create it.", creation)
         self.assertIn('Create PRs as Draft by default. The target repository\'s agent instruction file may set another default under "Policy provenance". Create a PR ready only if its head meets the applicable ready conditions and record the ready result with the full head SHA, as for marking ready. Otherwise create it as Draft.', creation)
         self.assertIn('A non-Draft PR or ready transition in a shared repository is a new request for human action and requires the grant specified under "Human notifications".', creation)
-        self.assertIn("PR-creation and initial-state grants in the target repository's agent instruction file (checked against that repository's remote default branch)", guide)
+        self.assertIn("PR-creation and initial-state grants and cross-model ready route declarations in the target repository's agent instruction file (checked against that repository's remote default branch)", guide)
         self.assertIn('plan approval (plan identity and section) for PR creation under "Pull request creation and state"', guide)
         self.assertIn('For the limited PR-creation grant from current-session plan approval, see "Pull request creation and state".', guide)
 
@@ -1337,7 +1337,10 @@ class InstructionTests(unittest.TestCase):
         order = lifecycle.split("\n#### PR review order\n", 1)[1].split("\n### ", 1)[0]
         self.assertIn("A PR completion state is an agreed completion state that includes making the PR ready, such as a Ready PR or a merged PR.", order)
         self.assertIn("A Draft PR as the sole completion state follows the same order as a non-PR completion state, with required user review before stage 2.", order)
-        self.assertIn("Verify the evidence required by Completion conditions for that head, with selected user review and the Orchestrator's final review pending as applicable. This includes stage 2, detailed review, and the applicable Advisor final assessment. Verify achievement of the agreed completion state separately after the authorized operations occur.", order)
+        self.assertIn("Verify the evidence required by Completion conditions for that head, with selected user review and the Orchestrator's final review pending as applicable. This includes stage 2 and (detailed review and the applicable Advisor final assessment, or the review evidence of the [Cross-model ready route](#cross-model-ready-route) below when that route applies). Verify achievement of the agreed completion state separately after the authorized operations occur.", order)
+        self.assertIn("each counted independent review itself carries Advisor-final-assessment-equivalent coverage and satisfies the Advisor evidence for this step, so no separate Advisor final assessment is obtained for an eligible candidate under that route", lifecycle)
+        self.assertIn("convergence of the counted Advisor-equivalent independent reviews is that detailed-review convergence", lifecycle)
+        self.assertIn("it does not require a separate Advisor final assessment", order)
         self.assertIn("If pushing as part of a ready sequence, verify the check for the candidate before that push.", order)
         self.assertIn("Confirm the check against the head when creating a PR ready or before marking it ready.", order)
         self.assertIn("Record the check with the full PR head SHA in the PR body and leave `review_gate` unset pending the final gate.", order)
