@@ -40,6 +40,10 @@ class ReviewCorrections(unittest.TestCase):
                          if isinstance(node, ast.Constant) and isinstance(node.value, str)
                          and re.fullmatch(r'[A-Z][A-Z_]+', node.value))
         codes -= non_codes
+        # Guard the extraction itself: an empty or partial set would satisfy the comparison below.
+        for code in ('APPLIED', 'RECOVERED', 'MISMATCH', 'CLIENT_NOT_FOUND', 'AUTHORIZATION_FAILED',
+                     'UNSAFE_TOKEN_CACHE', 'NO_ADDRESS', 'INVALID_VALUE', 'SELF_CHECK_FAILED', 'INTERNAL_ERROR'):
+            self.assertIn(code, codes)
         table = (root / 'README.md').read_text(encoding='utf-8').split(
             '## API-tool code reference', 1)[1].split('\n## ', 1)[0]
         documented = set(re.findall(r'^\| `([A-Z_]+)` \|', table, re.MULTILINE))
