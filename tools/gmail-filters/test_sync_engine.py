@@ -263,12 +263,61 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(planned['operations'], [])
         self.assertEqual(planned['decisions'][0][2], 'UNSUPPORTED_FILTER')
 
-    def test_casefold_label_creation(self):
-        """Create only one label for specifications differing only in case."""
+    def assert_unmatched_case_ambiguity(self, second_address):
+        """Block unmatched case variants while retaining an unrelated replacement."""
+        for suffix in ('', ' | subject:Synthetic'):
+            with self.subTest(second_address=second_address, suffix=suffix):
+                connection = FakeConnection()
+                collected = {'b@example.com': [('One', 'Foo')],
+                             'c@example.com': [('Unrelated', 'Invented')]}
+                collected.setdefault(second_address, []).append(('Two', 'foo' + suffix))
+                planned = candidate(connection, collected)
+                ambiguous = [row for row in planned['decisions'] if row[1].casefold() == 'foo']
+                self.assertEqual(len(ambiguous), 2)
+                self.assertTrue(all(row[2] == 'AMBIGUOUS_LABEL' for row in ambiguous))
+                self.assertEqual([operation['kind'] for operation in planned['operations']], ['replace'])
+                self.assertEqual(planned['operations'][0]['label'], 'Invented')
+                self.assertEqual(planned['operations'][0]['old'], OLD)
+                self.assertTrue(any(row[0] == 'c@example.com' and row[2] != 'AMBIGUOUS_LABEL'
+                                    for row in planned['decisions']))
+                self.assertEqual(connection.writes, [])
+
+    def test_unmatched_case_variants_same_address_are_ambiguous(self):
+        """Block case variants for one address, including conditional conflicts."""
+        self.assert_unmatched_case_ambiguity('b@example.com')
+
+    def test_unmatched_case_variants_different_addresses_are_ambiguous(self):
+        """Block case variants across items and addresses without blocking other labels."""
+        self.assert_unmatched_case_ambiguity('d@example.com')
+
+    def test_identical_unmatched_spelling_creates_once_and_is_idempotent(self):
+        """Deduplicate identical spellings and leave one filter after confirmed apply."""
         connection = FakeConnection([], [])
-        planned = candidate(connection, {'a@example.com': [('One', 'Invented')],
-                                         'b@example.com': [('Two', 'invented')]})
-        self.assertEqual(sum(operation['kind'] == 'label' for operation in planned['operations']), 1)
+        collected = {'a@example.com': [('One', 'Foo'), ('Two', 'Foo')]}
+        planned = candidate(connection, collected)
+        self.assertEqual([operation['kind'] for operation in planned['operations']], ['label', 'create'])
+        expected = planned['operations'][1]['body']
+        self.assertEqual(apply_plan(connection, planned, planned['confirmation'], MemoryStore(), ignore_progress), 'APPLIED')
+        self.assertEqual(connection.writes, ['label', 'create'])
+        self.assertEqual(connection.labels, [{'id': 'created_label', 'name': 'Foo'}])
+        self.assertEqual(len(connection.filters), 1)
+        self.assertEqual(connection.filters[0]['criteria'], expected['criteria'])
+        self.assertEqual(connection.filters[0]['action'], {'addLabelIds': ['created_label']})
+        self.assertEqual(candidate(connection, collected)['operations'], [])
+
+    def test_casefold_label_creation(self):
+        """Resolve case variants to one existing label and create one stable filter."""
+        connection = FakeConnection([], LABELS)
+        collected = {'a@example.com': [('One', 'Invented')], 'b@example.com': [('Two', 'invented')]}
+        planned = candidate(connection, collected)
+        self.assertEqual([operation['kind'] for operation in planned['operations']], ['create'])
+        expected = planned['operations'][0]['body']
+        self.assertEqual(apply_plan(connection, planned, planned['confirmation'], MemoryStore(), ignore_progress), 'APPLIED')
+        self.assertEqual(connection.writes, ['create'])
+        self.assertEqual(connection.labels, LABELS)
+        self.assertEqual(len(connection.filters), 1)
+        self.assertTrue(equivalent(connection.filters[0], expected))
+        self.assertEqual(candidate(connection, collected)['operations'], [])
 
     def test_confirmed_recovery(self):
         """Delete only the old filter after confirming a pending completed creation."""

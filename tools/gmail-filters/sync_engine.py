@@ -124,6 +124,7 @@ def build_plan(account, domain, filters, labels, collected, journal=None, now=No
                     duplicate_labels.update(label_names(second, labels))
                     blocked.update(duplicate_labels)
         canonical_collected, ambiguous = {}, set()
+        unmatched_names = {}
         for address, records in collected.items():
             canonical_records = []
             for record in records:
@@ -140,8 +141,11 @@ def build_plan(account, domain, filters, labels, collected, journal=None, now=No
                     record = (record[0], value, *record[2:])
                 elif label not in ('', '-') and len(matches) > 1:
                     ambiguous.add(label.casefold())
+                if label not in ('', '-') and not matches:
+                    unmatched_names.setdefault(label.casefold(), set()).add(label)
                 canonical_records.append(record)
             canonical_collected[address] = canonical_records
+        ambiguous.update(folded for folded, names in unmatched_names.items() if len(names) > 1)
         # Aggregate the complete input before overlaying label-level safety decisions.
         output, decisions = plan(internal, canonical_collected, domain)
         check_plan(internal, output, decisions, canonical_collected, domain)

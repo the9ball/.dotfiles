@@ -128,6 +128,10 @@ Before API planning, each specification's label is resolved case-insensitively
 against existing user labels. A unique match supplies the canonical Gmail name
 for filter selection as well as label lookup; multiple matches block that label
 with `AMBIGUOUS_LABEL` (decision exit 1). Unmatched names remain new-label names.
+Distinct unmatched label spellings that are equal under `casefold()` (such as
+`Foo` and `foo`) anywhere in the input are also blocked with `AMBIGUOUS_LABEL`;
+no label or filter is created for that name, while unrelated targets remain
+available. Repeated identical spellings are not ambiguous.
 Addresses are compared in lowercase. Label-field maintenance uses the shared
 field-name rules above and does not select synchronization targets by label value.
 
@@ -204,7 +208,7 @@ creation or a failure after a completed operation).
 | `UNSET` | No concrete specification or registration. | Both | 0/1* | Existing only | Add a specification if needed, synchronize Bitwarden, then plan again. |
 | `REFERENCED` | Address mentioned without recipient registration. | Both | 0/1* | Existing only | Inspect the existing filter and decide whether a specification is needed. |
 | `CONFLICT` | Contradictory shared-address specifications. | Both | 1* | Existing only | Reconcile exclusion/label or conditional/unconditional conflict, sync Bitwarden and replan. |
-| `AMBIGUOUS_LABEL` | Planner cannot select one filter, or API label lookup has multiple case-insensitive matches. | Both | Decision 1*; raised lookup error 2 | Existing only | Inspect filters/labels; make the target unique before replanning. |
+| `AMBIGUOUS_LABEL` | Planner cannot select one filter, API label lookup has multiple case-insensitive matches, or unmatched input label spellings differ only under casefolding. | Both | Decision 1*; raised lookup error 2 | Existing only | Inspect filters/labels; make the target unique before replanning. |
 | `UNSUPPORTED_FILTER` | Unsafe conditions, forwarding or unrepresentable filter blocks a label. | Both | Decision 1*; escaping InputError 2 | Existing only | Inspect the affected label/filter manually; do not bypass the safety check. |
 | `INVALID_VALUE` | Malformed label/condition specification. | Both | Decision 1*; escaping InputError 2 | Existing only | Correct the specified item, sync Bitwarden, then plan again. |
 | `NO_ADDRESS` | Assigned item has no accepted address in the chosen domain. | Both | 1* | Existing only | Check its username/Text addresses and domain, sync Bitwarden, then replan. |
