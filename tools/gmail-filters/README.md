@@ -237,7 +237,8 @@ creation or a failure after a completed operation).
 | `UNSAFE_LOCK` | Lock is not a private regular file owned by the user. | Both | 2 | Existing only | Stop; investigate ownership/type without bypassing a running instance. |
 | `LOCKED` | Another instance holds the working-directory lock. | Both | 2 | Existing only | Wait for it to finish; do not delete the lock to bypass it. |
 | `UNSAFE_JOURNAL` | Journal is not a private regular file owned by the user. | Both | 2 | Yes | Stop; preserve the journal and investigate its origin/permissions before recovery. |
-| `UNSAFE_CLIENT` | OAuth JSON is not private/owned/regular or is under /mnt/c. | Both | 2 | Existing only | Use the intended Desktop client JSON, mode 600, in private Linux storage. |
+| `CLIENT_NOT_FOUND` | The `--client-secret` path does not exist from the current working directory. | Both | 2 | Existing only | Run from the private working directory or give the correct path to the Desktop client JSON. |
+| `UNSAFE_CLIENT` | OAuth JSON is not private/owned/regular, cannot be opened, or is under /mnt/c. | Both | 2 | Existing only | Use the intended Desktop client JSON, mode 600, in private Linux storage. |
 | `INVALID_CLIENT` | OAuth JSON lacks required desktop-client fields or expected Google endpoints. | Both | 2 | Existing only | Obtain the correct Desktop app client JSON; do not edit endpoints to bypass validation. |
 | `AUTHORIZATION_FAILED` | OAuth flow/session setup failed. | Both | 2 | Existing only | Check the configured client/test user and retry authorization only when ready; preserve pending journal. |
 | `AUTHORIZATION_COMPLETE` | Browser callback success-page message; not proof that operations completed. | Both (browser) | 0/1/2* | May remain | Return to terminal and inspect its final status/exit before deciding next steps. |

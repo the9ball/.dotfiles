@@ -22,7 +22,12 @@ def client_configuration(path):
     resolved = os.path.realpath(path)
     if resolved == '/mnt/c' or resolved.startswith('/mnt/c/'):
         raise InputError('UNSAFE_CLIENT')
-    descriptor = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        descriptor = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        raise InputError('CLIENT_NOT_FOUND') from None
+    except OSError:
+        raise InputError('UNSAFE_CLIENT') from None
     try:
         information = os.fstat(descriptor)
         if not stat.S_ISREG(information.st_mode) or information.st_uid != os.geteuid() or information.st_mode & 0o077:

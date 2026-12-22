@@ -94,6 +94,20 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(requests_module.post.call_args.kwargs['data'], {'token': credentials.token})
         self.assertNotIn(credentials.token, output.getvalue() + error.getvalue())
 
+    @unittest.skipUnless(sys.platform == 'linux', 'Requires Linux open flags')
+    def test_missing_client_file_has_fixed_code(self):
+        """Report a missing client file with its own code instead of an unexpected exception."""
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(InputError, '^CLIENT_NOT_FOUND$'):
+                gmail_api.client_configuration(os.path.join(directory, 'missing.json'))
+
+    @unittest.skipUnless(sys.platform == 'linux', 'Requires Linux open flags')
+    def test_unopenable_client_file_is_unsafe(self):
+        """Map other open failures, such as a denied read, to the unsafe-client code."""
+        with patch.object(gmail_api.os, 'open', side_effect=PermissionError('private path')):
+            with self.assertRaisesRegex(InputError, '^UNSAFE_CLIENT$'):
+                gmail_api.client_configuration('client.json')
+
 
 class TokenCacheTests(unittest.TestCase):
     """Exercise synthetic cache data without Google packages or network calls."""
