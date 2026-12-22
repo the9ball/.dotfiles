@@ -1,6 +1,7 @@
 # Gmail filter additions
 
-This candidate is for Linux (including WSL2), Python 3.12 or newer, and uv.
+This candidate is for Linux (including WSL2), Python 3.12 or newer, uv, and the
+Bitwarden CLI (`bw`); the repository's `aqua.yaml` installs `uv` and `bw`.
 It adds addresses from Bitwarden `gmail-label` specifications to existing filters.
 It does not remove addresses. Forwarding filters are blocked.
 
