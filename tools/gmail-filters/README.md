@@ -1,7 +1,7 @@
 # Gmail filter additions
 
 These tools run on Linux (including WSL2) with Python 3.12 or newer and uv.
-It adds addresses from Bitwarden `gmail-label` specifications to existing filters.
+`sync_filters.py` adds addresses from Bitwarden `gmail-label` specifications to existing filters.
 It does not remove addresses. Forwarding filters are blocked.
 
 For `sync_filters.py`, read the shared [gmail-label format](#gmail-label-の書き方)
