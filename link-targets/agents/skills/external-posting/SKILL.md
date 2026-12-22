@@ -1,6 +1,6 @@
 ---
 name: external-posting
-description: Used when posting the text to an external visible location such as an issue, pull request, or review comment. It will not be activated for work that does not involve external posting.
+description: Used when posting the text to an external visible location such as an issue, pull request, or review comment, when notifying a channel set aside for coordination among agents, or when receiving a mention addressed to the agent in such a channel. It will not be activated for work that involves neither external posting nor such a mention.
 ---
 
 # External posting workflow
@@ -9,7 +9,7 @@ description: Used when posting the text to an external visible location such as 
 
 - Host fallback: required
 
-- Positive trigger: Compose or send text to an external location that is visible to other users.
+- Positive trigger: Compose or send text to an external location that is visible to other users, including a notification to a channel set aside for coordination among agents; or receive a mention addressed to the agent in such a channel.
 - Negative trigger: Only local verification or internal memo, no body sent externally.
 - Conditional dependency: The external operation authorization contract is resolved only when the posting's authorization boundary is needed.
 - Failure mode: If the authorization boundary or posting conditions cannot be resolved, do not infer the posting content and stop in a fail-safe manner.
@@ -20,7 +20,7 @@ Only when this Skill is discovered, the Guide section below will be applied as a
 
 ## Guide
 
-Guidelines for posting text where other users can see it, such as issues, pull requests, and review comments. Read them before creating or submitting a post.
+Guidelines for posting text where other users can see it, such as issues, pull requests, and review comments, for notifications to a channel set aside for coordination among agents, and for receiving a mention addressed to the agent in such a channel. Read them before creating or submitting a post, and when such a mention is received.
 
 ### Handling of local environment information
 
@@ -65,3 +65,17 @@ Publication authorization does not establish factual accuracy. Verify claims as 
 These content prerequisites do not replace the authorization contract's "Verification just before execution": immediately before publication, that contract requires current evidence of the actual destination and audience access within the approved disclosure scope.
 
 In review findings, do not let the source of a judgment be confused with the user's own expression of intent.
+
+### Layered notifications in agent coordination channels
+
+This section applies only to a channel set aside for coordination among agents themselves (for example, a Slack channel such as #agents that the agents use to exchange requests and results). It does not apply to any other channel or destination, and it grants no authority to post anywhere: whether a post may be made at all, and to which destination, is decided per case under the authorization contract, unchanged by this section. The sections above, including "Handling of local environment information", apply to notifications in such a channel as they do to other external posts.
+
+In such a channel, layer each notification so the channel surface stays scannable:
+
+- Top level (the channel surface): a short summary only, such as the conclusion or request, an identifier, and a link. Do not post long bodies, full diffs, or logs at the top level.
+- Thread or equivalent reply: the fuller summary, such as the context, the points to check, and the gist of the rationale.
+- Canonical record: the actual detail, such as the full diff, review records, and verification results, belongs in the Issue, pull request, or other authorized record for the work; link to it from the notification. The notification is a pointer, not the record itself.
+
+When no canonical record exists yet, as with an unpublished candidate, keep the detail in the thread, or first create the authorized Draft PR, branch, or other record and link to it; once the record exists, treat it as canonical and point to it from the thread. When the channel has no thread or equivalent reply mechanism, keep the top-level post short and link to the record instead of posting the detail at the top level.
+
+When a post in such a channel mentions the agent with a request, question, or other item that is identifiable as addressed to the agent itself, such as by the agent's name, identifier, or marker, or by a mention of a principal dedicated to the agent, promptly acknowledge receipt so the sender can tell it was read: use a reaction on the post where the channel supports reactions, and otherwise a short reply. An acknowledgment signals receipt only; it does not mean agreement, completion, or approval, and it must not make it appear that a human read the post. A prompt substantive reply doubles as the acknowledgment, so no separate one is needed. When handling the item will take time, acknowledge first and return the result later in the layered form above. Do not acknowledge mentions that are not addressed to the agent or the agent's own posts. In particular, when the agent reads or writes through an account shared with a human and a mention of that account cannot be identified as addressed to the agent rather than the human, do not acknowledge it.
