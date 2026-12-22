@@ -1,0 +1,350 @@
+"""Synthetic recovery decisions and full-snapshot confirmation coverage."""
+
+from copy import deepcopy
+import unittest
+from unittest.mock import patch
+import sync_engine
+from sync_engine import apply_plan, build_plan, recovery
+from api_model import equivalent
+from planner import rewrite
+from safe_io import InputError
+
+OLD = {'id': 'old', 'criteria': {'query': 'to:(a@example.com)'}, 'action': {'addLabelIds': ['Label_1']}}
+NEW = {'id': 'new', 'criteria': {'query': 'to:(a@example.com) OR to:(b@example.com)'}, 'action': OLD['action']}
+LABELS = [{'id': 'Label_1', 'name': 'Invented'}]
+
+
+class FakeConnection:
+    """Model durable Gmail mutations and configurable interrupted responses."""
+
+    def __init__(self, filters=None, labels=None, failure=None):
+        """Copy synthetic initial state and select one failure injection point."""
+        self.filters = deepcopy([OLD] if filters is None else filters)
+        self.labels = deepcopy(LABELS if labels is None else labels)
+        self.failure = failure
+        self.writes = []
+
+    def list_filters(self):
+        """Return a detached snapshot of server-side filters."""
+        return deepcopy(self.filters)
+
+    def list_labels(self):
+        """Return detached labels including newly created labels."""
+        return deepcopy(self.labels)
+
+    def get_filter(self, identifier):
+        """Read a filter by its stable synthetic ID."""
+        if self.failure == 'get_after_create' and identifier == 'created':
+            raise InputError('API_ERROR')
+        return next((deepcopy(item) for item in self.filters if item['id'] == identifier), None)
+
+    def create_filter(self, body):
+        """Create once, optionally losing the response or normalizing criteria."""
+        self.writes.append('create')
+        if self.failure == 'before_create':
+            raise InputError('API_ERROR')
+        created = deepcopy(body) | {'id': 'created'}
+        if self.failure == 'normalize':
+            created['criteria'] = {'query': 'rewritten'}
+        self.filters.append(created)
+        if self.failure == 'after_create':
+            raise InputError('API_ERROR')
+        return deepcopy(created)
+
+    def delete_filter(self, identifier):
+        """Delete once, optionally interrupting before or after the mutation."""
+        self.writes.append('delete')
+        if self.failure == 'before_delete':
+            raise InputError('API_ERROR')
+        self.filters = [item for item in self.filters if item['id'] != identifier]
+        if self.failure == 'after_delete':
+            raise InputError('API_ERROR')
+
+    def create_label(self, name):
+        """Create a label once and optionally lose the response."""
+        self.writes.append('label')
+        self.labels.append({'id': 'created_label', 'name': name})
+        if self.failure == 'label_response':
+            raise InputError('API_ERROR')
+
+
+class MemoryStore:
+    """Record journal durability boundaries without filesystem dependencies."""
+
+    def __init__(self):
+        """Start without a pending operation or backup."""
+        self.journal = None
+        self.backups = []
+
+    def write(self, journal):
+        """Capture a detached durable journal revision."""
+        self.journal = deepcopy(journal)
+
+    def clear(self):
+        """Mark the pending operation as confirmed."""
+        self.journal = None
+
+    def backup(self, snapshot):
+        """Retain the exact pre-mutation API contents."""
+        self.backups.append(deepcopy(snapshot))
+
+
+def ignore_progress(completed, total):
+    """Accept synthetic progress without emitting private test output."""
+
+
+def candidate(connection, collected=None, journal=None):
+    """Build a plan from one fake account's current durable state."""
+    return build_plan('owner@example.com', 'example.com', connection.list_filters(), connection.list_labels(),
+                      {'b@example.com': [('Synthetic item', 'Invented')]} if collected is None else collected, journal)
+
+
+class ApplyTests(unittest.TestCase):
+    """Check apply ordering, uncertain responses, and capacity boundaries."""
+
+    def test_case_only_existing_recipient_is_done(self):
+        """Resolve label case before selecting an already registered recipient."""
+        planned = candidate(FakeConnection(), {'a@example.com': [('Synthetic', 'invented')]})
+        self.assertEqual(planned['operations'], [])
+        self.assertEqual(planned['decisions'][0][2], 'DONE')
+
+    def test_case_only_addition_replaces_and_is_idempotent(self):
+        """Replace the canonical label's filter once and propose no repeated creation."""
+        connection = FakeConnection()
+        collected = {'b@example.com': [('Synthetic', 'invented')]}
+        planned = candidate(connection, collected)
+        self.assertEqual([row['kind'] for row in planned['operations']], ['replace'])
+        self.assertEqual(apply_plan(connection, planned, planned['confirmation'],
+                                    MemoryStore(), ignore_progress), 'APPLIED')
+        self.assertEqual(candidate(connection, collected)['operations'], [])
+
+    def test_ambiguous_case_labels_preserve_unrelated_addition(self):
+        """Block both case-ambiguous label filters while planning an unrelated replacement."""
+        labels = LABELS + [{'id': 'Label_upper', 'name': 'Foo', 'type': 'user'},
+                           {'id': 'Label_lower', 'name': 'foo', 'type': 'user'}]
+        upper = {'id': 'upper', 'criteria': {'to': 'upper@example.com'},
+                 'action': {'addLabelIds': ['Label_upper']}}
+        lower = {'id': 'lower', 'criteria': {'subject': 'Synthetic'},
+                 'action': {'addLabelIds': ['Label_lower']}}
+        connection = FakeConnection([OLD, upper, lower], labels)
+        collected = {'ambiguous@example.com': [('Ambiguous item', 'foo')],
+                     'b@example.com': [('Unrelated item', 'Invented')]}
+        planned = candidate(connection, collected)
+        self.assertEqual([row[2] for row in planned['decisions']
+                          if row[0] == 'ambiguous@example.com'], ['AMBIGUOUS_LABEL'])
+        self.assertEqual([operation['kind'] for operation in planned['operations']], ['replace'])
+        self.assertEqual(planned['operations'][0]['old']['id'], OLD['id'])
+        self.assertEqual(planned['operations'][0]['label'], 'Invented')
+        self.assertEqual(connection.list_filters(), [OLD, upper, lower])
+        self.assertEqual(connection.writes, [])
+
+    def test_blocking_preserves_full_address_conflict(self):
+        """Keep a blocked label's specifications in aggregation and preserve unrelated control work."""
+        labels = [{'id': 'Label_1', 'name': 'A'}, {'id': 'Label_2', 'name': 'B'}]
+        forwarding = deepcopy(OLD)
+        forwarding['action']['forward'] = 'sink@example.invalid'
+        connection = FakeConnection([forwarding], labels)
+        collected = {'b@example.com': [('Synthetic', 'A'), ('Synthetic', 'A | subject:x'),
+                                       ('Synthetic', 'B')]}
+        planned = candidate(connection, collected)
+        self.assertEqual(planned['operations'], [])
+        self.assertIn('CONFLICT', [row[2] for row in planned['decisions']])
+        collected['b@example.com'].pop(1)
+        control = candidate(connection, collected)
+        self.assertEqual([row['label'] for row in control['operations']], ['B'])
+        self.assertIn('UNSUPPORTED_FILTER', [row[2] for row in control['decisions']])
+
+    def test_unattributed_unsupported_filter_does_not_stop_other_labels(self):
+        """Report unsupported unlabelled filter IDs while allowing unrelated additions."""
+        for action in ({'removeLabelIds': ['CATEGORY_UPDATES']}, {'addLabelIds': ['unknown']}):
+            with self.subTest(action=action):
+                unsupported = {'id': 'unattributed', 'criteria': {'subject': 'Other'}, 'action': action}
+                connection = FakeConnection([OLD, unsupported])
+                planned = candidate(connection)
+                self.assertEqual([row['kind'] for row in planned['operations']], ['replace'])
+                self.assertIn('unattributed', planned['ids'])
+
+    def test_deletion_rechecks_both_filters(self):
+        """Stop deletion when either original or replacement changed after planning."""
+        for expected in (OLD, NEW):
+            connection = FakeConnection([OLD, NEW])
+            connection.filters = [item | {'criteria': {'query': 'changed'}}
+                                  if item['id'] == expected['id'] else item
+                                  for item in connection.filters]
+            with self.subTest(identifier=expected['id']), self.assertRaisesRegex(InputError, '^MISMATCH$'):
+                sync_engine.delete_old(connection, OLD, NEW)
+            self.assertEqual(connection.writes, [])
+
+    def test_backup_and_created_identifier_are_durable(self):
+        """Retain the backup and new ID when the first post-create read fails."""
+        connection, store = FakeConnection(failure='get_after_create'), MemoryStore()
+        planned = candidate(connection)
+        with self.assertRaises(InputError):
+            apply_plan(connection, planned, planned['confirmation'], store, ignore_progress)
+        self.assertEqual(len(store.backups), 1)
+        self.assertEqual(store.journal.get('new_id'), 'created')
+
+    def test_labels_precede_filter_creation(self):
+        """Plan all required labels before any filter creation."""
+        planned = candidate(FakeConnection([], []))
+        self.assertEqual([operation['kind'] for operation in planned['operations']], ['label', 'create'])
+
+    def test_operation_body_changes_confirmation(self):
+        """Bind confirmation to a changed generated operation on an identical snapshot."""
+        connection = FakeConnection()
+        first = candidate(connection)
+        with patch.object(sync_engine, 'write_back', return_value={'criteria': {'query': 'changed'}, 'action': {}}):
+            second = candidate(connection)
+        self.assertNotEqual(first['confirmation'], second['confirmation'])
+
+    def test_apply_cycle(self):
+        """Apply additions before deleting old routing and then plan zero operations."""
+        connection, store = FakeConnection(), MemoryStore()
+        planned = candidate(connection)
+        self.assertEqual(apply_plan(connection, planned, planned['confirmation'], store, ignore_progress), 'APPLIED')
+        self.assertEqual(connection.writes, ['create', 'delete'])
+        self.assertIsNone(store.journal)
+        self.assertEqual(candidate(connection)['operations'], [])
+        self.assertEqual(store.backups[0]['filters'], [OLD])
+
+    def test_interruptions_preserve_routing(self):
+        """At each failed mutation boundary retain old routing or its confirmed superset."""
+        for failure in ('before_create', 'after_create', 'get_after_create', 'normalize', 'before_delete', 'after_delete'):
+            with self.subTest(failure=failure):
+                connection, store = FakeConnection(failure=failure), MemoryStore()
+                planned = candidate(connection)
+                with self.assertRaises(InputError):
+                    apply_plan(connection, planned, planned['confirmation'], store, ignore_progress)
+                self.assertIsNotNone(store.journal)
+                self.assertTrue(any(item['id'] == 'old' for item in connection.filters) or
+                                any(equivalent(item, planned['operations'][0]['body']) for item in connection.filters))
+                self.assertLessEqual(connection.writes.count('create'), 1)
+                self.assertLessEqual(connection.writes.count('delete'), 1)
+
+    def test_no_change_and_wrong_confirmation(self):
+        """Avoid every mutation and backup when no change or no valid confirmation exists."""
+        connection, store = FakeConnection(), MemoryStore()
+        planned = candidate(connection, {})
+        self.assertEqual(apply_plan(connection, planned, planned['confirmation'], store, ignore_progress), 'PLANNED')
+        planned = candidate(connection)
+        self.assertEqual(apply_plan(connection, planned, 'wrong', store, ignore_progress), 'PLAN_CHANGED')
+        self.assertEqual(connection.writes, [])
+        self.assertEqual(store.backups, [])
+
+    def test_capacity(self):
+        """Include the replacement's temporary slot at the 999 and 1000 boundaries."""
+        for count, status in ((999, 'PLANNED'), (1000, 'LIMIT_EXCEEDED')):
+            filters = [OLD] + [{'id': str(index), 'criteria': {'subject': str(index)}, 'action': {}}
+                               for index in range(count - 1)]
+            self.assertEqual(candidate(FakeConnection(filters))['status'], status)
+
+    def test_lost_label_response(self):
+        """Replanning after uncertain label creation never proposes the label again."""
+        connection, store = FakeConnection([], [], 'label_response'), MemoryStore()
+        planned = candidate(connection)
+        with self.assertRaises(InputError):
+            apply_plan(connection, planned, planned['confirmation'], store, ignore_progress)
+        self.assertEqual(connection.writes, ['label'])
+        self.assertFalse(any(operation['kind'] == 'label' for operation in candidate(connection)['operations']))
+
+    def test_structured_duplicate_and_late_creation(self):
+        """Block structured, grouped, and query-only originals after delayed creation."""
+        for properties in ({'to': 'a@example.com'}, {'from': 'sender@example.com'},
+                           {'from': 'sender@example.com', 'to': 'a@example.com'}, {'hasTheWord': 'subject:(Synthetic)'}):
+            old = {'id': 'old', 'criteria': {('query' if name == 'hasTheWord' else name): value for name, value in properties.items()}, 'action': OLD['action']}
+            rewritten = rewrite(properties, ['to:(b@example.com)'])
+            new = {'id': 'late', 'criteria': {'query': rewritten['hasTheWord']}, 'action': OLD['action']}
+            self.assertEqual(candidate(FakeConnection([old, new]))['status'], 'DUPLICATE')
+
+    def test_unsupported_preselection(self):
+        """Block a label even when another supported filter already has domain recipients."""
+        unsupported = OLD | {'id': 'unsupported', 'criteria': {'unknown': 'value'}}
+        planned = candidate(FakeConnection([OLD, unsupported]))
+        self.assertEqual(planned['operations'], [])
+        self.assertEqual(planned['decisions'][0][2], 'UNSUPPORTED_FILTER')
+
+    def test_casefold_label_creation(self):
+        """Create only one label for specifications differing only in case."""
+        connection = FakeConnection([], [])
+        planned = candidate(connection, {'a@example.com': [('One', 'Invented')],
+                                         'b@example.com': [('Two', 'invented')]})
+        self.assertEqual(sum(operation['kind'] == 'label' for operation in planned['operations']), 1)
+
+    def test_confirmed_recovery(self):
+        """Delete only the old filter after confirming a pending completed creation."""
+        connection, store = FakeConnection([OLD, NEW]), MemoryStore()
+        journal = RecoveryTests().journal()
+        store.write(journal)
+        planned = candidate(connection, {}, journal)
+        self.assertEqual(apply_plan(connection, planned, 'wrong', store, ignore_progress), 'PLAN_CHANGED')
+        self.assertEqual(connection.writes, [])
+        self.assertEqual(apply_plan(connection, planned, planned['confirmation'], store, ignore_progress), 'RECOVERED')
+        self.assertEqual(connection.writes, ['delete'])
+        self.assertIsNone(store.journal)
+
+
+class RecoveryTests(unittest.TestCase):
+    """Exercise pending creation outcomes without a live connection."""
+
+    def test_exact_retry_boundary_and_account(self):
+        """Clear at exactly 600 seconds and reject journals from another account."""
+        self.assertEqual(recovery([OLD], self.journal(), 599)[1], 'WAIT_RETRY')
+        self.assertEqual(recovery([OLD], self.journal(), 600)[0], [{'kind': 'clear'}])
+        with self.assertRaisesRegex(InputError, '^ACCOUNT_CHANGED$'):
+            build_plan('other@example.com', 'example.com', [OLD], LABELS, {}, self.journal())
+
+    def journal(self):
+        """Construct a private synthetic replacement journal."""
+        return {'account': 'owner@example.com', 'before_ids': ['old'], 'old': OLD,
+                'expected': NEW, 'requested_at': 0, 'kind': 'replace'}
+
+    def test_recovery_rows(self):
+        """Select deletion, clearing, waiting, duplicate, and external-change states."""
+        cases = [([OLD, NEW], 700, 'RECOVERY', 'delete_old'),
+                 ([NEW], 700, 'RECOVERY', 'clear'), ([OLD], 700, 'RECOVERY', 'clear'),
+                 ([OLD], 100, 'WAIT_RETRY', None), ([], 700, 'EXTERNAL_CHANGE', 'discard'),
+                 ([OLD, NEW, NEW | {'id': 'extra'}], 700, 'DUPLICATE', None)]
+        for filters, now, status, kind in cases:
+            with self.subTest(status=status, kind=kind):
+                operations, actual, identifiers = recovery(filters, self.journal(), now)
+                self.assertEqual(actual, status)
+                self.assertEqual(operations[0]['kind'] if operations else None, kind)
+
+    def test_normalization_and_unknown(self):
+        """Retain journals for rewritten known IDs and unknown creation candidates."""
+        journal = self.journal() | {'new_id': 'new'}
+        changed = NEW | {'criteria': {'query': 'rewritten'}}
+        self.assertEqual(recovery([OLD, changed], journal, 700)[1], 'NORMALIZED_BY_GMAIL')
+        self.assertEqual(recovery([OLD, changed], self.journal(), 700)[1], 'UNKNOWN_CREATION')
+        self.assertEqual(recovery([OLD], journal, 1)[0], [{'kind': 'clear'}])
+
+    def test_changed_old_and_nearby(self):
+        """Keep journals when old contents changed or a nearby superset exists."""
+        changed = OLD | {'criteria': {'query': 'subject:(External)'}}
+        self.assertEqual(recovery([changed, NEW], self.journal(), 700)[1], 'EXTERNAL_CHANGE')
+        nearby = NEW | {'criteria': {'query': NEW['criteria']['query'] + ' OR to:(c@example.com)'}}
+        operations, status, identifiers = recovery([nearby], self.journal() | {'before_ids': ['old', 'new']}, 700)
+        self.assertEqual(operations, [])
+        self.assertEqual(identifiers, ['new'])
+
+    def test_new_filter_recovery(self):
+        """Clear completed new creations or wait for uncertain absent creations."""
+        journal = self.journal() | {'old': None, 'kind': 'create'}
+        self.assertEqual(recovery([NEW], journal, 1)[0], [{'kind': 'clear'}])
+        self.assertEqual(recovery([], journal, 1)[1], 'WAIT_RETRY')
+
+    def test_confirmation_binds_snapshot(self):
+        """Bind account, domain, every filter, labels, journal, and operation body."""
+        arguments = ['owner@example.com', 'example.com', [OLD], LABELS, {}]
+        baseline = build_plan(*arguments)['confirmation']
+        for index, value in ((0, 'other@example.com'), (1, 'example.org'),
+                             (2, [OLD | {'id': 'different'}]),
+                             (3, [{'id': 'Label_1', 'name': 'Changed'}])):
+            changed = deepcopy(arguments)
+            changed[index] = value
+            self.assertNotEqual(build_plan(*changed)['confirmation'], baseline)
+
+    def test_wrong_confirmation_never_writes(self):
+        """Reject confirmation before touching the connection or local store."""
+        candidate = build_plan('owner@example.com', 'example.com', [OLD], LABELS, {})
+        self.assertEqual(apply_plan(None, candidate, 'wrong', None, None), 'PLAN_CHANGED')
