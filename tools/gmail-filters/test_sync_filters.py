@@ -104,3 +104,85 @@ class CommandTests(unittest.TestCase):
                     self.assertIsNone(store.read())
             finally:
                 os.chdir(previous)
+
+
+class CacheCommandTests(unittest.TestCase):
+    """Verify logout isolation and token failure propagation through pending operations."""
+
+    @unittest.skipUnless(sys.platform == 'linux', 'Requires Linux cache file permissions and descriptors')
+    def test_cache_client_and_report_collisions_stop_before_authorization(self):
+        """Reject CLI cache collisions before authorization while preserving both files."""
+        from test_gmail_api import TokenCacheTests
+        from unittest.mock import Mock
+        import json
+        previous = os.getcwd()
+        with tempfile.TemporaryDirectory() as directory:
+            os.chdir(directory)
+            try:
+                payload = json.dumps(TokenCacheTests().record()).encode('utf-8')
+                for name in ('client.json', 'report.txt'):
+                    Path(name).write_bytes(payload)
+                    Path(name).chmod(0o600)
+                for cache_name in ('client.json', 'report.txt'):
+                    output, error = io.StringIO(), io.StringIO()
+                    store = Mock()
+                    store.read.return_value = None
+                    with self.subTest(cache_name=cache_name), patch.object(sync_filters, 'locked', return_value=nullcontext()), patch.object(
+                            sync_filters, 'Store', return_value=store), patch.object(
+                            sync_filters, 'read_stream_bounded', return_value=b'[]'), patch.object(
+                            sync_filters, 'authorized', side_effect=AssertionError('authorization reached')) as authorize, patch.object(
+                            sync_filters, 'publish_outputs') as publish, redirect_stdout(output), redirect_stderr(error):
+                        result = main(['plan', '--domain', 'example.com', '--client-secret', 'client.json',
+                                       '--report', 'report.txt', '--token-cache', cache_name])
+                    self.assertEqual(result, 2)
+                    self.assertEqual(error.getvalue(), 'UNSAFE_TOKEN_CACHE\n')
+                    self.assertEqual(output.getvalue(), '')
+                    authorize.assert_not_called()
+                    publish.assert_not_called()
+                    for name in ('client.json', 'report.txt'):
+                        self.assertEqual(Path(name).read_bytes(), payload)
+            finally:
+                os.chdir(previous)
+
+    def test_logout_bypasses_sync_inputs(self):
+        """Handle logout before required arguments, stdin, report, domain and lock."""
+        with patch.object(sync_filters, 'require_supported_platform'), patch.object(
+                sync_filters, 'logout', return_value=0) as logout, patch.object(
+                sync_filters, 'locked') as locked, patch.object(sync_filters, 'read_stream_bounded') as read, patch.object(
+                sync_filters, 'normalize_domain') as normalize, patch.object(sync_filters, 'publish_outputs') as publish:
+            self.assertEqual(main(['logout', '--token-cache', 'synthetic']), 0)
+        logout.assert_called_once_with('synthetic')
+        for unused in (locked, read, normalize, publish):
+            unused.assert_not_called()
+
+    def test_401_preserves_journal_at_mutation_phases(self):
+        """Use real transport errors through create, verification, deletion and recovery."""
+        from gmail_api import Connection
+        from unittest.mock import Mock
+        from test_sync_engine import candidate, ignore_progress
+        from sync_engine import apply_plan
+        for phase in ('create_filter', 'delete_filter', 'verify', 'recovery'):
+            connection, store = FakeConnection(), MemoryStore()
+            planned = candidate(connection)
+            if phase == 'recovery':
+                store.journal = {'account': 'owner@example.com', 'before_ids': ['old'], 'old': OLD,
+                                 'expected': NEW, 'requested_at': 0, 'kind': 'replace', 'new_id': 'new'}
+                connection.filters.append(NEW)
+                planned = candidate(connection, journal=store.journal)
+            session = Mock()
+            session.request.return_value.status_code = 401
+            rejected = Connection(session)
+            if phase in ('verify', 'recovery'):
+                original = connection.get_filter
+                def read(identifier):
+                    """Reject new-filter verification using the real transport conversion."""
+                    if identifier in ('created', 'new'):
+                        return rejected.get_filter(identifier)
+                    return original(identifier)
+                connection.get_filter = read
+            else:
+                setattr(connection, phase, getattr(rejected, phase))
+            with self.subTest(phase=phase), self.assertRaisesRegex(sync_filters.InputError, '^TOKEN_REJECTED$'):
+                apply_plan(connection, planned, planned['confirmation'], store, ignore_progress)
+            self.assertIsNotNone(store.journal)
+            self.assertIn(OLD, connection.filters)

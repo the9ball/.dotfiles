@@ -6,7 +6,7 @@
 # ///
 """Private Linux CLI for confirmed additive Gmail filter synchronization."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import os
 from pathlib import Path
 import secrets
@@ -14,7 +14,7 @@ import stat
 import sys
 from collections import Counter
 
-from gmail_api import authorized
+from gmail_api import authorized, logout, token_cache
 from gmail_filters import Parser
 from safe_io import (InputError, JSON_LIMIT, parse_json, publish_outputs,
                      read_stream_bounded, require_supported_filesystem, require_supported_platform)
@@ -109,7 +109,15 @@ def main(arguments=None):
     """Contain every input and runtime exception before sensitive values can escape."""
     try:
         parser = Parser()
+        arguments = list(sys.argv[1:] if arguments is None else arguments)
+        if arguments and arguments[0] == 'logout':
+            parser.add_argument('command', choices=('logout',))
+            parser.add_argument('--token-cache', required=True)
+            parsed = parser.parse_args(arguments)
+            require_supported_platform()
+            return logout(parsed.token_cache)
         parser.add_argument('command', choices=('plan', 'apply'))
+        parser.add_argument('--token-cache')
         for option in ('domain', 'client-secret', 'report'):
             parser.add_argument('--' + option, required=True)
         parser.add_argument('--confirm')
@@ -117,11 +125,13 @@ def main(arguments=None):
         domain = normalize_domain(parsed.domain)
         if Path(parsed.report).name != parsed.report or parsed.report in (JOURNAL, LOCK):
             raise InputError('INVALID_OUTPUT_PATH')
-        with locked():
+        with (token_cache(parsed.token_cache, (parsed.client_secret, parsed.report))
+              if parsed.token_cache else nullcontext(None)) as cache, locked():
             store = Store()
             journal = store.read()
             collected, organizations = read_vault(parse_json(read_stream_bounded(sys.stdin.buffer, JSON_LIMIT)), domain)
-            with authorized(parsed.client_secret) as connection:
+            with (authorized(parsed.client_secret, cache) if cache is not None
+                  else authorized(parsed.client_secret)) as connection:
                 filters = connection.list_filters()
                 if journal and journal.get('new_id') and not any(item['id'] == journal['new_id'] for item in filters):
                     saved = connection.get_filter(journal['new_id'])

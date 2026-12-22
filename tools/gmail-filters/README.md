@@ -12,8 +12,8 @@ desktop OAuth client JSON there with mode 600. Windows `/mnt/c` files are refuse
 Enable Gmail API and configure yourself as a test user of the desktop OAuth
 client. The requested scopes are `gmail.settings.basic` and `gmail.labels`.
 Authorization uses a loopback callback with state and PKCE, waits at most 180
-seconds, and prints a URL for your Windows browser. Tokens are never saved;
-revocation is attempted at exit.
+seconds, and prints a URL for your Windows browser. By default tokens are not saved and revocation is attempted at exit.
+With `--token-cache`, only access tokens are saved and exit does not revoke them.
 
 ```sh
 bw sync && bw list items | uv run --script /path/to/sync_filters.py plan \
@@ -62,6 +62,37 @@ confirmation values, filter IDs, and the authorization URL. All other details go
 to owner-only report files. `add_label_fields.py` retains XML input for optional
 Bitwarden field maintenance; the XML update and verify commands are removed.
 
+## Optional access-token cache
+
+Use `--token-cache /private/linux/path/token.json` with `plan` or `apply`.
+Keep the plaintext cache outside the repository. Its parent must be owned by you,
+not writable by group/others, and on supported Linux storage outside `/mnt/c`.
+Existing files must be private regular files; links and tool/client collisions
+are refused. In the working directory, cache names starting with `.`,
+`gmail-filters-backup-` or `gmail-filters-journal-` are rejected with
+`UNSAFE_TOKEN_CACHE`; use a plain name such as `token-cache.json`.
+Only the access token, UTC expiry, client ID and actual granted
+scopes are saved. Refresh tokens, authorization codes and addresses are never saved.
+Reuse requires matching client, sufficient scopes and ten minutes of remaining
+validity; otherwise authorization replaces the cache. This margin does not
+ensure that a long apply finishes before expiry.
+
+A leaked token permits filter and label changes until expiry (about one hour).
+After finishing, run `uv run --script /path/to/sync_filters.py logout --token-cache /private/linux/path/token.json`.
+Logout requires no stdin, domain, client JSON, report, lock or journal.
+It attempts revocation then removes the validated cache. Failed revocation leaves
+the token valid until expiry even after local deletion. Logout can interrupt an
+apply in another directory using the same token; its journal remains for recovery.
+HTTP 401 and refresh failures stop without retries or reauthorization, preserving
+journals. A 401 removes only the cache inode used by this invocation; replaced
+files remain. Run plan to recover.
+
+Cache exit codes: 0 for `LOGGED_OUT`, `NO_TOKEN_CACHE` and `REVOKE_FAILED`
+after successful local deletion; 2 for `UNSAFE_TOKEN_CACHE`, `INVALID_TOKEN_CACHE`,
+`TOKEN_REJECTED`, `TOKEN_EXPIRED`, `TOKEN_CACHE_WRITE_FAILED` and
+`TOKEN_CACHE_NOT_REMOVED`. A removal warning accompanying `TOKEN_REJECTED`
+does not change its exit code.
+
 ## Generic OAuth setup
 
 Create a Google Cloud project and enable the Gmail API. Configure the OAuth consent
@@ -69,7 +100,7 @@ screen as External in testing and add yourself as a test user. Create a Desktop 
 OAuth client and download its JSON into the private WSL working directory, then run
 `chmod 600 client.json` (using your downloaded filename). WSL requires `uv`; the
 first run downloads the pinned packages. Test-mode refresh-token expiry is
-irrelevant here because tokens are never saved.
+irrelevant here because refresh tokens are never saved or used.
 
 ## gmail-label の書き方
 
@@ -206,6 +237,15 @@ creation or a failure after a completed operation).
 | `INVALID_CLIENT` | OAuth JSON lacks required desktop-client fields or expected Google endpoints. | Both | 2 | Existing only | Obtain the correct Desktop app client JSON; do not edit endpoints to bypass validation. |
 | `AUTHORIZATION_FAILED` | OAuth flow/session setup failed. | Both | 2 | Existing only | Check the configured client/test user and retry authorization only when ready; preserve pending journal. |
 | `AUTHORIZATION_COMPLETE` | Browser callback success-page message; not proof that operations completed. | Both (browser) | 0/1/2* | May remain | Return to terminal and inspect its final status/exit before deciding next steps. |
+| `UNSAFE_TOKEN_CACHE` | Cache path, ownership, permissions, filesystem or collision checks failed; no authorization or cache change occurs. | Cache | 2 | Existing only | Use a supported Linux location, a permitted name and private owned file; resolve collisions before retrying. |
+| `INVALID_TOKEN_CACHE` | Cache JSON, size or exact access-token schema is invalid; the file is left intact. | Cache | 2 | Existing only | Inspect the cache privately; preserve it for investigation and choose a new safe cache path to authorize again. |
+| `TOKEN_REJECTED` | Gmail returned HTTP 401; processing stops without retry and removal of the invocation-owned cache is attempted. | Both | 2 | May remain | Preserve backup/journal and recover with `plan`; reauthorization occurs if the cache was removed. Use `logout` if it remains. |
+| `TOKEN_EXPIRED` | Credential refresh failed; processing stops without retry or reauthorization. | Both | 2 | May remain | Preserve backup/journal and recover with `plan`; an expired or near-expiry cache requires fresh authorization. |
+| `TOKEN_CACHE_WRITE_FAILED` | Saving the new access token failed; its revocation is attempted and processing stops. | Cache | 2 | Existing only | Resolve storage or permission failures before retrying; a complete replacement cache may already exist if directory fsync failed. |
+| `TOKEN_CACHE_NOT_REMOVED` | Cache deletion or directory fsync failed, or another invocation replaced the cache; logout does not report LOGGED_OUT. | Cache | 2 | May remain | Inspect the cache privately and retry `logout`; when accompanying TOKEN_REJECTED, preserve the journal and recover with `plan`. |
+| `LOGGED_OUT` | Validated cache was removed after a revocation attempt. | Cache | 0 | Existing only | No further cache cleanup is needed; check for REVOKE_FAILED before assuming the token was revoked. |
+| `NO_TOKEN_CACHE` | No cache file exists at the validated location. | Cache | 0 | Existing only | No local cache cleanup is needed; this does not prove previously issued tokens were revoked. |
+| `REVOKE_FAILED` | Logout removed the local cache, but token revocation failed; the token may remain valid until expiry. | Cache | 0 | Existing only | Treat any retained copy as usable until expiry, up to about one hour; local deletion alone does not revoke it. |
 | `API_ERROR` | HTTP/transport/response parsing failed; apply may have an uncertain mutation. | Both | 2 | May remain | Stop; preserve backup/journal. Plan recovery before retrying mutations. |
 | `INTERRUPTED` | Keyboard interruption caught by main. | Both | 2 | May remain | Stop; inspect journal and backup, then plan recovery. Do not assume no write occurred. |
 | `INTERNAL_ERROR` | Unexpected exception was redacted. | Both | 2 | May remain | Stop; report the code without private values; inspect journal/backup and plan recovery before writes. |

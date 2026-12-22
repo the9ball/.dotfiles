@@ -93,10 +93,17 @@ class SliceCorrections(unittest.TestCase):
         flow_module.InstalledAppFlow = Mock()
         transport_module.AuthorizedSession = Mock()
         requests_module.post = Mock()
+        credentials = flow_module.InstalledAppFlow.from_client_config.return_value.run_local_server.return_value
+        credentials.granted_scopes = gmail_api.SCOPES
+        credentials_module = ModuleType('google.oauth2.credentials')
+        credentials_module.Credentials = Mock(return_value=credentials)
+        exceptions_module = ModuleType('google.auth.exceptions')
+        exceptions_module.RefreshError = ValueError
         previous = logging.root.manager.disable
         failure = RuntimeError('synthetic-body-failure')
         with patch.dict(sys.modules, {'google_auth_oauthlib.flow': flow_module,
-                'google.auth.transport.requests': transport_module, 'requests': requests_module}), patch.object(
+                'google.auth.transport.requests': transport_module, 'requests': requests_module,
+                'google.oauth2.credentials': credentials_module, 'google.auth.exceptions': exceptions_module}), patch.object(
                 gmail_api, 'client_configuration', return_value={'installed': {}}):
             with self.assertRaises(RuntimeError) as raised:
                 with gmail_api.authorized('client.json'):
