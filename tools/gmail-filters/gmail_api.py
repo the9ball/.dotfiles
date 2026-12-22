@@ -207,6 +207,14 @@ def logout(path):
         return 0
 
 
+def revoke_rejected_grant(error):
+    """Revoke the token that oauthlib attaches when the granted scopes differ from the request."""
+    token = getattr(error, 'token', None)
+    access_token = token.get('access_token') if isinstance(token, dict) else None
+    if isinstance(access_token, str) and access_token:
+        revoke_token(access_token)
+
+
 @contextmanager
 def authorized(path, cache=None):
     """Use access-only credentials, checking granted scopes and cache persistence."""
@@ -229,11 +237,16 @@ def authorized(path, cache=None):
                                           expiry=token_record(record).replace(tzinfo=None))
             else:
                 flow = InstalledAppFlow.from_client_config(configuration, SCOPES, autogenerate_code_verifier=True)
-                with redirect_stdout(sys.stderr):
-                    credentials = flow.run_local_server(
-                        host='127.0.0.1', port=0, open_browser=False, timeout_seconds=180,
-                        authorization_prompt_message='{url}', success_message='AUTHORIZATION_COMPLETE',
-                        redirect_uri_trailing_slash=True, access_type='online')
+                try:
+                    with redirect_stdout(sys.stderr):
+                        credentials = flow.run_local_server(
+                            host='127.0.0.1', port=0, open_browser=False, timeout_seconds=180,
+                            authorization_prompt_message='{url}', success_message='AUTHORIZATION_COMPLETE',
+                            redirect_uri_trailing_slash=True, access_type='online')
+                except Warning as error:
+                    # oauthlib raises before credentials exist, so only the exception holds the token.
+                    revoke_rejected_grant(error)
+                    raise InputError('AUTHORIZATION_FAILED') from None
                 granted = credentials.granted_scopes
                 if not isinstance(granted, (list, tuple, set)) or not set(SCOPES) <= set(granted):
                     revoke_token(credentials.token)

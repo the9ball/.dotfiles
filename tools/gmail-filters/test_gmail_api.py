@@ -352,6 +352,38 @@ class CachedAuthorizationTests(unittest.TestCase):
                 flow.run_local_server.assert_called_once()
                 save.assert_called_once()
 
+    def test_scope_change_warning_is_revoked(self):
+        """Revoke the token attached by oauthlib without exposing, saving or using it."""
+        for cache in (None, {'record': None}):
+            with self.subTest(cached=cache is not None), self.oauth() as (
+                    flow, constructor, fresh, session, revoke), patch.object(gmail_api, 'save_token') as save:
+                warning = Warning('Scope has changed')
+                warning.token = {'access_token': 'rejected-token', 'scope': []}
+                flow.run_local_server.side_effect = warning
+                output = io.StringIO()
+                with redirect_stdout(output), redirect_stderr(output):
+                    with self.assertRaisesRegex(InputError, '^AUTHORIZATION_FAILED$') as raised:
+                        with gmail_api.authorized('synthetic-client', cache):
+                            self.fail('partial consent used')
+                self.assertTrue(raised.exception.__suppress_context__)
+                self.assertNotIn('rejected-token', output.getvalue())
+                revoke.assert_called_once_with('rejected-token')
+                save.assert_not_called()
+                session.assert_not_called()
+
+    def test_warning_without_usable_token(self):
+        """Fail with the fixed code and send no revocation when no access token is attached."""
+        for token in (None, 'text', {}, {'access_token': ''}, {'access_token': 7}):
+            with self.subTest(token=token), self.oauth() as (flow, constructor, fresh, session, revoke):
+                warning = Warning('Scope has changed')
+                if token is not None:
+                    warning.token = token
+                flow.run_local_server.side_effect = warning
+                with self.assertRaisesRegex(InputError, '^AUTHORIZATION_FAILED$'):
+                    with gmail_api.authorized('synthetic-client'):
+                        self.fail('partial consent used')
+                revoke.assert_not_called()
+
     def test_partial_consent_is_revoked(self):
         """Reject partial consent with and without caching before use or persistence."""
         for cache in (None, {'record': None}):
