@@ -206,6 +206,35 @@ def delete_old(connection, old, new):
         raise InputError('MISMATCH')
 
 
+def same_filters(expected, actual):
+    """Compare complete filter contents as multisets, ignoring server-assigned IDs."""
+    return (Counter(canonical(normalize(item)) for item in expected)
+            == Counter(canonical(normalize(item)) for item in actual))
+
+
+def recover(connection, operation, snapshot, store):
+    """Run one recovery operation and clear the journal only after verifying every filter.
+
+    Clearing or discarding expects the planned filters unchanged; deleting the old filter
+    expects exactly that filter to be gone. On any other state the journal is kept.
+    """
+    expected = snapshot['filters']
+    if operation['kind'] == 'delete_old':
+        delete_old(connection, operation['old'], operation['new'])
+        expected = [item for item in expected if item['id'] != operation['old']['id']]
+    actual = connection.list_filters()
+    new_identifier = snapshot['journal'].get('new_id')
+    if new_identifier and not any(item['id'] == new_identifier for item in actual):
+        # Planning also accepts a created filter that is readable by ID but not yet listed.
+        saved = connection.get_filter(new_identifier)
+        if saved is not None:
+            actual.append(saved)
+    if not same_filters(expected, actual):
+        return 'MISMATCH'
+    store.clear()
+    return 'RECOVERED'
+
+
 def apply_plan(connection, candidate, confirmation, store, progress):
     """Apply a confirmed snapshot without retrying any uncertain mutation."""
     if confirmation != candidate['confirmation']:
@@ -215,15 +244,18 @@ def apply_plan(connection, candidate, confirmation, store, progress):
         return candidate['status']
     snapshot = candidate['snapshot']
     store.backup({'filters': candidate['original_filters'], 'labels': candidate['original_labels']})
+    if snapshot['journal']:
+        # recovery() plans at most one operation.
+        operation, = operations
+        result = recover(connection, operation, snapshot, store)
+        if result == 'RECOVERED':
+            progress(1, 1)
+        return result
     expected = deepcopy(snapshot['filters'])
     labels = connection.list_labels()
     for index, operation in enumerate(operations):
         kind = operation['kind']
-        if kind in ('clear', 'discard', 'delete_old'):
-            if kind == 'delete_old':
-                delete_old(connection, operation['old'], operation['new'])
-            store.clear()
-        elif kind == 'label':
+        if kind == 'label':
             connection.create_label(operation['name'])
             labels = connection.list_labels()
             if sum(label['name'].casefold() == operation['name'].casefold() for label in labels) != 1:
@@ -259,9 +291,4 @@ def apply_plan(connection, candidate, confirmation, store, progress):
             expected.append(saved)
             store.clear()
         progress(index + 1, len(operations))
-    if snapshot['journal']:
-        return 'RECOVERED'
-    actual = connection.list_filters()
-    expected_counts = Counter(canonical(normalize(item)) for item in expected)
-    actual_counts = Counter(canonical(normalize(item)) for item in actual)
-    return 'APPLIED' if expected_counts == actual_counts else 'MISMATCH'
+    return 'APPLIED' if same_filters(expected, connection.list_filters()) else 'MISMATCH'
