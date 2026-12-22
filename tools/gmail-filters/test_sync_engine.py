@@ -319,6 +319,21 @@ class ApplyTests(unittest.TestCase):
         self.assertTrue(equivalent(connection.filters[0], expected))
         self.assertEqual(candidate(connection, collected)['operations'], [])
 
+    def test_apply_reports_an_unrelated_loss(self):
+        """Report a mismatch when another filter disappears during a normal apply."""
+        other = {'id': 'other', 'criteria': {'query': 'from:(other@example.com)'}, 'action': OLD['action']}
+        connection, store = FakeConnection([OLD, other]), MemoryStore()
+        planned = candidate(connection)
+        delete = connection.delete_filter
+
+        def delete_both(identifier):
+            """Delete the requested filter and lose an unrelated one at the same time."""
+            delete(identifier)
+            connection.filters = [item for item in connection.filters if item['id'] != 'other']
+
+        connection.delete_filter = delete_both
+        self.assertEqual(apply_plan(connection, planned, planned['confirmation'], store, ignore_progress), 'MISMATCH')
+
     def test_confirmed_recovery(self):
         """Delete only the old filter after confirming a pending completed creation."""
         connection, store = FakeConnection([OLD, NEW]), MemoryStore()
@@ -401,6 +416,17 @@ class RecoveryVerificationTests(unittest.TestCase):
         connection.delete_filter = delete_both
         self.assertEqual(self.apply(connection, store, planned), ('MISMATCH', []))
         self.assertIsNotNone(store.journal)
+
+    def test_known_listed_creation_is_counted_once(self):
+        """Recover when the created filter is both recorded in the journal and listed."""
+        connection, store, planned = self.planned('delete_old', [OLD, NEW], new_id='new')
+        self.assertEqual(self.apply(connection, store, planned), ('RECOVERED', [(1, 1)]))
+        self.assertIsNone(store.journal)
+
+    def test_comparison_counts_identical_filters(self):
+        """Distinguish one filter from two filters with the same contents."""
+        self.assertFalse(sync_engine.same_filters([OLD, OLD | {'id': 'copy'}], [OLD]))
+        self.assertTrue(sync_engine.same_filters([OLD, NEW], [NEW, OLD | {'id': 'recreated'}]))
 
     def test_known_creation_missing_from_the_list(self):
         """Accept a created filter readable by ID but not listed, and reject one that is gone."""
