@@ -5,7 +5,7 @@
 ## 設定と更新
 
 - 各サービスのカスタム指示欄に本文を貼り付けます。原本を更新したら、設定欄のコピーにも反映します。
-- 公開 URL を読み込めるサービスでは、共通指示の参照先として [raw URL](https://raw.githubusercontent.com/the9ball/.dotfiles/master/autonomous-agents/custom-instructions.md) を指定できます。取得や再取得のタイミングはサービスによって異なり、自動同期は保証されません。
+- 公開 URL を読み込めるサービスでは、共通指示の参照先として [raw URL](https://raw.githubusercontent.com/the9ball/.dotfiles/master/autonomous-agents/custom-instructions.md) を指定できます。取得や再取得のタイミングはサービスによって異なり、自動同期は保証されません。例えば、関連する作業に着手するたびに正本を再取得するよう、各サービスの永続カスタム指示に記載できます。
 - URL 参照を使う場合も、[電話発信の事前承認](custom-instructions.md#電話発信の事前承認)の規定本文は設定欄に直接記載します。読み込みに失敗しても制限が残るようにするためです。指示だけで発信を技術的に防げるわけではないので、不要な発信権限は無効にします。
 - このリポジトリは公開されています。個人情報、認証情報、非公開の連絡先は原本に記載しません。
 
