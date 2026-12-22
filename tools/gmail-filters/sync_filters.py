@@ -1,0 +1,166 @@
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["google-auth==2.63.7", "google-auth-oauthlib==1.6.0", "requests==2.34.2"]
+# [tool.uv]
+# exclude-newer = "2026-12-21T00:00:00Z"
+# ///
+"""Private Linux CLI for confirmed additive Gmail filter synchronization."""
+
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import secrets
+import stat
+import sys
+from collections import Counter
+
+from gmail_api import authorized
+from gmail_filters import Parser
+from safe_io import (InputError, JSON_LIMIT, parse_json, publish_outputs,
+                     read_stream_bounded, require_supported_filesystem, require_supported_platform)
+from sync_engine import apply_plan, build_plan, canonical
+from vault import normalize_domain, read_vault
+
+JOURNAL = 'gmail-filters-journal.json'
+LOCK = 'gmail-filters.lock'
+
+
+def sync_directory():
+    """Persist directory entry updates after durable journal changes."""
+    descriptor = os.open('.', os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+@contextmanager
+def locked():
+    """Validate the private Linux working directory and reject concurrent execution."""
+    import fcntl
+
+    require_supported_platform()
+    directory = os.open('.', os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        information = os.fstat(directory)
+        if information.st_uid != os.geteuid() or information.st_mode & 0o077:
+            raise InputError('UNSAFE_WORK_DIRECTORY')
+        require_supported_filesystem(directory)
+    finally:
+        os.close(directory)
+    descriptor = os.open(LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        information = os.fstat(descriptor)
+        if not stat.S_ISREG(information.st_mode) or information.st_uid != os.geteuid() or information.st_mode & 0o077:
+            raise InputError('UNSAFE_LOCK')
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise InputError('LOCKED') from None
+        yield
+    finally:
+        os.close(descriptor)
+
+
+class Store:
+    """Persist one owner-only pending operation in fixed working-directory paths."""
+
+    def read(self):
+        """Read an existing private regular journal without following symlinks."""
+        try:
+            descriptor = os.open(JOURNAL, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            return None
+        with os.fdopen(descriptor, 'rb') as stream:
+            information = os.fstat(stream.fileno())
+            if not stat.S_ISREG(information.st_mode) or information.st_uid != os.geteuid() or information.st_mode & 0o077:
+                raise InputError('UNSAFE_JOURNAL')
+            return parse_json(read_stream_bounded(stream, JSON_LIMIT))
+
+    def write(self, journal):
+        """Publish or atomically replace only the verified fixed journal, then fsync."""
+        existing = self.read()
+        if existing is None:
+            publish_outputs([(JOURNAL, canonical(journal).encode())])
+        else:
+            temporary = 'gmail-filters-journal-' + secrets.token_hex(8) + '.json'
+            publish_outputs([(temporary, canonical(journal).encode())])
+            os.replace(temporary, JOURNAL)
+            sync_directory()
+
+    def clear(self):
+        """Remove the verified journal after confirmed recovery or successful creation."""
+        if self.read() is not None:
+            os.unlink(JOURNAL)
+            sync_directory()
+
+    def backup(self, snapshot):
+        """Write a fresh private backup before any authorized mutation."""
+        publish_outputs([('gmail-filters-backup-' + secrets.token_hex(8) + '.json',
+                          canonical(snapshot).encode())])
+
+
+def progress(completed, total):
+    """Print only completed and total operation counts on one terminal line."""
+    print(f'\r{completed}/{total}', end='\n' if completed == total else '', file=sys.stderr)
+
+
+def main(arguments=None):
+    """Contain every input and runtime exception before sensitive values can escape."""
+    try:
+        parser = Parser()
+        parser.add_argument('command', choices=('plan', 'apply'))
+        for option in ('domain', 'client-secret', 'report'):
+            parser.add_argument('--' + option, required=True)
+        parser.add_argument('--confirm')
+        parsed = parser.parse_args(arguments)
+        domain = normalize_domain(parsed.domain)
+        if Path(parsed.report).name != parsed.report or parsed.report in (JOURNAL, LOCK):
+            raise InputError('INVALID_OUTPUT_PATH')
+        with locked():
+            store = Store()
+            journal = store.read()
+            collected, organizations = read_vault(parse_json(read_stream_bounded(sys.stdin.buffer, JSON_LIMIT)), domain)
+            with authorized(parsed.client_secret) as connection:
+                filters = connection.list_filters()
+                if journal and journal.get('new_id') and not any(item['id'] == journal['new_id'] for item in filters):
+                    saved = connection.get_filter(journal['new_id'])
+                    if saved is not None:
+                        filters.append(saved)
+                candidate = build_plan(connection.primary_address(), domain, filters,
+                                       connection.list_labels(), collected, journal)
+                report = {'plan': candidate, 'sources': collected, 'organizations': organizations,
+                          'unconfigured': [row for row in candidate['decisions'] if row[2] in ('UNSET', 'REFERENCED')],
+                          'changes': [{'before': operation.get('old'), 'after': operation.get('body'),
+                                       'new_label': operation.get('name')} for operation in candidate['operations']]}
+                publish_outputs([(parsed.report, canonical(report).encode())])
+                print(candidate['status'], 'operations=' + str(len(candidate['operations'])))
+                for code, count in sorted(Counter(row[2] for row in candidate['decisions']).items()):
+                    print(code, count)
+                for identifier in candidate['ids']:
+                    print('FILTER_ID', identifier)
+                print('PLAN', candidate['confirmation'])
+                failures = {'DUPLICATE', 'CONFLICT', 'AMBIGUOUS_LABEL', 'UNSUPPORTED_FILTER', 'INVALID_VALUE', 'NO_ADDRESS'}
+                if parsed.command == 'plan':
+                    return int(bool(journal) or candidate['status'] != 'PLANNED' or
+                               any(row[2] in failures for row in candidate['decisions']))
+                result = apply_plan(connection, candidate, parsed.confirm, store, progress)
+                print(result)
+                return int(candidate['status'] not in ('PLANNED', 'RECOVERY') or
+                           result not in ('APPLIED', 'RECOVERED', 'PLANNED') or
+                           any(row[2] in failures for row in candidate['decisions']))
+    except InputError as error:
+        print(str(error), file=sys.stderr)
+        for identifier in getattr(error, 'filter_ids', []):
+            print('FILTER_ID', identifier, file=sys.stderr)
+        if str(error) in ('MISMATCH', 'NORMALIZED_BY_GMAIL', 'UNKNOWN_CREATION', 'ACCOUNT_CHANGED'):
+            return 1
+    except KeyboardInterrupt:
+        print('INTERRUPTED', file=sys.stderr)
+    except Exception:
+        print('INTERNAL_ERROR', file=sys.stderr)
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())
