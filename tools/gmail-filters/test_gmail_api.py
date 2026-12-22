@@ -108,6 +108,36 @@ class TransportTests(unittest.TestCase):
             with self.assertRaisesRegex(InputError, '^UNSAFE_CLIENT$'):
                 gmail_api.client_configuration('client.json')
 
+    @unittest.skipUnless(sys.platform == 'linux', 'Requires Linux open flags')
+    def test_unreadable_client_directory_is_unsafe(self):
+        """Map a denied parent-directory open after a successful file open to the unsafe-client code."""
+        real_open = os.open
+
+        def deny_directory(path, flags, *arguments, **options):
+            """Refuse only the parent-directory open and delegate every other open."""
+            if flags & os.O_DIRECTORY:
+                raise PermissionError('private directory')
+            return real_open(path, flags, *arguments, **options)
+
+        with tempfile.TemporaryDirectory() as directory:
+            client = Path(directory) / 'client.json'
+            client.write_text('{}')
+            client.chmod(0o600)
+            with patch.object(gmail_api.os, 'open', side_effect=deny_directory):
+                with self.assertRaisesRegex(InputError, '^UNSAFE_CLIENT$'):
+                    gmail_api.client_configuration(str(client))
+
+    @unittest.skipUnless(sys.platform == 'linux', 'Requires Linux open flags')
+    def test_non_object_client_json_is_invalid(self):
+        """Reject valid JSON whose root or installed section is not an object without an unexpected exception."""
+        for content in ('[]', 'null', '"text"', '{"installed": null}', '{"installed": []}'):
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as directory:
+                client = Path(directory) / 'client.json'
+                client.write_text(content)
+                client.chmod(0o600)
+                with self.assertRaisesRegex(InputError, '^INVALID_CLIENT$'):
+                    gmail_api.client_configuration(str(client))
+
 
 class TokenCacheTests(unittest.TestCase):
     """Exercise synthetic cache data without Google packages or network calls."""

@@ -32,7 +32,10 @@ def client_configuration(path):
         information = os.fstat(descriptor)
         if not stat.S_ISREG(information.st_mode) or information.st_uid != os.geteuid() or information.st_mode & 0o077:
             raise InputError('UNSAFE_CLIENT')
-        parent = os.open(os.path.dirname(resolved), os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            parent = os.open(os.path.dirname(resolved), os.O_RDONLY | os.O_DIRECTORY)
+        except OSError:
+            raise InputError('UNSAFE_CLIENT') from None
         try:
             require_supported_filesystem(parent)
         finally:
@@ -41,7 +44,9 @@ def client_configuration(path):
             configuration = parse_json(stream.read(65537))
     finally:
         os.close(descriptor)
-    installed = configuration.get('installed', {})
+    installed = configuration.get('installed') if isinstance(configuration, dict) else None
+    if not isinstance(installed, dict):
+        raise InputError('INVALID_CLIENT')
     if installed.get('auth_uri') != 'https://accounts.google.com/o/oauth2/auth' or installed.get('token_uri') != 'https://oauth2.googleapis.com/token':
         raise InputError('INVALID_CLIENT')
     if not installed.get('client_id') or not installed.get('client_secret'):
