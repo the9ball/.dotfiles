@@ -319,6 +319,21 @@ class ApplyTests(unittest.TestCase):
         self.assertTrue(equivalent(connection.filters[0], expected))
         self.assertEqual(candidate(connection, collected)['operations'], [])
 
+    def test_apply_reports_an_unrelated_loss(self):
+        """Report a mismatch when another filter disappears during a normal apply."""
+        other = {'id': 'other', 'criteria': {'query': 'from:(other@example.com)'}, 'action': OLD['action']}
+        connection, store = FakeConnection([OLD, other]), MemoryStore()
+        planned = candidate(connection)
+        delete = connection.delete_filter
+
+        def delete_both(identifier):
+            """Delete the requested filter and lose an unrelated one at the same time."""
+            delete(identifier)
+            connection.filters = [item for item in connection.filters if item['id'] != 'other']
+
+        connection.delete_filter = delete_both
+        self.assertEqual(apply_plan(connection, planned, planned['confirmation'], store, ignore_progress), 'MISMATCH')
+
     def test_confirmed_recovery(self):
         """Delete only the old filter after confirming a pending completed creation."""
         connection, store = FakeConnection([OLD, NEW]), MemoryStore()
@@ -330,6 +345,107 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(apply_plan(connection, planned, planned['confirmation'], store, ignore_progress), 'RECOVERED')
         self.assertEqual(connection.writes, ['delete'])
         self.assertIsNone(store.journal)
+
+
+class RecoveryVerificationTests(unittest.TestCase):
+    """Require the operation-specific final state before a journal is cleared."""
+
+    # filters at planning time and the recovery operation they produce
+    CASES = [('clear', [NEW]), ('clear', [OLD]), ('discard', []), ('delete_old', [OLD, NEW])]
+    OTHER = {'id': 'other', 'criteria': {'query': 'from:(other@example.com)'}, 'action': OLD['action']}
+
+    def planned(self, kind, filters, **journal_changes):
+        """Plan recovery with one unrelated filter present and check the selected operation."""
+        journal = RecoveryTests().journal() | {'before_ids': ['old', 'other']} | journal_changes
+        connection, store = FakeConnection(filters + [self.OTHER]), MemoryStore()
+        store.write(journal)
+        planned = candidate(connection, {}, journal)
+        self.assertEqual([operation['kind'] for operation in planned['operations']], [kind])
+        return connection, store, planned
+
+    def apply(self, connection, store, planned):
+        """Apply the confirmed plan and return its result with the reported progress."""
+        reported = []
+        result = apply_plan(connection, planned, planned['confirmation'], store,
+                            lambda completed, total: reported.append((completed, total)))
+        return result, reported
+
+    def test_expected_states_recover(self):
+        """Clear the journal when only the planned change, if any, happened."""
+        for kind, filters in self.CASES:
+            with self.subTest(kind=kind, filters=len(filters)):
+                connection, store, planned = self.planned(kind, filters)
+                self.assertEqual(self.apply(connection, store, planned), ('RECOVERED', [(1, 1)]))
+                self.assertIsNone(store.journal)
+                self.assertEqual(connection.writes, ['delete'] if kind == 'delete_old' else [])
+                remaining = [item for item in filters if kind != 'delete_old' or item['id'] != 'old']
+                self.assertEqual(connection.filters, remaining + [self.OTHER])
+
+    def test_unexpected_states_keep_the_journal(self):
+        """Report a mismatch when a filter appears, disappears or changes after planning."""
+        changed = self.OTHER | {'criteria': {'query': 'from:(changed@example.com)'}}
+        appeared = NEW | {'id': 'late', 'criteria': {'query': 'subject:(late)'}}
+        states = {'appeared': lambda filters: filters + [appeared],
+                  'disappeared': lambda filters: [item for item in filters if item['id'] != 'other'],
+                  'changed': lambda filters: [changed if item['id'] == 'other' else item for item in filters]}
+        for kind, filters in self.CASES:
+            for name, change in states.items():
+                with self.subTest(kind=kind, filters=len(filters), state=name):
+                    connection, store, planned = self.planned(kind, filters)
+                    connection.filters = change(connection.filters)
+                    self.assertEqual(self.apply(connection, store, planned), ('MISMATCH', []))
+                    self.assertIsNotNone(store.journal)
+
+    def test_late_creation_keeps_the_journal(self):
+        """Keep the journal if the uncertain creation completes just before it would be cleared."""
+        connection, store, planned = self.planned('clear', [OLD])
+        connection.filters.append(deepcopy(NEW))
+        self.assertEqual(self.apply(connection, store, planned), ('MISMATCH', []))
+        self.assertIsNotNone(store.journal)
+
+    def test_deletion_that_removes_another_filter_is_a_mismatch(self):
+        """Distinguish the planned deletion from the loss of any other filter during it."""
+        connection, store, planned = self.planned('delete_old', [OLD, NEW])
+        delete = connection.delete_filter
+
+        def delete_both(identifier):
+            """Delete the requested filter and lose an unrelated one at the same time."""
+            delete(identifier)
+            connection.filters = [item for item in connection.filters if item['id'] != 'other']
+
+        connection.delete_filter = delete_both
+        self.assertEqual(self.apply(connection, store, planned), ('MISMATCH', []))
+        self.assertIsNotNone(store.journal)
+
+    def test_known_listed_creation_is_counted_once(self):
+        """Recover when the created filter is both recorded in the journal and listed."""
+        connection, store, planned = self.planned('delete_old', [OLD, NEW], new_id='new')
+        self.assertEqual(self.apply(connection, store, planned), ('RECOVERED', [(1, 1)]))
+        self.assertIsNone(store.journal)
+
+    def test_comparison_counts_identical_filters(self):
+        """Distinguish one filter from two filters with the same contents."""
+        self.assertFalse(sync_engine.same_filters([OLD, OLD | {'id': 'copy'}], [OLD]))
+        self.assertTrue(sync_engine.same_filters([OLD, NEW], [NEW, OLD | {'id': 'recreated'}]))
+
+    def test_known_creation_missing_from_the_list(self):
+        """Accept a created filter readable by ID but not listed, and reject one that is gone."""
+        for readable, expected in ((True, 'RECOVERED'), (False, 'MISMATCH')):
+            with self.subTest(readable=readable):
+                connection, store, planned = self.planned('delete_old', [OLD, NEW], new_id='new')
+                listed = connection.list_filters
+                connection.list_filters = lambda: [item for item in listed() if item['id'] != 'new']
+                if not readable:
+                    delete = connection.delete_filter
+
+                    def delete_with_new(identifier):
+                        """Delete the requested filter and lose the created one."""
+                        delete(identifier)
+                        connection.filters = [item for item in connection.filters if item['id'] != 'new']
+
+                    connection.delete_filter = delete_with_new
+                self.assertEqual(self.apply(connection, store, planned)[0], expected)
+                self.assertEqual(store.journal is None, readable)
 
 
 class RecoveryTests(unittest.TestCase):

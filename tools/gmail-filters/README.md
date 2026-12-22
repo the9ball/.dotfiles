@@ -1,8 +1,8 @@
 # Gmail filter additions
 
-This candidate is for Linux (including WSL2), Python 3.12 or newer, uv, and the
+These tools run on Linux (including WSL2) with Python 3.12 or newer, uv, and the
 Bitwarden CLI (`bw`); the repository's `aqua.yaml` installs `uv` and `bw`.
-It adds addresses from Bitwarden `gmail-label` specifications to existing filters.
+`sync_filters.py` adds addresses from Bitwarden `gmail-label` specifications to existing filters.
 It does not remove addresses. Forwarding filters are blocked.
 
 For `sync_filters.py`, read the shared [gmail-label format](#gmail-label-の書き方)
@@ -51,6 +51,10 @@ Both commands use the fixed `gmail-filters-journal.json` path.
 An uncertain creation leaves a journal. Run plan to obtain recovery operations;
 only `apply --confirm` can perform them. Recovery may delete the old filter, clear
 the journal, or discard the journal without Gmail writes after external changes.
+Recovery then compares every Gmail filter with the state expected for that
+operation: unchanged since planning when only the journal is cleared or discarded,
+or without exactly the old filter after a deletion. Any other state reports
+MISMATCH and keeps the journal; run plan again.
 The private report retains the original contents for manual repair. WAIT_RETRY
 requires waiting at least 600 seconds after an unidentified creation request.
 This interval is adjustable in `sync_engine.RETRY_SECONDS` and is not empirically
@@ -118,6 +122,15 @@ OAuth client and download its JSON into the private WSL working directory, then 
 `chmod 600 client.json` (using your downloaded filename). WSL requires `uv`; the
 first run downloads the pinned packages. Test-mode refresh-token expiry is
 irrelevant here because refresh tokens are never saved or used.
+
+Because the app stays in testing, Google may show a warning that it has not
+verified the app. Continue only when the page shows the app name and the account
+you configured yourself and you opened the URL printed by this tool: choose the
+advanced or continue option, then grant both requested permissions. Otherwise
+close the page. If a permission is left unchecked, the tool attempts to revoke
+the token it received and stops with `AUTHORIZATION_FAILED`; nothing is saved.
+If that revocation fails, the unsaved token expires in about one hour. You can
+also remove the app's access in your Google Account settings.
 
 ## gmail-label の書き方
 
@@ -207,7 +220,7 @@ creation or a failure after a completed operation).
 | --- | --- | --- | --- | --- | --- |
 | `PLANNED` | Plan constructed; apply also prints this before execution, and as its result when no operations remain. | Both | 0/1* | Existing only | Inspect counts or report; apply with the matching PLAN value or answer the terminal prompt. |
 | `RECOVERY` | Pending journal has a safe recovery operation. | Both | Plan 1; apply 0/1* | Yes until recovery completes | Inspect recovery report, then run apply with `--confirm` (no terminal prompt); do not remove the journal manually. |
-| `RECOVERED` | Recovery operations completed and journal cleared. | Apply | 0 for RECOVERY candidate; 1 for EXTERNAL_CHANGE candidate* | No at this point | Inspect report and original backup; plan again with a fresh report. |
+| `RECOVERED` | Recovery operation completed, all filters matched its expected state, and journal cleared. | Apply | 0 for RECOVERY candidate; 1 for EXTERNAL_CHANGE candidate* | No at this point | Inspect report and original backup; plan again with a fresh report. |
 | `APPLIED` | Operations completed and final filter multiset matched. | Apply | 0 for PLANNED candidate; 1 for DUPLICATE candidate or failed decisions* | No at this point | Inspect result, then plan again; resolve any remaining failure decisions. |
 | `PLAN_CHANGED` | Confirmation differs from current snapshot, or is missing where the terminal prompt is not offered; no operations applied. | Apply | 1 | Existing only | Run plan with a fresh report; inspect and use its full confirmation value. |
 | `CANCELLED` | The terminal prompt received an answer other than `y`/`yes`, or EOF; no backup, journal or Gmail write. | Apply | 1 | Existing only | Rerun apply when ready, or use plan and `--confirm`. |
@@ -217,7 +230,7 @@ creation or a failure after a completed operation).
 | `WAIT_RETRY` | Creation outcome unknown and retry interval has not elapsed. | Both | 1* | Yes | Do not retry creation; wait until 600 seconds after request, then plan again. |
 | `UNKNOWN_CREATION` | Unexpected new filter IDs or creation returned no usable ID. | Both | 1* | Yes | Inspect reported IDs and report; remove only confirmed extra filters, then plan recovery. |
 | `NORMALIZED_BY_GMAIL` | Returned or saved filter differs from expected contents. | Both | 1* | Yes | Inspect report and IDs; delete the reported new filter after confirming its identity, then plan recovery. |
-| `MISMATCH` | Required filter changed/disappeared, label creation was not uniquely verified, or final multiset differs. | Apply | 1 | May remain | Stop; inspect backup/report and journal. Plan recovery before further writes. |
+| `MISMATCH` | Required filter changed/disappeared, label creation was not uniquely verified, or the final filters differ from the expected state (including recovery). | Apply | 1 | May remain | Stop; inspect backup/report and journal. Plan recovery before further writes. |
 | `ACCOUNT_CHANGED` | Authorized primary address differs from journal account. | Both | 1 | Yes | Stop; use the original account for journal recovery. Do not discard it to bypass the check. |
 | `ACCOUNT_UNCONFIRMED` | Exactly one primary send-as identity could not be established. | Both | 2 | Existing only | Check the intended account's primary identity; stop until it is unambiguous. |
 | `ADDED` | Recipient addition to an existing filter planned. | Both | 0/1* | Existing only | Inspect before/after contents before confirming apply. |
@@ -259,7 +272,7 @@ creation or a failure after a completed operation).
 | `CLIENT_NOT_FOUND` | The `--client-secret` path, resolved from the current working directory when relative, does not exist. | Both | 2 | Existing only | Run from the private working directory or give the correct path to the Desktop client JSON. |
 | `UNSAFE_CLIENT` | OAuth JSON is not private/owned/regular, it or its directory cannot be opened, or it is under /mnt/c. | Both | 2 | Existing only | Use the intended Desktop client JSON, mode 600, in private Linux storage. |
 | `INVALID_CLIENT` | OAuth JSON is not a desktop-client object or lacks required fields or expected Google endpoints. | Both | 2 | Existing only | Obtain the correct Desktop app client JSON; do not edit endpoints to bypass validation. |
-| `AUTHORIZATION_FAILED` | OAuth flow/session setup failed. | Both | 2 | Existing only | Check the configured client/test user and retry authorization only when ready; preserve pending journal. |
+| `AUTHORIZATION_FAILED` | OAuth flow/session setup failed, or a requested permission was not granted. | Both | 2 | Existing only | Check the configured client/test user and retry authorization only when ready; preserve pending journal. |
 | `AUTHORIZATION_COMPLETE` | Browser callback success-page message; not proof that operations completed. | Both (browser) | 0/1/2* | May remain | Return to terminal and inspect its final status/exit before deciding next steps. |
 | `UNSAFE_TOKEN_CACHE` | Cache path, ownership, permissions, filesystem or collision checks failed; no authorization or cache change occurs. | Cache | 2 | Existing only | Use a supported Linux location, a permitted name and private owned file; resolve collisions before retrying. |
 | `INVALID_TOKEN_CACHE` | Cache JSON, size or exact access-token schema is invalid; the file is left intact. | Cache | 2 | Existing only | Inspect the cache privately; preserve it for investigation and choose a new safe cache path to authorize again. |

@@ -36,10 +36,16 @@ class ReviewCorrections(unittest.TestCase):
             if module == 'safe_io':
                 tree.body = [node for node in tree.body if not (
                     isinstance(node, ast.FunctionDef) and node.name == 'read_bounded')]
-            codes.update(node.value for node in ast.walk(tree)
-                         if isinstance(node, ast.Constant) and isinstance(node.value, str)
-                         and re.fullmatch(r'[A-Z][A-Z_]+', node.value))
-        codes -= non_codes
+            found = {node.value for node in ast.walk(tree)
+                     if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                     and re.fullmatch(r'[A-Z][A-Z_]+', node.value)} - non_codes
+            # Each module defines codes, so an empty result means that the extraction is broken.
+            self.assertTrue(found, module)
+            codes |= found
+        # Known codes guard against an extraction that finds only some of them.
+        for code in ('APPLIED', 'RECOVERED', 'MISMATCH', 'CLIENT_NOT_FOUND', 'AUTHORIZATION_FAILED',
+                     'UNSAFE_TOKEN_CACHE', 'NO_ADDRESS', 'INVALID_VALUE', 'SELF_CHECK_FAILED', 'INTERNAL_ERROR'):
+            self.assertIn(code, codes)
         table = (root / 'README.md').read_text(encoding='utf-8').split(
             '## API-tool code reference', 1)[1].split('\n## ', 1)[0]
         documented = set(re.findall(r'^\| `([A-Z_]+)` \|', table, re.MULTILINE))
