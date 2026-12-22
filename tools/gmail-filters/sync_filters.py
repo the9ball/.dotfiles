@@ -100,6 +100,43 @@ class Store:
                           canonical(snapshot).encode())])
 
 
+ANSWER_LIMIT = 256
+PROMPT_BLOCKERS = {'DUPLICATE', 'CONFLICT', 'AMBIGUOUS_LABEL', 'UNSUPPORTED_FILTER', 'INVALID_VALUE'}
+
+
+def open_terminal():
+    """Open the controlling terminal, which stays separate from the vault JSON on standard input."""
+    return os.open('/dev/tty', os.O_RDWR | os.O_NOCTTY)
+
+
+def confirm_on_terminal(operation_count):
+    """Ask on the controlling terminal and return True only for an explicit yes answer."""
+    if not sys.stdout.isatty():
+        raise InputError('CONFIRM_REQUIRED')
+    try:
+        import termios
+
+        sys.stdout.flush()
+        descriptor = open_terminal()
+    except Exception:
+        raise InputError('CONFIRM_REQUIRED') from None
+    try:
+        termios.tcflush(descriptor, termios.TCIFLUSH)
+        os.write(descriptor, f'APPLY operations={operation_count}? [y/N]: '.encode())
+        answer = os.read(descriptor, ANSWER_LIMIT + 1)
+        termios.tcflush(descriptor, termios.TCIFLUSH)
+    except Exception:
+        raise InputError('CONFIRM_REQUIRED') from None
+    finally:
+        os.close(descriptor)
+    # A canonical terminal returns one line per read; a line without its newline here is
+    # unterminated or longer than the limit, so it cancels instead of being judged by a fragment.
+    line, newline, _ = answer.partition(b'\n')
+    if not newline:
+        return False
+    return line.decode('utf-8', 'replace').strip().lower() in ('y', 'yes')
+
+
 def progress(completed, total):
     """Print only completed and total operation counts on one terminal line."""
     print(f'\r{completed}/{total}', end='\n' if completed == total else '', file=sys.stderr)
@@ -154,7 +191,14 @@ def main(arguments=None):
                 if parsed.command == 'plan':
                     return int(bool(journal) or candidate['status'] != 'PLANNED' or
                                any(row[2] in failures for row in candidate['decisions']))
-                result = apply_plan(connection, candidate, parsed.confirm, store, progress)
+                confirmation = parsed.confirm
+                if confirmation is None and candidate['status'] == 'PLANNED' and not any(
+                        row[2] in PROMPT_BLOCKERS for row in candidate['decisions']):
+                    if candidate['operations'] and not confirm_on_terminal(len(candidate['operations'])):
+                        print('CANCELLED')
+                        return 1
+                    confirmation = candidate['confirmation']
+                result = apply_plan(connection, candidate, confirmation, store, progress)
                 print(result)
                 return int(candidate['status'] not in ('PLANNED', 'RECOVERY') or
                            result not in ('APPLIED', 'RECOVERED', 'PLANNED') or
