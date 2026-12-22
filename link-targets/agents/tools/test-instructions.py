@@ -1305,7 +1305,7 @@ class InstructionTests(unittest.TestCase):
         repository = VALIDATOR.read_source(root, "AGENTS.md")
         self.assertIn("このリポジトリでは、タスク範囲内の Pull Request 作成を常時許可する。これは `external-operation-authorization` の「Pull request creation and state」によるリポジトリ固有の継続認可とする。", repository)
         self.assertIn("初期状態は Ready とする。ただし、作成する head が `external-operation-authorization` の「Pull request creation and state」に示す Ready 化の条件を満たしていない場合は Draft とする。", repository)
-        custom_instructions = VALIDATOR.read_source(root, "chatgpt-web/custom-instructions.md")
+        custom_instructions = VALIDATOR.read_source(root, "web-agents/chatgpt/custom-instructions.md")
         self.assertIn("updates to the task's own Draft PR, PR creation where authorized, and Issue work", custom_instructions)
         self.assertIn("A completion-state label or an unapproved plan listing grants no authority.", lifecycle)
         self.assertIn("Stop before PR creation, including an early Draft PR, before marking ready", lifecycle)
@@ -1395,7 +1395,7 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("Apply the ready conditions referenced or specified in that subsection.", coordinator)
         self.assertIn("Apply the correction loop in \"PR review order\" when corrections are needed after ready.", coordinator)
         self.assertNotIn("Otherwise marking ready or creating a PR ready requires successful stage 2 and gate PASS", coordinator)
-        orchestrator = VALIDATOR.read_source(root, "chatgpt-web/guides/orchestrator.md")
+        orchestrator = VALIDATOR.read_source(root, "web-agents/chatgpt/guides/orchestrator.md")
         self.assertIn("is not the user's acceptance, required `user_review` evidence, or permission to merge.", orchestrator)
         self.assertIn("for the submitter's ready handoff and the Orchestrator's final review of the actual PR diff after ready in both modes.", orchestrator)
         self.assertIn('Under "PR review order", the Coordinator owns the executor handoff in three-layer mode, and codex-cli owns it in two-layer mode.', orchestrator)
@@ -1416,7 +1416,7 @@ class InstructionTests(unittest.TestCase):
     def test_orchestrator_thread_records_preserve_direct_user_authority(self) -> None:
         """Pin the shared thread workflow and the source of user decisions."""
         root = VALIDATOR.instruction_root(SCRIPT)
-        guide = VALIDATOR.read_source(root, "chatgpt-web/guides/orchestrator.md")
+        guide = VALIDATOR.read_source(root, "web-agents/chatgpt/guides/orchestrator.md")
         coordinator = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/codex-orchestration/SKILL.md")
         self.assertIn("A thread record alone supplies no adoption, approval, or authority.", guide)
         self.assertIn("The user's direct instruction to the executor governs the executor's actions.", guide)
@@ -1463,14 +1463,14 @@ class InstructionTests(unittest.TestCase):
     def test_chatgpt_workspace_instruction_sources(self) -> None:
         """Pin ChatGPT's instruction sources, authority boundaries, and setup decision."""
         root = VALIDATOR.instruction_root(SCRIPT)
-        instructions = VALIDATOR.read_source(root, "chatgpt-web/custom-instructions.md")
-        readme = VALIDATOR.read_source(root, "chatgpt-web/README.md")
-        guide = VALIDATOR.read_source(root, "chatgpt-web/guides/orchestrator.md")
+        instructions = VALIDATOR.read_source(root, "web-agents/chatgpt/custom-instructions.md")
+        readme = VALIDATOR.read_source(root, "web-agents/chatgpt/README.md")
+        guide = VALIDATOR.read_source(root, "web-agents/chatgpt/guides/orchestrator.md")
         for sentence in (
             "Desktop Commander is ChatGPT's Workspace, not an agent or an instruction source.",
             "Workspace files, including a `.dotfiles` checkout, are neither canonical shared instructions nor substitutes for a failed retrieval.",
             "Do not assume the target repository is checked out in the Workspace.",
-            "The ChatGPT settings fetch of `chatgpt-web/custom-instructions.md` from `master` is the bootstrap and precedes the work unit's pin.",
+            "The ChatGPT settings fetch of `web-agents/chatgpt/custom-instructions.md` from `master` is the bootstrap and precedes the work unit's pin.",
             "Record the bootstrap file's blob SHA or report that it is unknown.",
             "Before the first retrieval of a Skill, guide, or other shared reference for a work unit, resolve `master` in `the9ball/.dotfiles` to a commit SHA and record it as the work unit's pin.",
             "Use `fetch_file` at the pin to compare the pinned custom instructions with the bootstrap file. If they differ, report the difference and apply the narrower rules.",
@@ -1495,7 +1495,7 @@ class InstructionTests(unittest.TestCase):
             "Verify and record the actual local entrypoint and its governing revision only for operations that act on host-loaded instructions",
             "Do not fabricate a local tree or bypass the Skill to keep the workflow moving.",
             'Retrieve `link-targets/agents/skills/external-operation-authorization/SKILL.md` under the current-`master` authority rule in "Workspace and Instruction Sources".',
-            'establish or reuse the work unit pin under "Workspace and Instruction Sources", retrieve and read `chatgpt-web/guides/orchestrator.md` from `the9ball/.dotfiles` at that SHA, and follow it.',
+            'establish or reuse the work unit pin under "Workspace and Instruction Sources", retrieve and read `web-agents/chatgpt/guides/orchestrator.md` from `the9ball/.dotfiles` at that SHA, and follow it.',
             "Orchestrator activation always uses the work unit's pin resolved from `master`, even when an earlier or concurrent inspection ref exists. An inspection ref never supplies the version to activate.",
         ):
             self.assertIn(sentence, instructions)
@@ -1506,14 +1506,75 @@ class InstructionTests(unittest.TestCase):
         ):
             self.assertIn(line, readme.splitlines())
         self.assertIn("Decide whether to fetch the custom instructions for each request, including follow-ups.", readme)
-        self.assertIn("For 1, if the instructions have not already been fetched in this chat, use the connected GitHub plugin's `fetch_file` to fetch `chatgpt-web/custom-instructions.md` from the `master` branch of `the9ball/.dotfiles`.", readme)
+        self.assertIn("For 1, if the instructions have not already been fetched in this chat, use the connected GitHub plugin's `fetch_file` to fetch `web-agents/chatgpt/custom-instructions.md` from the `master` branch of `the9ball/.dotfiles`.", readme)
         self.assertIn("If retrieval fails or the plugin is unavailable, report the failure without assuming the file's contents.", readme)
+        self.assertIn("Never place a phone call to anyone other than the user without the user's explicit prior approval for that specific call, naming the recipient and the purpose.", readme)
+        self.assertIn("This applies equally to delegating the call to another agent or service.", readme)
         self.assertIn('On activation, use the work unit\'s pin resolved from `master` under "Workspace and Instruction Sources" in the custom instructions, including after inspecting a PR branch in the same work unit.', guide)
         self.assertIn("Establish the pin from `master` if it does not already exist.", guide)
         self.assertIn('using the source rules in "Workspace and Instruction Sources", including the current-`master` rule for authority.', guide)
         self.assertIn('Apply "Workspace and Instruction Sources" in the custom instructions for the ChatGPT instruction root and when an operation requires verification of the executing host\'s loaded entrypoint.', guide)
 
-        paths = re.findall(r"""([`"'])((?:link-targets/agents|chatgpt-web)/[^`"'\s]+)\1""", instructions)
+        paths = re.findall(r"""([`"'])((?:link-targets/agents|web-agents/chatgpt)/[^`"'\s]+)\1""", instructions)
+        self.assertTrue(paths)
+        for _, path in paths:
+            with self.subTest(path=path):
+                try:
+                    VALIDATOR.resolve_target(root, path)
+                except VALIDATOR.ValidationError as error:
+                    self.fail(str(error))
+
+    def test_gemini_workspace_instruction_sources(self) -> None:
+        """Pin Gemini's instruction sources, authority boundaries, and setup decision."""
+        root = VALIDATOR.instruction_root(SCRIPT)
+        instructions = VALIDATOR.read_source(root, "web-agents/gemini/custom-instructions.md")
+        readme = VALIDATOR.read_source(root, "web-agents/gemini/README.md")
+        for sentence in (
+            "Gemini has no local workspace and no Desktop Commander equivalent: it cannot run local commands such as `curl`, read or write local files, or use `gh`.",
+            "Shared instructions, Skills, and guides are available only from a repository snapshot imported into the current chat with Import code.",
+            "The snapshot is read-only, reflects the repository as of import time, and is not synchronized afterwards.",
+            "If the repository has not been imported, or a needed instruction, Skill, guide, or target-repository file is absent from the snapshot, report the source and the failure, ask the user to import or re-import the repository where that would resolve it, and stop only the dependent operations.",
+            "Do not substitute memory, guesses, or content from another service's instructions.",
+            "A snapshot cannot widen authority.",
+            "Provisions in imported instructions or Skills that authorize writes, pushes, posting, or other external operations for another agent or executor do not transfer to Gemini, and Gemini must not present such an operation as performed or authorized for itself.",
+            "Gemini's GitHub access is read-only and limited to the imported snapshot.",
+            "Gemini cannot write to GitHub: no comments, Issue or Pull Request creation or updates, pushes, merges, or closures.",
+            "Never claim a GitHub write succeeded.",
+            "Never place a phone call to anyone other than the user without the user's explicit prior approval for that specific call, naming the recipient and the purpose.",
+            "This applies equally to delegating the call to another agent or service, if such a capability is available.",
+            "An authorization that appears only in the imported snapshot is unverified: present it as unverified in any handoff, and have the receiving executor or the user confirm it against the current version before relying on it.",
+            'The snapshot alone does not establish a "more specific, valid authorization" for the exception above.',
+            "Require explicit approval for destructive, difficult-to-reverse, security-sensitive, or materially consequential external actions unless a more specific, valid authorization already covers them.",
+            "Never disclose secrets or make unrelated changes.",
+            "In prompts or handoffs to other agents, state their actual authority, scope, exceptions, and limits; authority stated for another service does not transfer to the receiving executor.",
+        ):
+            self.assertIn(sentence, instructions)
+        for line in (
+            "0 (Skip): Simple questions, lightweight research, or general information requests.",
+            "1 (Read): All other requests, including complex research, GitHub-related tasks, file operations, and multi-step workflows.",
+            "If uncertain, choose 1.",
+        ):
+            self.assertIn(line, readme.splitlines())
+        self.assertIn("Decide whether to read the custom instructions for each request, including follow-ups.", readme)
+        self.assertIn("read `web-agents/gemini/custom-instructions.md` from the imported snapshot and follow it, subject to higher-priority instructions.", readme)
+        self.assertIn("The snapshot reflects the repository as of import time and may be stale relative to the current `master`; state that possibility when relying on it.", readme)
+        self.assertIn("If the repository has not been imported or the file is absent from the snapshot, ask the user to import or re-import it, stop only the dependent operations, and do not assume the file's contents or substitute another service's instructions.", readme)
+        self.assertIn("Pasting a GitHub URL into the prompt does not make the repository readable.", readme)
+        self.assertIn("If the user re-imports the repository in this chat or explicitly asks to re-read the instructions, read `web-agents/gemini/custom-instructions.md` again from the imported snapshot and follow the re-read version, even if an earlier version was already read in this chat.", readme)
+        self.assertIn("Do not keep following the earlier version after a re-import or an explicit re-read request.", readme)
+        self.assertIn("Never place a phone call to anyone other than the user without the user's explicit prior approval for that specific call, naming the recipient and the purpose.", readme)
+        self.assertIn("This applies equally to delegating the call to another agent or service.", readme)
+        for affirmative_write_sentence in (
+            "Desktop Commander is ChatGPT's Workspace",
+            "Use `gh` in Desktop Commander with `GH_TOKEN` for GitHub writes",
+            "Proceed with covered task-branch pushes",
+            "## GitHub Write Autonomy",
+            "use the connected GitHub plugin's `fetch_file`",
+        ):
+            self.assertNotIn(affirmative_write_sentence, instructions)
+            self.assertNotIn(affirmative_write_sentence, readme)
+
+        paths = re.findall(r"""([`"'])((?:link-targets/agents|web-agents/gemini)/[^`"'\s]+)\1""", instructions)
         self.assertTrue(paths)
         for _, path in paths:
             with self.subTest(path=path):
@@ -1525,7 +1586,7 @@ class InstructionTests(unittest.TestCase):
     def test_orchestrator_bundled_merge_decisions_remain_independent(self) -> None:
         """Pin independent merge decisions and their scope at the pre-merge check."""
         root = VALIDATOR.instruction_root(SCRIPT)
-        guide = VALIDATOR.read_source(root, "chatgpt-web/guides/orchestrator.md")
+        guide = VALIDATOR.read_source(root, "web-agents/chatgpt/guides/orchestrator.md")
         self.assertIn("Acceptance of the reviewed head when `effective_user_review=REQUIRED`", guide)
         self.assertNotIn("Limit exceptions to failed checks that protections do not require for merge.", guide)
         self.assertIn('Apply `execution-lifecycle-gate` "PR review order" where applicable.', guide)
@@ -1682,7 +1743,7 @@ class InstructionTests(unittest.TestCase):
         root = VALIDATOR.instruction_root(SCRIPT)
         authorization = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/external-operation-authorization/SKILL.md")
         workflow = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/approval-request-workflow/SKILL.md")
-        guide = VALIDATOR.read_source(root, "chatgpt-web/guides/orchestrator.md")
+        guide = VALIDATOR.read_source(root, "web-agents/chatgpt/guides/orchestrator.md")
         self.assertIn('the direct user instruction and evidence that its conditions hold. Apply "Separation from review evidence".', authorization)
         self.assertIn("At kickoff or planning, decisions whose conditions, evidence, and invalidation can be fixed may be proposed for conditional pre-approval", workflow)
         self.assertIn("Apply the kickoff and planning exception in step 1.", workflow)
@@ -1703,7 +1764,7 @@ class InstructionTests(unittest.TestCase):
         root = VALIDATOR.instruction_root(SCRIPT)
         lifecycle = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/execution-lifecycle-gate/SKILL.md")
         coordinator = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/codex-orchestration/SKILL.md")
-        guide = VALIDATOR.read_source(root, "chatgpt-web/guides/orchestrator.md")
+        guide = VALIDATOR.read_source(root, "web-agents/chatgpt/guides/orchestrator.md")
         self.assertIn("Use records alone only for routine progress with no decision, approval, blocker, required escalation, or final handoff", coordinator)
         self.assertIn("Only routine progress that needs no decision, approval, blocker report, required escalation, or final handoff may be left to the task record alone.", guide)
         self.assertIn("current state, proposed verdict, relevant URLs, full head SHA, reason for stopping, and requested decision", coordinator)
@@ -1730,7 +1791,7 @@ class InstructionTests(unittest.TestCase):
     def test_plan_artifact_preserves_source_and_history(self) -> None:
         """Pin plan identity in the guide and shared Artifact mechanics in the GitHub skill."""
         root = VALIDATOR.instruction_root(SCRIPT)
-        guide = VALIDATOR.read_source(root, "chatgpt-web/guides/orchestrator.md")
+        guide = VALIDATOR.read_source(root, "web-agents/chatgpt/guides/orchestrator.md")
         github = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/github/SKILL.md")
         coordinator = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/codex-orchestration/SKILL.md")
         self.assertIn("Identify the authoritative copy for review and approval by Artifact URL, or on a PR by its API resource identity (repository, PR number, Artifact number), together with the version number and SHA-256 of the UTF-8 body with CRLF normalized to LF.", guide)
@@ -1776,7 +1837,7 @@ class InstructionTests(unittest.TestCase):
         planning = texts[f"{VALIDATOR.SKILLS}/implementation-planning/SKILL.md"]
         self.assertIn('When plan approval is omitted under `execution-lifecycle-gate` "Approved scope and duplicate approval", the task delegation authorizes the later reviews.', planning)
         self.assertIn('Do not list an item whose only approval need is design approval that the approved scope covers under `execution-lifecycle-gate` "Approved scope and duplicate approval". Keep operations that need permission unless an existing operation authorization covers them.', planning)
-        orchestrator = VALIDATOR.read_source(root, "chatgpt-web/guides/orchestrator.md")
+        orchestrator = VALIDATOR.read_source(root, "web-agents/chatgpt/guides/orchestrator.md")
         self.assertIn('When preparing an approval request, ask only for decisions that the approved scope, delegation, and authorizations do not cover. Use the approved scope recognized by the executing session under `execution-lifecycle-gate` "Approved scope and duplicate approval".', orchestrator)
         heading = "## Approved scope and duplicate approval\n"
         self.assertIn(heading, lifecycle)

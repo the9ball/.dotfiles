@@ -13,9 +13,11 @@ Decide whether to fetch the custom instructions for each request, including foll
 1 (Fetch): All other requests, including complex research, GitHub-related tasks, file operations, and multi-step workflows.
 If uncertain, choose 1.
 
-For 1, if the instructions have not already been fetched in this chat, use the connected GitHub plugin's `fetch_file` to fetch `chatgpt-web/custom-instructions.md` from the `master` branch of `the9ball/.dotfiles`. Read and follow the file, subject to higher-priority instructions. If retrieval fails or the plugin is unavailable, report the failure without assuming the file's contents.
+For 1, if the instructions have not already been fetched in this chat, use the connected GitHub plugin's `fetch_file` to fetch `web-agents/chatgpt/custom-instructions.md` from the `master` branch of `the9ball/.dotfiles`. Read and follow the file, subject to higher-priority instructions. If retrieval fails or the plugin is unavailable, report the failure without assuming the file's contents.
 
-Reference: https://github.com/the9ball/.dotfiles/blob/master/chatgpt-web/custom-instructions.md
+Never place a phone call to anyone other than the user without the user's explicit prior approval for that specific call, naming the recipient and the purpose. This applies equally to delegating the call to another agent or service.
+
+Reference: https://github.com/the9ball/.dotfiles/blob/master/web-agents/chatgpt/custom-instructions.md
 ```
 
 ## 設定・更新手順
