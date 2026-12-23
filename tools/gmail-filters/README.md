@@ -1,6 +1,7 @@
 # Gmail filter additions
 
-These tools run on Linux (including WSL2) with Python 3.12 or newer and uv.
+These tools run on Linux (including WSL2) with Python 3.12 or newer, uv, and the
+Bitwarden CLI (`bw`); the repository's `aqua.yaml` installs `uv` and `bw`.
 `sync_filters.py` adds addresses from Bitwarden `gmail-label` specifications to existing filters.
 It does not remove addresses. Forwarding filters are blocked.
 
@@ -24,6 +25,21 @@ Read the private report and retain an independent Gmail XML export before applyi
 Repeat the command with `apply`, a fresh report filename, and `--confirm` followed
 by the full SHA-256 value printed after `PLAN`. Any snapshot change invalidates it.
 Run `plan` again after applying; successful completion should require no operations.
+
+For routine additions, run `apply` without `--confirm` instead of the two runs. It
+prints the same counts and codes, writes the report, and then asks
+`APPLY operations=N? [y/N]` on the controlling terminal (`/dev/tty`); only `y` or
+`yes` (case-insensitive) applies that same snapshot, and any other answer or EOF prints `CANCELLED`
+without writes. Input typed before the prompt is discarded. The report already exists
+when the prompt appears, so it can be read from another terminal before answering.
+The prompt appears only for a `PLANNED` candidate without `DUPLICATE`, `CONFLICT`,
+`AMBIGUOUS_LABEL`, `UNSUPPORTED_FILTER`, or `INVALID_VALUE` decisions; recovery and
+those cases still print `PLAN_CHANGED` and require `--confirm`. When the prompt
+would be offered but there are no operations, it prints the candidate status without
+asking. Only one complete answer line of at most 256 bytes counts; a longer line or
+EOF without a newline cancels. When standard output is not a terminal
+or `/dev/tty` cannot be used, it stops with `CONFIRM_REQUIRED`. Do not run it as a
+background job: reading the terminal stops it.
 Reports, backups, journals, and locks stay in the private working directory.
 
 Do not edit filters or labels in Gmail, another device, or another tool during
@@ -33,7 +49,7 @@ reported by the tool. Do not run two instances in the same directory. A fixed
 Both commands use the fixed `gmail-filters-journal.json` path.
 
 An uncertain creation leaves a journal. Run plan to obtain recovery operations;
-only confirmed apply can perform them. Recovery may delete the old filter, clear
+only `apply --confirm` can perform them. Recovery may delete the old filter, clear
 the journal, or discard the journal without Gmail writes after external changes.
 Recovery then compares every Gmail filter with the state expected for that
 operation: unchanged since planning when only the journal is cleared or discarded,
@@ -60,8 +76,9 @@ Deletion rechecks both filters, but the API has no conditional delete: concurren
 edits after those checks cannot be prevented. Real Gmail normalization, callback
 behavior in WSL, and delayed completion timing require user verification.
 
-Exit codes: 0 success; 1 requires confirmation or recovery; 2 input, authorization,
-transport, or internal failure. Public output contains only codes, counts,
+Exit codes: 0 success; 1 requires confirmation or recovery, or the prompt was declined;
+2 input, authorization, transport, or internal failure, including `CONFIRM_REQUIRED`
+when terminal confirmation is unavailable. Public output contains only codes, counts,
 confirmation values, filter IDs, and the authorization URL. All other details go
 to owner-only report files. `add_label_fields.py` retains XML input for optional
 Bitwarden field maintenance; the XML update and verify commands are removed.
@@ -201,11 +218,13 @@ creation or a failure after a completed operation).
 
 | Code | Meaning | Where | Exit | Journal | Safe next action |
 | --- | --- | --- | --- | --- | --- |
-| `PLANNED` | Plan constructed; apply also prints this before execution. | Both | 0/1* | Existing only | Inspect report; apply only with the matching PLAN value. |
-| `RECOVERY` | Pending journal has a safe recovery operation. | Both | Plan 1; apply 0/1* | Yes until recovery completes | Inspect recovery report, then confirm apply; do not remove the journal manually. |
+| `PLANNED` | Plan constructed; apply also prints this before execution, and as its result when no operations remain. | Both | 0/1* | Existing only | Inspect counts or report; apply with the matching PLAN value or answer the terminal prompt. |
+| `RECOVERY` | Pending journal has a safe recovery operation. | Both | Plan 1; apply 0/1* | Yes until recovery completes | Inspect recovery report, then run apply with `--confirm` (no terminal prompt); do not remove the journal manually. |
 | `RECOVERED` | Recovery operation completed, all filters matched its expected state, and journal cleared. | Apply | 0 for RECOVERY candidate; 1 for EXTERNAL_CHANGE candidate* | No at this point | Inspect report and original backup; plan again with a fresh report. |
 | `APPLIED` | Operations completed and final filter multiset matched. | Apply | 0 for PLANNED candidate; 1 for DUPLICATE candidate or failed decisions* | No at this point | Inspect result, then plan again; resolve any remaining failure decisions. |
-| `PLAN_CHANGED` | Confirmation missing or differs from current snapshot; no operations applied. | Apply | 1 | Existing only | Run plan with a fresh report; inspect and use its full confirmation value. |
+| `PLAN_CHANGED` | Confirmation differs from current snapshot, or is missing where the terminal prompt is not offered; no operations applied. | Apply | 1 | Existing only | Run plan with a fresh report; inspect and use its full confirmation value. |
+| `CANCELLED` | The terminal prompt received an answer other than `y`/`yes`, or EOF; no backup, journal or Gmail write. | Apply | 1 | Existing only | Rerun apply when ready, or use plan and `--confirm`. |
+| `CONFIRM_REQUIRED` | Apply without `--confirm` needs a prompt, but standard output is not a terminal or `/dev/tty` is unusable; nothing applied. | Apply | 2 | Existing only | Run in an interactive terminal without redirecting output, or use plan and `--confirm`. |
 | `DUPLICATE` | Equal or additive-overlapping filters, or multiple recovery matches. | Both | 1* | May remain | Inspect reported IDs and report; delete only confirmed extra filters, then plan again. |
 | `EXTERNAL_CHANGE` | Old filter changed, nearby replacement found, or original disappeared. | Both | 1* | Yes; discard operation may clear it on apply | Stop writes; compare backup/report with Gmail. Confirm only the proposed recovery/discard, then plan again. |
 | `WAIT_RETRY` | Creation outcome unknown and retry interval has not elapsed. | Both | 1* | Yes | Do not retry creation; wait until 600 seconds after request, then plan again. |
@@ -268,7 +287,7 @@ creation or a failure after a completed operation).
 | `INTERRUPTED` | Keyboard interruption caught by main. | Both | 2 | May remain | Stop; inspect journal and backup, then plan recovery. Do not assume no write occurred. |
 | `INTERNAL_ERROR` | Unexpected exception was redacted. | Both | 2 | May remain | Stop; report the code without private values; inspect journal/backup and plan recovery before writes. |
 | `FILTER_ID` | Associated filter identifier, printed with a status or error. | Both | 0/1/2* | May remain | Use the ID with the private report to identify the filter; do not delete blindly. |
-| `PLAN` | Full snapshot confirmation hash; printed before apply result. | Both | 0/1/2* | May remain | Retain privately; confirm only the reviewed snapshot. Replan after changes. |
+| `PLAN` | Full snapshot confirmation hash; printed before the apply prompt or result. | Both | 0/1/2* | May remain | Retain privately; confirm only the reviewed snapshot. Replan after changes. |
 
 ## Bitwarden label-field maintenance (`add_label_fields.py`)
 
