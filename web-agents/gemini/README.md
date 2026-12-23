@@ -4,9 +4,11 @@ Gemini は、フォローアップを含む依頼ごとに、[custom-instruction
 
 ## Gemini に設定するテキスト
 
-以下のコードブロックが「Instructions for Gemini」に貼り付ける設定テキストの正本です。
+以下のコードブロックが「Instructions for Gemini」に貼り付ける設定テキストの正本です。応答言語と簡潔さの指定は、カスタム指示を読み込まない依頼にも効くよう、設定テキストに直接記載します。
 
 ```text
+Respond in Japanese by default. Keep responses concise.
+
 Decide whether to read the custom instructions for each request, including follow-ups.
 
 0 (Skip): Simple questions, lightweight research, or general information requests.
