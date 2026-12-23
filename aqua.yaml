@@ -42,7 +42,7 @@ packages:
 - name: twpayne/chezmoi@v2.75.0
   tags: [ci]
 - name: nodejs/node@v26.15.1
-- name: openai/codex@rust-v0.179.0
+- name: openai/codex@rust-v0.180.0
 # kubectxを更新したら、補完スクリプトの取得元(chezmoi/.chezmoiexternal.toml)のタグとsha256も同じバージョンに揃える。
 - name: ahmetb/kubectx@v0.11.0
 # kubensも同様に、chezmoi/.chezmoiexternal.tomlの補完スクリプトのタグとsha256を揃える。
@@ -63,7 +63,7 @@ packages:
 - name: astral-sh/uv@0.14.0
 # Bitwarden CLI (bw); tools/gmail-filters reads its vault export from `bw list items`.
 - name: bitwarden/clients@cli-v2026.11.2
-- name: anthropics/claude-code@v2.1.356
+- name: anthropics/claude-code@v2.1.357
 - name: BurntSushi/ripgrep@16.0.0
 - name: bootandy/dust@v1.2.8
 - name: nektos/act@v0.2.99
