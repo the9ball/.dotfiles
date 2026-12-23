@@ -4,9 +4,11 @@ ChatGPT Web は、フォローアップを含む依頼ごとに、GitHub 上の 
 
 ## ChatGPT Web に設定するテキスト
 
-以下のコードブロックが貼り付ける設定テキストの正本です。
+以下のコードブロックが貼り付ける設定テキストの正本です。応答言語と簡潔さの指定は、カスタム指示を取得しない依頼にも効くよう、設定テキストに直接記載します。
 
 ```text
+Respond in Japanese by default. Keep responses concise.
+
 Decide whether to fetch the custom instructions for each request, including follow-ups.
 
 0 (Skip): Simple questions, lightweight research, or general information requests.
