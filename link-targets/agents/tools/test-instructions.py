@@ -1310,7 +1310,7 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("A completion-state label or an unapproved plan listing grants no authority.", lifecycle)
         self.assertIn("Stop before PR creation, including an early Draft PR, before marking ready", lifecycle)
         self.assertIn("この付与は、他者がいる場合の非 Draft PR・Ready 化に必要な「Human notifications」の付与を兼ねない。", repository)
-        self.assertIn("ユーザーだけが参加する個人リポジトリでは、ready check が成立した場合、Ready 化のための別途のユーザー認可は不要とする。他者が参加する場合は、Human notifications の付与を別途要する。", repository)
+        self.assertIn("ユーザーだけが参加する場合、現在のタスク委任の範囲内で Ready 化の条件を満たした PR の Ready 化は、`external-operation-authorization` の「Standing task authorization」に含まれ、操作ごとのユーザー認可を改めて求めない。委任の縮小・撤回、明示の禁止、停止規定は引き続き優先する。", repository)
         self.assertIn("listing them in a plan is not that authorization, except the plan carve-out", VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/implementation-planning/SKILL.md"))
         self.assertIn("in this continuation, push waits for that point despite step 13.", lifecycle)
         self.assertIn("An instruction that names PR creation, such as `PR作成まで進めて`, is an explicit user instruction for that PR creation.", lifecycle)
