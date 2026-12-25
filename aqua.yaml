@@ -63,7 +63,7 @@ packages:
 - name: astral-sh/uv@0.14.0
 # Bitwarden CLI (bw); tools/gmail-filters reads its vault export from `bw list items`.
 - name: bitwarden/clients@cli-v2026.11.2
-- name: anthropics/claude-code@v2.1.357
+- name: anthropics/claude-code@v2.1.358
 - name: BurntSushi/ripgrep@16.0.0
 - name: bootandy/dust@v1.2.8
 - name: nektos/act@v0.2.99
