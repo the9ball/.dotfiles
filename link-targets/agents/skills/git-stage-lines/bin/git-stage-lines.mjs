@@ -434,17 +434,32 @@ export function getIndexFingerprint(repositoryRoot, environment = {}) {
   return createHash("sha256").update(readFileSync(indexPath)).digest("hex");
 }
 
+function removeTemporaryDirectory(temporaryDirectory) {
+  try {
+    rmSync(temporaryDirectory, { recursive: true, force: true });
+  } catch (error) {
+    console.error(
+      `git-stage-lines: temporary directory remains at ${temporaryDirectory} and was not removed: ${error.message}`,
+    );
+  }
+}
+
 function createTemporaryIndex(repositoryRoot, environment = {}) {
   const actualIndexPath = getIndexPath(repositoryRoot, environment);
   const temporaryDirectory = mkdtempSync(join(dirname(actualIndexPath), "git-stage-lines-index-"));
   const temporaryIndexPath = join(temporaryDirectory, "index");
-  if (existsSync(actualIndexPath)) {
-    copyFileSync(actualIndexPath, temporaryIndexPath);
+  try {
+    if (existsSync(actualIndexPath)) {
+      copyFileSync(actualIndexPath, temporaryIndexPath);
+    }
+  } catch (error) {
+    removeTemporaryDirectory(temporaryDirectory);
+    throw error;
   }
   return {
     environment: { GIT_INDEX_FILE: temporaryIndexPath },
     cleanup() {
-      rmSync(temporaryDirectory, { recursive: true, force: true });
+      removeTemporaryDirectory(temporaryDirectory);
     },
   };
 }

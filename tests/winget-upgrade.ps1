@@ -90,7 +90,7 @@ function Test-WingetUpgradeCase($Case, [string] $Root, [string] $Manifest) {
         if ($verb -eq 'list') {
             $version = $Case.Installed[$scope]
             if ($Case.Phase -eq 'prepare' -and $scope -eq 'machine') {
-                $null = New-Item -ItemType Directory -Path (Join-Path $copyDirectory 'request.json.tmp')
+                $null = New-Item -ItemType Directory -Path (Join-Path $copyDirectory 'request.json')
             }
             if ($version -eq 'error') { return 9 }
             if ($version -eq 'missing') { return -1978335212 }

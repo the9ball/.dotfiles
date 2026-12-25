@@ -48,6 +48,47 @@ function Get-FontRegistryName {
     return '{0} {1} (TrueType)' -f $glyphTypeface.Win32FamilyNames[$englishCulture], $glyphTypeface.Win32FaceNames[$englishCulture]
 }
 
+function New-StagingFile {
+    <#
+    .SYNOPSIS
+    Exclusively creates a uniquely named staging file beside its destination.
+    .OUTPUTS
+    The exact staging path this call created. Only that path may be removed
+    on failure; a leftover whose ownership is unknown is never deleted.
+    #>
+    param([string]$DestinationPath)
+
+    $directory = Split-Path -Parent $DestinationPath
+    if (-not $directory) { $directory = '.' }
+    $leaf = Split-Path -Leaf $DestinationPath
+    for ($attempt = 0; $attempt -lt 100; $attempt++) {
+        $candidate = Join-Path $directory "$leaf.$([guid]::NewGuid().ToString('N')).new"
+        try {
+            $stream = [IO.File]::Open($candidate, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            $stream.Dispose()
+            return $candidate
+        } catch [IO.IOException] {
+            if (-not (Test-Path -LiteralPath $candidate)) { throw }
+        }
+    }
+    throw "Could not create a unique staging file beside $DestinationPath"
+}
+
+function Remove-StagingFile {
+    <#
+    .SYNOPSIS
+    Removes exactly the staging file this run created, reporting any leftover.
+    #>
+    param([string]$StagingPath)
+
+    if (-not (Test-Path -LiteralPath $StagingPath -PathType Leaf)) { return }
+    try {
+        Remove-Item -LiteralPath $StagingPath -Force -ErrorAction Stop
+    } catch {
+        Write-Warning "Staging file remains at $StagingPath and was not removed: $_"
+    }
+}
+
 function Install-FontFile {
     <#
     .SYNOPSIS
@@ -70,9 +111,9 @@ function Install-FontFile {
     if (-not $targetExists -or (Get-FileHash -LiteralPath $targetPath).Hash -ne $sourceHash) {
         # Staging next to the target keeps the swap a same-volume replace, so a
         # failed update never leaves a truncated font behind.
-        $stagedPath = "$targetPath.new"
-        Copy-Item -LiteralPath $SourceFont.FullName -Destination $stagedPath -Force
+        $stagedPath = New-StagingFile $targetPath
         try {
+            Copy-Item -LiteralPath $SourceFont.FullName -Destination $stagedPath -Force
             if ($targetExists) {
                 # Unloading from this session releases the handle that the font
                 # registration itself holds; applications may still lock the file.
@@ -85,7 +126,7 @@ function Install-FontFile {
             }
         }
         catch {
-            Remove-Item -LiteralPath $stagedPath -Force -ErrorAction SilentlyContinue
+            Remove-StagingFile $stagedPath
             if ($targetExists) {
                 [void][Dotfiles.FontNative]::AddFontResourceW($targetPath)
             }

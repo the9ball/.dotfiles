@@ -137,8 +137,13 @@ function Enter-WingetOperation([string] $LockPath, [string] $Kind, [string] $Ope
 Publishes the outcome via a same-directory rename, so readers see a complete result.
 #>
 function Write-WingetOutcome([string] $Path, [string] $Outcome) {
-    Set-Content -LiteralPath "$Path.tmp" -Value $Outcome -ErrorAction Stop
-    Move-Item -LiteralPath "$Path.tmp" -Destination $Path -ErrorAction Stop
+    $stagingPath = New-StagingFile $Path
+    try {
+        Set-Content -LiteralPath $stagingPath -Value $Outcome -ErrorAction Stop
+        Move-Item -LiteralPath $stagingPath -Destination $Path -ErrorAction Stop
+    } finally {
+        Remove-StagingFile $stagingPath
+    }
 }
 
 <#
