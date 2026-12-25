@@ -54,6 +54,11 @@ Muse側は検証用ファイルとして保存し、以降の署名付きメー�
 | `TOKEN_METER_FROM` | 送信元アドレス（例: `token-meter@example.com`） | 不要 |
 | `TOKEN_METER_TO` | Museの受信アドレス | 不要 |
 | `TOKEN_METER_SECRET_KEY` | 秘密鍵のパス。省略時は`~/.config/token-meter/meter.key` | 任意 |
+| `TOKEN_METER_CODEX_HOME` | 使用量を取得するCodexのホーム（例: `~/.codex-personal`） | 任意 |
+| `TOKEN_METER_CLAUDE_CONFIG_DIR` | 使用量を取得するClaudeの設定ディレクトリ（例: `~/.claude-personal`） | 任意 |
+
+最後の2つは、複数のアカウントを使い分けている場合に指定します。スクリプトが起動するCLIにだけ`CODEX_HOME`、`CLAUDE_CONFIG_DIR`として渡すので、普段使うCLIのアカウントは変わりません。
+省略すると、実行した環境の`CODEX_HOME`と`CLAUDE_CONFIG_DIR`に従い、それもなければ既定のアカウントの使用量を送ります。
 
 APIキーは、Resendの管理画面で権限を「Sending access」にし、対象を送信元ドメインだけに限定して発行します。
 キー、実ドメイン、実アドレスをこのリポジトリに書かないでください。
@@ -110,14 +115,6 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
 Register-ScheduledTask -TaskName 'Token Meter' -Action $action -Trigger $trigger -Settings $settings
 ```
 
-`CODEX_HOME`と`CLAUDE_CONFIG_DIR`でアカウントを切り替えている場合、上の例のままでは既定のアカウントの使用量を送ります。
-対象を変えるには、`$command`を作った直後に次の行を実行し、使うホームを絶対パスで指定します。
-通常のCLIのアカウントまで変わるため、この2つはユーザー環境変数に保存しないでください。
-
-```powershell
-$command = "`$env:CODEX_HOME = 'C:\path\to\codex-home'; `$env:CLAUDE_CONFIG_DIR = 'C:\path\to\claude-home'; " + $command
-```
-
 この登録方法では、ユーザーがログオンしている間だけ実行されます。実行時にウィンドウが一瞬表示されることがあります。
 解除するには、`Unregister-ScheduledTask -TaskName 'Token Meter'`を実行します。
 
@@ -125,7 +122,6 @@ $command = "`$env:CODEX_HOME = 'C:\path\to\codex-home'; `$env:CLAUDE_CONFIG_DIR 
 
 cronやsystemdのユーザータイマーから、上の送信コマンドを絶対パスで実行します。
 定期実行の環境では`PATH`とシェルの環境変数が引き継がれないため、`uv`、`minisign`、`codex`、`claude`のある`PATH`と、上の環境変数（aquaを使う場合は`AQUA_GLOBAL_CONFIG`も）を明示してください。
-アカウントを切り替えている場合は、`CODEX_HOME`と`CLAUDE_CONFIG_DIR`も指定します。
 通信の停滞で処理が残り続けないように、実行時間の上限も設定してください。cronでは`timeout 10m`（macOSではGNU coreutilsの導入が必要）、systemdでは`Type=oneshot`と`TimeoutStartSec=10min`を使えます。
 APIキーを書いたファイルは、`chmod 600`で本人だけが読めるようにします。
 

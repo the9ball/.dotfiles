@@ -48,6 +48,9 @@ INHERITED_VARIABLES = (
     # These select which saved login is used.
     "CODEX_HOME", "CLAUDE_CONFIG_DIR",
 )
+# These choose the account to report without changing the CLIs that the user runs directly.
+ACCOUNT_VARIABLES = {"TOKEN_METER_CODEX_HOME": "CODEX_HOME",
+                     "TOKEN_METER_CLAUDE_CONFIG_DIR": "CLAUDE_CONFIG_DIR"}
 USAGE_TIMEOUT_SECONDS = 60
 SIGN_TIMEOUT_SECONDS = 30
 SEND_TIMEOUT_SECONDS = 30
@@ -63,9 +66,18 @@ def warn(message):
     print(f"warning: {message}", file=sys.stderr)
 
 
+def absolute_path(value):
+    """Return a configured path as absolute, with a leading ~ expanded."""
+    return Path(value).expanduser().absolute()
+
+
 def child_environment():
-    """Return the environment for child processes: the INHERITED_VARIABLES that are set."""
-    return {name: os.environ[name] for name in INHERITED_VARIABLES if name in os.environ}
+    """Return the INHERITED_VARIABLES that are set, with the ACCOUNT_VARIABLES applied."""
+    environment = {name: os.environ[name] for name in INHERITED_VARIABLES if name in os.environ}
+    for source, target in ACCOUNT_VARIABLES.items():
+        if os.environ.get(source):
+            environment[target] = str(absolute_path(os.environ[source]))
+    return environment
 
 
 def find_program(name):
@@ -468,8 +480,7 @@ def run(options):
     # Read the settings first so that a misconfigured run fails before starting the CLIs.
     settings = None if options.dry_run else [
         required_setting(name) for name in ("RESEND_API_KEY", "TOKEN_METER_FROM", "TOKEN_METER_TO")]
-    secret_key = Path(os.environ.get("TOKEN_METER_SECRET_KEY") or DEFAULT_SECRET_KEY)
-    secret_key = secret_key.expanduser().absolute()
+    secret_key = absolute_path(os.environ.get("TOKEN_METER_SECRET_KEY") or DEFAULT_SECRET_KEY)
     nonce = uuid.uuid4().hex
     # The CLIs run in an empty directory so that they do not load project settings.
     with tempfile.TemporaryDirectory(prefix="token-meter-", ignore_cleanup_errors=True) as directory:

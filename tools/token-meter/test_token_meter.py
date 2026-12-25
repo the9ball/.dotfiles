@@ -279,6 +279,18 @@ class ChildProcesses(QuietTestCase):
         with mock.patch.dict(os.environ, {**inherited, "UNRELATED_VARIABLE": "x"}, clear=True):
             self.assertEqual(token_meter.child_environment(), inherited)
 
+    def test_collector_accounts_replace_the_inherited_ones(self):
+        """Collector-only settings win, expand the home directory, and are ignored when empty."""
+        home = str(Path(tempfile.gettempdir()).absolute())
+        environment = {"HOME": home, "USERPROFILE": home, "CODEX_HOME": "work",
+                       "TOKEN_METER_CODEX_HOME": "~/codex", "TOKEN_METER_CLAUDE_CONFIG_DIR": "~/claude"}
+        with mock.patch.dict(os.environ, environment, clear=True):
+            self.assertEqual(token_meter.child_environment(), {
+                "HOME": home, "USERPROFILE": home, "CODEX_HOME": str(Path(home, "codex")),
+                "CLAUDE_CONFIG_DIR": str(Path(home, "claude"))})
+            os.environ["TOKEN_METER_CODEX_HOME"] = ""
+            self.assertEqual(token_meter.child_environment()["CODEX_HOME"], "work")
+
 
 class Services(QuietTestCase):
     def test_a_failed_service_is_omitted(self):
