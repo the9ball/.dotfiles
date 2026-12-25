@@ -68,6 +68,10 @@ function New-StagingFile {
     #>
     param([string]$DestinationPath)
 
+    # [IO.File] resolves relative paths against the process working
+    # directory, which can differ from the PowerShell location; resolve
+    # first so the returned path is the file actually created.
+    $DestinationPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DestinationPath)
     $directory = Split-Path -Parent $DestinationPath
     if (-not $directory) { $directory = '.' }
     $leaf = Split-Path -Leaf $DestinationPath
@@ -93,9 +97,16 @@ function Remove-StagingFile {
 
     if (-not (Test-Path -LiteralPath $StagingPath -PathType Leaf)) { return }
     try {
-        Remove-Item -LiteralPath $StagingPath -Force -ErrorAction Stop
+        # This run created the file and owns its cleanup, so a confirmation
+        # inherited from the caller must not silently leave it behind.
+        # -Confirm:$false does not override -WhatIf, which still only reports.
+        Remove-Item -LiteralPath $StagingPath -Force -Confirm:$false -ErrorAction Stop
     } catch {
         Write-Warning "Staging file remains at $StagingPath and was not removed: $_"
+        return
+    }
+    if (-not $WhatIfPreference -and (Test-Path -LiteralPath $StagingPath -PathType Leaf)) {
+        Write-Warning "Staging file remains at $StagingPath and was not removed."
     }
 }
 
@@ -177,7 +188,7 @@ if ($isBinaryCurrent -and $isCommandLineCurrent) {
     Write-Host "$ServiceName already runs the current binary and command line."
     if ((Get-Service -Name $ServiceName).Status -ne 'Running' -and
         $PSCmdlet.ShouldProcess($ServiceName, 'Start service')) {
-        Start-Service -Name $ServiceName
+        Start-Service -Name $ServiceName -Confirm:$false
     }
 } else {
     # The backup name is unique to this run, so a stale backup from an earlier
@@ -188,10 +199,10 @@ if ($isBinaryCurrent -and $isCommandLineCurrent) {
     $previousExecutable = "$serviceExecutable.$([guid]::NewGuid().ToString('N')).old"
     if (-not $isBinaryCurrent -and $PSCmdlet.ShouldProcess($serviceExecutable, "Stage $sourceExecutable beside it")) {
         # Prepare and verify the copy before stopping, so a failed copy leaves the service untouched.
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $serviceExecutable) | Out-Null
+        New-Item -ItemType Directory -Force -Confirm:$false -Path (Split-Path -Parent $serviceExecutable) | Out-Null
         $stagedExecutable = New-StagingFile $serviceExecutable
         try {
-            Copy-Item -LiteralPath $sourceExecutable -Destination $stagedExecutable -Force
+            Copy-Item -LiteralPath $sourceExecutable -Destination $stagedExecutable -Force -Confirm:$false
             if ((Get-FileHash -LiteralPath $stagedExecutable).Hash -ne $sourceHash) {
                 throw "The staged cloudflared binary does not match $sourceExecutable"
             }
@@ -211,10 +222,10 @@ if ($isBinaryCurrent -and $isCommandLineCurrent) {
     $commandLineChanged = $false
     try {
         if ($PSCmdlet.ShouldProcess($ServiceName, 'Stop service')) {
-            Stop-Service -Name $ServiceName
+            Stop-Service -Name $ServiceName -Confirm:$false
             $serviceStopped = $true
         }
-        if (-not $isBinaryCurrent -and $PSCmdlet.ShouldProcess($serviceExecutable, "Replace with $stagedExecutable")) {
+        if (-not $isBinaryCurrent -and $PSCmdlet.ShouldProcess($serviceExecutable, "Replace with staged copy of $sourceExecutable")) {
             if (Test-Path -LiteralPath $serviceExecutable -PathType Leaf) {
                 $usedReplace = $true
                 [IO.File]::Replace($stagedExecutable, $serviceExecutable, $previousExecutable)
@@ -231,7 +242,7 @@ if ($isBinaryCurrent -and $isCommandLineCurrent) {
             $commandLineChanged = $true
         }
         if ($PSCmdlet.ShouldProcess($ServiceName, 'Start service')) {
-            Start-Service -Name $ServiceName
+            Start-Service -Name $ServiceName -Confirm:$false
             $serviceStarted = $true
         }
     }
@@ -245,7 +256,7 @@ if ($isBinaryCurrent -and $isCommandLineCurrent) {
             try {
                 # The CIM method takes the command line verbatim, unlike sc.exe binPath= quoting.
                 $restoreResult = Get-CimInstance Win32_Service -Filter "Name='$ServiceName'" |
-                    Invoke-CimMethod -MethodName Change -Arguments @{ PathName = $originalPathName }
+                    Invoke-CimMethod -MethodName Change -Arguments @{ PathName = $originalPathName } -Confirm:$false
                 if ($restoreResult.ReturnValue -ne 0) {
                     throw "Win32_Service.Change returned $($restoreResult.ReturnValue)"
                 }
@@ -260,7 +271,7 @@ if ($isBinaryCurrent -and $isCommandLineCurrent) {
             ($binaryReplaced -or -not (Test-Path -LiteralPath $serviceExecutable -PathType Leaf))
         if ($needsBinaryRestore -and (Test-Path -LiteralPath $previousExecutable -PathType Leaf)) {
             try {
-                Stop-Service -Name $ServiceName -ErrorAction Stop
+                Stop-Service -Name $ServiceName -Confirm:$false -ErrorAction Stop
                 [IO.File]::Copy($previousExecutable, $serviceExecutable, $true)
             } catch {
                 $rollbackErrors += "restore binary: $_"
@@ -271,7 +282,7 @@ if ($isBinaryCurrent -and $isCommandLineCurrent) {
         if ($serviceStopped -or $needsBinaryRestore) {
             try {
                 if ((Get-Service -Name $ServiceName).Status -ne 'Running') {
-                    Start-Service -Name $ServiceName
+                    Start-Service -Name $ServiceName -Confirm:$false
                 }
             } catch {
                 $rollbackErrors += "restart service: $_"

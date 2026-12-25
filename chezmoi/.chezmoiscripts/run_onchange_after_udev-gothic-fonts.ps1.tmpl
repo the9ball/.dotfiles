@@ -58,6 +58,10 @@ function New-StagingFile {
     #>
     param([string]$DestinationPath)
 
+    # [IO.File] resolves relative paths against the process working
+    # directory, which can differ from the PowerShell location; resolve
+    # first so the returned path is the file actually created.
+    $DestinationPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DestinationPath)
     $directory = Split-Path -Parent $DestinationPath
     if (-not $directory) { $directory = '.' }
     $leaf = Split-Path -Leaf $DestinationPath
@@ -83,9 +87,16 @@ function Remove-StagingFile {
 
     if (-not (Test-Path -LiteralPath $StagingPath -PathType Leaf)) { return }
     try {
-        Remove-Item -LiteralPath $StagingPath -Force -ErrorAction Stop
+        # This run created the file and owns its cleanup, so a confirmation
+        # inherited from the caller must not silently leave it behind.
+        # -Confirm:$false does not override -WhatIf, which still only reports.
+        Remove-Item -LiteralPath $StagingPath -Force -Confirm:$false -ErrorAction Stop
     } catch {
         Write-Warning "Staging file remains at $StagingPath and was not removed: $_"
+        return
+    }
+    if (-not $WhatIfPreference -and (Test-Path -LiteralPath $StagingPath -PathType Leaf)) {
+        Write-Warning "Staging file remains at $StagingPath and was not removed."
     }
 }
 
@@ -112,12 +123,13 @@ function Install-FontFile {
         # Staging next to the target keeps the swap a same-volume replace, so a
         # failed update never leaves a truncated font behind.
         $stagedPath = New-StagingFile $targetPath
+        $fontUnloaded = $false
         try {
             Copy-Item -LiteralPath $SourceFont.FullName -Destination $stagedPath -Force
             if ($targetExists) {
                 # Unloading from this session releases the handle that the font
                 # registration itself holds; applications may still lock the file.
-                [void][Dotfiles.FontNative]::RemoveFontResourceW($targetPath)
+                $fontUnloaded = [Dotfiles.FontNative]::RemoveFontResourceW($targetPath)
                 # PowerShell passes $null to a string parameter as "", which
                 # File.Replace rejects; NullString means "no backup file".
                 [IO.File]::Replace($stagedPath, $targetPath, [NullString]::Value)
@@ -127,7 +139,10 @@ function Install-FontFile {
         }
         catch {
             Remove-StagingFile $stagedPath
-            if ($targetExists) {
+            # Restore only an unload this run actually performed; adding the
+            # resource after a copy failure would inflate its reference count
+            # and can make the next replacement fail.
+            if ($fontUnloaded) {
                 [void][Dotfiles.FontNative]::AddFontResourceW($targetPath)
             }
             throw "Could not replace $targetPath; close applications that use UDEV Gothic and run chezmoi apply again: $_"

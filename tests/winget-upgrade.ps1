@@ -155,6 +155,61 @@ function Test-WingetUpgradeCase($Case, [string] $Root, [string] $Manifest) {
     Write-Output "PASS $($Case.Name)"
 }
 
+<#
+.SYNOPSIS
+Checks staging cleanup removes only its own file, resolves relative
+destinations against the PowerShell location, and warns with the exact
+path when removal fails.
+#>
+function Test-StagingFileCleanup([string] $Directory) {
+    $stagingDirectory = (New-Item -ItemType Directory -Path (Join-Path $Directory 'staging')).FullName
+    $sentinel = Join-Path $stagingDirectory 'keep.tmp'
+    'keep' | Set-Content -LiteralPath $sentinel
+
+    # A relative destination resolves against the PowerShell location, so
+    # the returned path is the file actually created there.
+    Push-Location $stagingDirectory
+    try {
+        $stagingPath = New-StagingFile 'result.json'
+    } finally {
+        Pop-Location
+    }
+    Assert-UpgradeValue $stagingDirectory (Split-Path -Parent $stagingPath) 'Relative staging destination directory'
+    Assert-UpgradeValue $true (Test-Path -LiteralPath $stagingPath -PathType Leaf) 'Staging file created at returned path'
+    Remove-StagingFile $stagingPath
+    Assert-UpgradeValue $false (Test-Path -LiteralPath $stagingPath) 'Own staging file removed'
+    Assert-UpgradeValue $true (Test-Path -LiteralPath $sentinel -PathType Leaf) 'Unrelated file kept'
+
+    # A failure after staging creation removes only this run's file.
+    $outcomePath = Join-Path $stagingDirectory 'outcome.json'
+    'previous' | Set-Content -LiteralPath $outcomePath
+    $publishFailed = $false
+    try {
+        Write-WingetOutcome $outcomePath 'completed'
+    } catch {
+        $publishFailed = $true
+    }
+    Assert-UpgradeValue $true $publishFailed 'Publishing over an existing outcome fails'
+    Assert-UpgradeValue 'previous' (Get-Content -LiteralPath $outcomePath) 'Existing outcome kept'
+    $leftovers = @(Get-ChildItem -LiteralPath $stagingDirectory -Filter 'outcome.json.*.tmp')
+    Assert-UpgradeValue 0 $leftovers.Count 'Failed publish left no staging file'
+    Assert-UpgradeValue $true (Test-Path -LiteralPath $sentinel -PathType Leaf) 'Unrelated file kept after failure'
+
+    # A removal failure warns with the exact leftover path and keeps the file.
+    $lockedPath = New-StagingFile (Join-Path $stagingDirectory 'locked.json')
+    $stream = [IO.File]::Open($lockedPath, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    try {
+        $warnings = @(Remove-StagingFile $lockedPath 3>&1)
+    } finally {
+        $stream.Dispose()
+    }
+    Assert-UpgradeValue $true (($warnings -join "`n").Contains($lockedPath)) 'Removal failure warns with exact path'
+    Assert-UpgradeValue $true (Test-Path -LiteralPath $lockedPath -PathType Leaf) 'Locked staging file remains'
+    Remove-StagingFile $lockedPath
+    Assert-UpgradeValue $false (Test-Path -LiteralPath $lockedPath) 'Unlocked staging file removed'
+    Write-Output 'PASS staging cleanup removes only its own file and reports leftovers'
+}
+
 Test-WingetListParsing
 $temporary = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $fixture = Join-Path $temporary "winget-upgrade-test-$([guid]::NewGuid())"
@@ -162,6 +217,7 @@ $null = New-Item -ItemType Directory -Path $fixture
 try {
     $launchDirectory = (New-Item -ItemType Directory -Path (Join-Path $fixture 'launch-failure')).FullName
     Test-WingetWorkerLaunchFailure $launchDirectory
+    Test-StagingFileCleanup $fixture
     $manifestPath = Join-Path $fixture 'winget.json'
     '{"Sources":[{"Packages":[{"PackageIdentifier":"Contoso.App","Version":"2.0"}]}]}' | Set-Content -LiteralPath $manifestPath
     $cases = @(

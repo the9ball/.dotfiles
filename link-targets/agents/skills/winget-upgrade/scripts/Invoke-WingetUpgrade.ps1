@@ -176,6 +176,10 @@ function New-StagingFile {
     #>
     param([string] $DestinationPath)
 
+    # [IO.File] resolves relative paths against the process working
+    # directory, which can differ from the PowerShell location; resolve
+    # first so the returned path is the file actually created.
+    $DestinationPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DestinationPath)
     $directory = Split-Path -Parent $DestinationPath
     if (-not $directory) { $directory = '.' }
     $leaf = Split-Path -Leaf $DestinationPath
@@ -201,9 +205,16 @@ function Remove-StagingFile {
 
     if (-not (Test-Path -LiteralPath $StagingPath -PathType Leaf)) { return }
     try {
-        Remove-Item -LiteralPath $StagingPath -Force -ErrorAction Stop
+        # This run created the file and owns its cleanup, so a confirmation
+        # inherited from the caller must not silently leave it behind.
+        # -Confirm:$false does not override -WhatIf, which still only reports.
+        Remove-Item -LiteralPath $StagingPath -Force -Confirm:$false -ErrorAction Stop
     } catch {
         Write-Warning "Staging file remains at $StagingPath and was not removed: $_"
+        return
+    }
+    if (-not $WhatIfPreference -and (Test-Path -LiteralPath $StagingPath -PathType Leaf)) {
+        Write-Warning "Staging file remains at $StagingPath and was not removed."
     }
 }
 

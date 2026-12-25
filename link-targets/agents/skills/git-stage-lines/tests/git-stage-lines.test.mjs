@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, existsSync, symlinkSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, mkdirSync, existsSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -504,6 +504,22 @@ test("preserves the index when patch checking fails", async () => {
   );
   assert.deepEqual(cachedDiff(repository, "failure.txt"), beforeCached);
   assert.deepEqual(readFileSync(join(repository, "failure.txt")), Buffer.from("base\n"));
+});
+
+test("removes its temporary directory when copying the index fails", async () => {
+  const repository = createRepository();
+  writeLines(repository, "source.txt", ["base\n"]);
+  commitAll(repository);
+  const module = await import(pathToFileURL(scriptPath).href);
+  // A directory as the index makes the copy fail after the temporary
+  // directory has been created beside it.
+  const indexDirectory = join(repository, "index-as-directory");
+  mkdirSync(indexDirectory);
+  assert.throws(
+    () => module.createTemporaryIndex(repository, { GIT_INDEX_FILE: indexDirectory }),
+  );
+  const leftovers = readdirSync(repository).filter((name) => name.startsWith("git-stage-lines-index-"));
+  assert.deepEqual(leftovers, []);
 });
 
 after(() => {
