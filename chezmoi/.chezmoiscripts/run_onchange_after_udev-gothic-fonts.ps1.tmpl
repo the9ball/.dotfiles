@@ -126,6 +126,13 @@ function Install-FontFile {
         $fontUnloaded = $false
         try {
             Copy-Item -LiteralPath $SourceFont.FullName -Destination $stagedPath -Force
+            # New-StagingFile pre-creates an empty file, and Copy-Item is
+            # skipped under an inherited -WhatIf or a declined confirmation,
+            # while [IO.File]::Replace below is not; verify the staged copy
+            # so an empty staging file can never replace the installed font.
+            if ((Get-FileHash -LiteralPath $stagedPath).Hash -ne $sourceHash) {
+                throw "The staged font does not match $($SourceFont.FullName)"
+            }
             if ($targetExists) {
                 # Unloading from this session releases the handle that the font
                 # registration itself holds; applications may still lock the file.
