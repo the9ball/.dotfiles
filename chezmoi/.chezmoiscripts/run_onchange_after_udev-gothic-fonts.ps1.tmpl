@@ -48,6 +48,58 @@ function Get-FontRegistryName {
     return '{0} {1} (TrueType)' -f $glyphTypeface.Win32FamilyNames[$englishCulture], $glyphTypeface.Win32FaceNames[$englishCulture]
 }
 
+function New-StagingFile {
+    <#
+    .SYNOPSIS
+    Exclusively creates a uniquely named staging file beside its destination.
+    .OUTPUTS
+    The exact staging path this call created. Only that path may be removed
+    on failure; a leftover whose ownership is unknown is never deleted.
+    #>
+    param([string]$DestinationPath)
+
+    # [IO.File] resolves relative paths against the process working
+    # directory, which can differ from the PowerShell location; resolve
+    # first so the returned path is the file actually created.
+    $DestinationPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DestinationPath)
+    $directory = Split-Path -Parent $DestinationPath
+    if (-not $directory) { $directory = '.' }
+    $leaf = Split-Path -Leaf $DestinationPath
+    for ($attempt = 0; $attempt -lt 100; $attempt++) {
+        $candidate = Join-Path $directory "$leaf.$([guid]::NewGuid().ToString('N')).new"
+        try {
+            $stream = [IO.File]::Open($candidate, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            $stream.Dispose()
+            return $candidate
+        } catch [IO.IOException] {
+            if (-not (Test-Path -LiteralPath $candidate)) { throw }
+        }
+    }
+    throw "Could not create a unique staging file beside $DestinationPath"
+}
+
+function Remove-StagingFile {
+    <#
+    .SYNOPSIS
+    Removes exactly the staging file this run created, reporting any leftover.
+    #>
+    param([string]$StagingPath)
+
+    if (-not (Test-Path -LiteralPath $StagingPath -PathType Leaf)) { return }
+    try {
+        # This run created the file and owns its cleanup, so a confirmation
+        # inherited from the caller must not silently leave it behind.
+        # -Confirm:$false does not override -WhatIf, which still only reports.
+        Remove-Item -LiteralPath $StagingPath -Force -Confirm:$false -ErrorAction Stop
+    } catch {
+        Write-Warning "Staging file remains at $StagingPath and was not removed: $_"
+        return
+    }
+    if (-not $WhatIfPreference -and (Test-Path -LiteralPath $StagingPath -PathType Leaf)) {
+        Write-Warning "Staging file remains at $StagingPath and was not removed."
+    }
+}
+
 function Install-FontFile {
     <#
     .SYNOPSIS
@@ -70,13 +122,21 @@ function Install-FontFile {
     if (-not $targetExists -or (Get-FileHash -LiteralPath $targetPath).Hash -ne $sourceHash) {
         # Staging next to the target keeps the swap a same-volume replace, so a
         # failed update never leaves a truncated font behind.
-        $stagedPath = "$targetPath.new"
-        Copy-Item -LiteralPath $SourceFont.FullName -Destination $stagedPath -Force
+        $stagedPath = New-StagingFile $targetPath
+        $fontUnloaded = $false
         try {
+            Copy-Item -LiteralPath $SourceFont.FullName -Destination $stagedPath -Force
+            # New-StagingFile pre-creates an empty file, and Copy-Item is
+            # skipped under an inherited -WhatIf or a declined confirmation,
+            # while [IO.File]::Replace below is not; verify the staged copy
+            # so an empty staging file can never replace the installed font.
+            if ((Get-FileHash -LiteralPath $stagedPath).Hash -ne $sourceHash) {
+                throw "The staged font does not match $($SourceFont.FullName)"
+            }
             if ($targetExists) {
                 # Unloading from this session releases the handle that the font
                 # registration itself holds; applications may still lock the file.
-                [void][Dotfiles.FontNative]::RemoveFontResourceW($targetPath)
+                $fontUnloaded = [Dotfiles.FontNative]::RemoveFontResourceW($targetPath)
                 # PowerShell passes $null to a string parameter as "", which
                 # File.Replace rejects; NullString means "no backup file".
                 [IO.File]::Replace($stagedPath, $targetPath, [NullString]::Value)
@@ -85,8 +145,11 @@ function Install-FontFile {
             }
         }
         catch {
-            Remove-Item -LiteralPath $stagedPath -Force -ErrorAction SilentlyContinue
-            if ($targetExists) {
+            Remove-StagingFile $stagedPath
+            # Restore only an unload this run actually performed; adding the
+            # resource after a copy failure would inflate its reference count
+            # and can make the next replacement fail.
+            if ($fontUnloaded) {
                 [void][Dotfiles.FontNative]::AddFontResourceW($targetPath)
             }
             throw "Could not replace $targetPath; close applications that use UDEV Gothic and run chezmoi apply again: $_"

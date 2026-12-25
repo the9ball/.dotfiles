@@ -58,6 +58,58 @@ function Get-ServiceArguments {
     return $arguments
 }
 
+function New-StagingFile {
+    <#
+    .SYNOPSIS
+    Exclusively creates a uniquely named staging file beside its destination.
+    .OUTPUTS
+    The exact staging path this call created. Only that path may be removed
+    on failure; a leftover whose ownership is unknown is never deleted.
+    #>
+    param([string]$DestinationPath)
+
+    # [IO.File] resolves relative paths against the process working
+    # directory, which can differ from the PowerShell location; resolve
+    # first so the returned path is the file actually created.
+    $DestinationPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DestinationPath)
+    $directory = Split-Path -Parent $DestinationPath
+    if (-not $directory) { $directory = '.' }
+    $leaf = Split-Path -Leaf $DestinationPath
+    for ($attempt = 0; $attempt -lt 100; $attempt++) {
+        $candidate = Join-Path $directory "$leaf.$([guid]::NewGuid().ToString('N')).new"
+        try {
+            $stream = [IO.File]::Open($candidate, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            $stream.Dispose()
+            return $candidate
+        } catch [IO.IOException] {
+            if (-not (Test-Path -LiteralPath $candidate)) { throw }
+        }
+    }
+    throw "Could not create a unique staging file beside $DestinationPath"
+}
+
+function Remove-StagingFile {
+    <#
+    .SYNOPSIS
+    Removes exactly the staging file this run created, reporting any leftover.
+    #>
+    param([string]$StagingPath)
+
+    if (-not (Test-Path -LiteralPath $StagingPath -PathType Leaf)) { return }
+    try {
+        # This run created the file and owns its cleanup, so a confirmation
+        # inherited from the caller must not silently leave it behind.
+        # -Confirm:$false does not override -WhatIf, which still only reports.
+        Remove-Item -LiteralPath $StagingPath -Force -Confirm:$false -ErrorAction Stop
+    } catch {
+        Write-Warning "Staging file remains at $StagingPath and was not removed: $_"
+        return
+    }
+    if (-not $WhatIfPreference -and (Test-Path -LiteralPath $StagingPath -PathType Leaf)) {
+        Write-Warning "Staging file remains at $StagingPath and was not removed."
+    }
+}
+
 function Add-ServiceControlEntry {
     <#
     .SYNOPSIS
@@ -136,33 +188,44 @@ if ($isBinaryCurrent -and $isCommandLineCurrent) {
     Write-Host "$ServiceName already runs the current binary and command line."
     if ((Get-Service -Name $ServiceName).Status -ne 'Running' -and
         $PSCmdlet.ShouldProcess($ServiceName, 'Start service')) {
-        Start-Service -Name $ServiceName
+        Start-Service -Name $ServiceName -Confirm:$false
     }
 } else {
-    $stagedExecutable = "$serviceExecutable.new"
-    $previousExecutable = "$serviceExecutable.old"
-    if (-not $isBinaryCurrent -and $PSCmdlet.ShouldProcess($stagedExecutable, "Stage $sourceExecutable")) {
+    # The backup name is unique to this run, so a stale backup from an earlier
+    # run is never touched and can never be mistaken for this run's backup
+    # during rollback. The staging file itself is created only inside the
+    # ShouldProcess block below, so -WhatIf creates nothing.
+    $stagedExecutable = $null
+    $previousExecutable = "$serviceExecutable.$([guid]::NewGuid().ToString('N')).old"
+    if (-not $isBinaryCurrent -and $PSCmdlet.ShouldProcess($serviceExecutable, "Stage $sourceExecutable beside it")) {
         # Prepare and verify the copy before stopping, so a failed copy leaves the service untouched.
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $serviceExecutable) | Out-Null
-        Copy-Item -LiteralPath $sourceExecutable -Destination $stagedExecutable -Force
-        if ((Get-FileHash -LiteralPath $stagedExecutable).Hash -ne $sourceHash) {
-            Remove-Item -LiteralPath $stagedExecutable -Force
-            throw "The staged cloudflared binary does not match $sourceExecutable"
+        New-Item -ItemType Directory -Force -Confirm:$false -Path (Split-Path -Parent $serviceExecutable) | Out-Null
+        $stagedExecutable = New-StagingFile $serviceExecutable
+        try {
+            Copy-Item -LiteralPath $sourceExecutable -Destination $stagedExecutable -Force -Confirm:$false
+            if ((Get-FileHash -LiteralPath $stagedExecutable).Hash -ne $sourceHash) {
+                throw "The staged cloudflared binary does not match $sourceExecutable"
+            }
+        } catch {
+            Remove-StagingFile $stagedExecutable
+            throw
         }
-        # A stale backup must not be mistaken for this run's backup during rollback.
-        Remove-Item -LiteralPath $previousExecutable -Force -ErrorAction Ignore
     }
 
+    if (-not $isBinaryCurrent -and -not $stagedExecutable -and -not $WhatIfPreference) {
+        throw 'Staging the replacement binary was declined; the service was not stopped.'
+    }
     $serviceStopped = $false
+    $serviceStarted = $false
     $usedReplace = $false
     $binaryReplaced = $false
     $commandLineChanged = $false
     try {
         if ($PSCmdlet.ShouldProcess($ServiceName, 'Stop service')) {
-            Stop-Service -Name $ServiceName
+            Stop-Service -Name $ServiceName -Confirm:$false
             $serviceStopped = $true
         }
-        if (-not $isBinaryCurrent -and $PSCmdlet.ShouldProcess($serviceExecutable, "Replace with $stagedExecutable")) {
+        if (-not $isBinaryCurrent -and $PSCmdlet.ShouldProcess($serviceExecutable, "Replace with staged copy of $sourceExecutable")) {
             if (Test-Path -LiteralPath $serviceExecutable -PathType Leaf) {
                 $usedReplace = $true
                 [IO.File]::Replace($stagedExecutable, $serviceExecutable, $previousExecutable)
@@ -179,19 +242,21 @@ if ($isBinaryCurrent -and $isCommandLineCurrent) {
             $commandLineChanged = $true
         }
         if ($PSCmdlet.ShouldProcess($ServiceName, 'Start service')) {
-            Start-Service -Name $ServiceName
+            Start-Service -Name $ServiceName -Confirm:$false
+            $serviceStarted = $true
         }
     }
     catch {
         # This host may be reached through the tunnel itself, so every failure in the
         # stopped window restores what changed and tries to bring the service back.
         $updateError = $_
+        if ($stagedExecutable) { Remove-StagingFile $stagedExecutable }
         $rollbackErrors = @()
         if ($commandLineChanged) {
             try {
                 # The CIM method takes the command line verbatim, unlike sc.exe binPath= quoting.
                 $restoreResult = Get-CimInstance Win32_Service -Filter "Name='$ServiceName'" |
-                    Invoke-CimMethod -MethodName Change -Arguments @{ PathName = $originalPathName }
+                    Invoke-CimMethod -MethodName Change -Arguments @{ PathName = $originalPathName } -Confirm:$false
                 if ($restoreResult.ReturnValue -ne 0) {
                     throw "Win32_Service.Change returned $($restoreResult.ReturnValue)"
                 }
@@ -206,7 +271,7 @@ if ($isBinaryCurrent -and $isCommandLineCurrent) {
             ($binaryReplaced -or -not (Test-Path -LiteralPath $serviceExecutable -PathType Leaf))
         if ($needsBinaryRestore -and (Test-Path -LiteralPath $previousExecutable -PathType Leaf)) {
             try {
-                Stop-Service -Name $ServiceName -ErrorAction Stop
+                Stop-Service -Name $ServiceName -Confirm:$false -ErrorAction Stop
                 [IO.File]::Copy($previousExecutable, $serviceExecutable, $true)
             } catch {
                 $rollbackErrors += "restore binary: $_"
@@ -217,16 +282,36 @@ if ($isBinaryCurrent -and $isCommandLineCurrent) {
         if ($serviceStopped -or $needsBinaryRestore) {
             try {
                 if ((Get-Service -Name $ServiceName).Status -ne 'Running') {
-                    Start-Service -Name $ServiceName
+                    Start-Service -Name $ServiceName -Confirm:$false
                 }
             } catch {
                 $rollbackErrors += "restart service: $_"
             }
         }
         if ($rollbackErrors.Count -gt 0) {
-            throw "Updating $ServiceName failed: $updateError. Rollback also failed: $($rollbackErrors -join '; ')"
+            # Keep this run's backup as recovery material and name its exact
+            # path, so it is neither silently accumulated nor guessed at.
+            $leftoverNote = ''
+            if (Test-Path -LiteralPath $previousExecutable -PathType Leaf) {
+                $leftoverNote = " The previous binary remains at $previousExecutable for manual recovery."
+            }
+            throw "Updating $ServiceName failed: $updateError. Rollback also failed: $($rollbackErrors -join '; ').$leftoverNote"
         }
+        # Recovery completed, so this run's backup is no longer needed.
+        if ($usedReplace) { Remove-StagingFile $previousExecutable }
         throw "Updating $ServiceName failed and the previous state was restored: $updateError"
+    }
+    # A declined Replace leaves the staged copy behind; remove exactly the
+    # file this run created. After a successful Replace or Move the staged
+    # path no longer exists, so this is a no-op then.
+    if ($stagedExecutable) { Remove-StagingFile $stagedExecutable }
+    if ($binaryReplaced -and $usedReplace) {
+        if ($serviceStarted) {
+            # The new binary is running, so this run's backup is done.
+            Remove-StagingFile $previousExecutable
+        } elseif (Test-Path -LiteralPath $previousExecutable -PathType Leaf) {
+            Write-Warning "The previous binary remains at $previousExecutable because starting $ServiceName was declined."
+        }
     }
 }
 
