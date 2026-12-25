@@ -209,14 +209,15 @@ class ChildProcesses(QuietTestCase):
               self.assertRaisesRegex(CollectorError, "code 1")):
             token_meter.collect_claude("directory")
 
-    def test_timeout_ends_grandchildren_that_hold_the_output(self):
-        """A shim whose real program keeps the pipe open cannot block the collector."""
-        shim = ("import subprocess, sys;"
-                "subprocess.run([sys.executable, '-c', 'import time; time.sleep(30)'])")
-        started = time.monotonic()
-        with self.assertRaisesRegex(CollectorError, "did not finish"):
-            token_meter.run_child([sys.executable, "-c", shim], tempfile.gettempdir(), 1)
-        self.assertLess(time.monotonic() - started, 15)
+    def test_timeout_ends_grandchildren(self):
+        """The real program behind a shim is ended too, not only the shim."""
+        program = "import pathlib, time; time.sleep(4); pathlib.Path('survived').touch()"
+        shim = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {program!r}])"
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
+            with self.assertRaisesRegex(CollectorError, "did not finish"):
+                token_meter.run_child([sys.executable, "-c", shim], directory, 2)
+            time.sleep(4)
+            self.assertFalse(Path(directory, "survived").exists())
 
     def test_surviving_descendant_does_not_block_a_finished_child(self):
         """The result is returned even while a background descendant still holds the output."""
