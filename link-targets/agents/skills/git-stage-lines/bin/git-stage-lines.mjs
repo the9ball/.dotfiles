@@ -434,17 +434,58 @@ export function getIndexFingerprint(repositoryRoot, environment = {}) {
   return createHash("sha256").update(readFileSync(indexPath)).digest("hex");
 }
 
-function createTemporaryIndex(repositoryRoot, environment = {}) {
+/**
+ * Removes exactly the temporary directory this run created.
+ *
+ * A removal failure is reported with the exact leftover path instead of
+ * throwing, so cleanup never masks the operation's own result and a
+ * leftover whose ownership is unknown is never deleted by pattern.
+ *
+ * @param {string} temporaryDirectory - Directory created by this run.
+ */
+function removeTemporaryDirectory(temporaryDirectory) {
+  try {
+    rmSync(temporaryDirectory, { recursive: true, force: true });
+  } catch (error) {
+    console.error(
+      `git-stage-lines: temporary directory remains at ${temporaryDirectory} and was not removed: ${error.message}`,
+    );
+  }
+}
+
+/**
+ * Creates a temporary copy of the Git index beside the real index.
+ *
+ * The copy lives in a uniquely named directory this call created; when
+ * copying the real index fails, that directory is removed before the
+ * error propagates, so no unreported leftover remains.
+ *
+ * @param {string} repositoryRoot - Repository whose index is copied.
+ * @param {object} [environment] - Extra environment for Git commands.
+ * @returns {{environment: object, cleanup: function}} Environment pointing
+ *   GIT_INDEX_FILE at the copy, and a cleanup that removes exactly the
+ *   directory this call created, reporting any leftover by exact path.
+ */
+export function createTemporaryIndex(repositoryRoot, environment = {}) {
   const actualIndexPath = getIndexPath(repositoryRoot, environment);
   const temporaryDirectory = mkdtempSync(join(dirname(actualIndexPath), "git-stage-lines-index-"));
   const temporaryIndexPath = join(temporaryDirectory, "index");
-  if (existsSync(actualIndexPath)) {
-    copyFileSync(actualIndexPath, temporaryIndexPath);
+  try {
+    if (existsSync(actualIndexPath)) {
+      copyFileSync(actualIndexPath, temporaryIndexPath);
+    }
+  } catch (error) {
+    removeTemporaryDirectory(temporaryDirectory);
+    throw error;
   }
   return {
     environment: { GIT_INDEX_FILE: temporaryIndexPath },
+    /**
+     * Removes exactly the temporary directory created for this index copy,
+     * reporting any leftover by its exact path.
+     */
     cleanup() {
-      rmSync(temporaryDirectory, { recursive: true, force: true });
+      removeTemporaryDirectory(temporaryDirectory);
     },
   };
 }

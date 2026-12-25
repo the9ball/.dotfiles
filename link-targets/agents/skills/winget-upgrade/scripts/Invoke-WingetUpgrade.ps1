@@ -166,6 +166,58 @@ function Assert-PinnedVersions {
     }
 }
 
+function New-StagingFile {
+    <#
+    .SYNOPSIS
+    Exclusively creates a uniquely named staging file beside its destination.
+    .OUTPUTS
+    The exact staging path this call created. Only that path may be removed
+    on failure; a leftover whose ownership is unknown is never deleted.
+    #>
+    param([string] $DestinationPath)
+
+    # [IO.File] resolves relative paths against the process working
+    # directory, which can differ from the PowerShell location; resolve
+    # first so the returned path is the file actually created.
+    $DestinationPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DestinationPath)
+    $directory = Split-Path -Parent $DestinationPath
+    if (-not $directory) { $directory = '.' }
+    $leaf = Split-Path -Leaf $DestinationPath
+    for ($attempt = 0; $attempt -lt 100; $attempt++) {
+        $candidate = Join-Path $directory "$leaf.$([guid]::NewGuid().ToString('N')).tmp"
+        try {
+            $stream = [IO.File]::Open($candidate, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            $stream.Dispose()
+            return $candidate
+        } catch [IO.IOException] {
+            if (-not (Test-Path -LiteralPath $candidate)) { throw }
+        }
+    }
+    throw "Could not create a unique staging file beside $DestinationPath"
+}
+
+function Remove-StagingFile {
+    <#
+    .SYNOPSIS
+    Removes exactly the staging file this run created, reporting any leftover.
+    #>
+    param([string] $StagingPath)
+
+    if (-not (Test-Path -LiteralPath $StagingPath -PathType Leaf)) { return }
+    try {
+        # This run created the file and owns its cleanup, so a confirmation
+        # inherited from the caller must not silently leave it behind.
+        # -Confirm:$false does not override -WhatIf, which still only reports.
+        Remove-Item -LiteralPath $StagingPath -Force -Confirm:$false -ErrorAction Stop
+    } catch {
+        Write-Warning "Staging file remains at $StagingPath and was not removed: $_"
+        return
+    }
+    if (-not $WhatIfPreference -and (Test-Path -LiteralPath $StagingPath -PathType Leaf)) {
+        Write-Warning "Staging file remains at $StagingPath and was not removed."
+    }
+}
+
 function Write-WorkerIdentity {
     <#
     .SYNOPSIS
@@ -175,8 +227,13 @@ function Write-WorkerIdentity {
 
     $process = Get-Process -Id $PID
     $identityPath = Join-Path $WorkDirectory 'worker.pid'
-    "$PID $($process.StartTime.ToUniversalTime().Ticks)" | Set-Content -LiteralPath "$identityPath.tmp" -Encoding utf8
-    Move-Item -LiteralPath "$identityPath.tmp" -Destination $identityPath
+    $stagingPath = New-StagingFile $identityPath
+    try {
+        "$PID $($process.StartTime.ToUniversalTime().Ticks)" | Set-Content -LiteralPath $stagingPath -Encoding utf8
+        Move-Item -LiteralPath $stagingPath -Destination $identityPath
+    } finally {
+        Remove-StagingFile $stagingPath
+    }
 }
 
 
@@ -258,8 +315,16 @@ function Get-WingetScope([string] $Id, [string] $LogBase, [switch] $ReadVersions
 Atomically publishes a result array or a single terminal state file.
 #>
 function Write-WingetBatchFile([string] $Path, [string] $Content) {
-    Set-Content -LiteralPath "$Path.tmp" -Value $Content -Encoding utf8
-    Move-Item -LiteralPath "$Path.tmp" -Destination $Path -Force
+    if (Test-Path -LiteralPath $Path -PathType Container) {
+        throw "Cannot publish a file over the directory at $Path"
+    }
+    $stagingPath = New-StagingFile $Path
+    try {
+        Set-Content -LiteralPath $stagingPath -Value $Content -Encoding utf8
+        Move-Item -LiteralPath $stagingPath -Destination $Path -Force
+    } finally {
+        Remove-StagingFile $stagingPath
+    }
 }
 
 <#
