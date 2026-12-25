@@ -181,24 +181,38 @@ remove_committed_issue() {
   committed_journal_ids=(${committed_journal_ids[@]+"${committed_journal_ids[@]}"})
 }
 
+# 原子的置き換え用のステージングファイルを保存先と同じディレクトリに作り、
+# 作成に成功した正確なパスを標準出力へ返す。別ファイルシステムをまたぐと mv が
+# 原子的でなくなるため同一ディレクトリに置き、mktemp で排他的に一意な名前を
+# 割り当てることで、PID 由来の名前のように別プロセスの残置と衝突したり
+# 所有を取り違えたりしない。失敗時の後始末は、この正確なパスだけを対象にする。
+# 異常終了で残ったステージングファイルは所有を確認できないため、推測で消さずに残す。
+create_staging_file() {
+  local destination_file="$1"
+  mktemp "${destination_file}.tmp.XXXXXX" 2>/dev/null
+}
+
 # 監視リストを原子的に確定する。所有権を失っていたら書かずに退く。
-# 一時ファイルは同じディレクトリに作る(別ファイルシステムをまたぐと mv が原子的でなくなる)。
 commit_state() {
   is_still_owner || exit 0
-  local temporary_file="${state_file}.tmp.$$"
+  local temporary_file
+  temporary_file="$(create_staging_file "${state_file}")" || return 1
   local index=0
-  : > "${temporary_file}" || return 1
-  {
-    while [ "${index}" -lt "${#committed_issue_ids[@]}" ]; do
-      printf '%s\t%s\n' "${committed_issue_ids[index]}" "${committed_journal_ids[index]}" || return 1
-      index=$((index + 1))
-    done
-  } >> "${temporary_file}" || return 1
+  while [ "${index}" -lt "${#committed_issue_ids[@]}" ]; do
+    if ! printf '%s\t%s\n' "${committed_issue_ids[index]}" "${committed_journal_ids[index]}" >> "${temporary_file}"; then
+      rm -f -- "${temporary_file}" 2>/dev/null
+      return 1
+    fi
+    index=$((index + 1))
+  done
   if mv -f "${temporary_file}" "${state_file}"; then
     return 0
   fi
   sleep 1
-  mv -f "${temporary_file}" "${state_file}" || return 1
+  if ! mv -f "${temporary_file}" "${state_file}"; then
+    rm -f -- "${temporary_file}" 2>/dev/null
+    return 1
+  fi
 }
 
 commit_state_or_exit() {
@@ -259,19 +273,39 @@ load_status_reference() {
   return 0
 }
 
+# ステータス参照表のキャッシュを原子的に保存する。
+# ステージングファイルの扱いは commit_state と同じ(create_staging_file 参照)。
 save_status_reference_cache() {
   local statuses_json="$1"
-  local temporary_file="${status_reference_cache_file}.tmp.$$"
-  printf '%s' "${statuses_json}" > "${temporary_file}" || return 1
-  mv -f "${temporary_file}" "${status_reference_cache_file}"
+  local temporary_file
+  temporary_file="$(create_staging_file "${status_reference_cache_file}")" || return 1
+  if ! printf '%s' "${statuses_json}" > "${temporary_file}"; then
+    rm -f -- "${temporary_file}" 2>/dev/null
+    return 1
+  fi
+  if ! mv -f "${temporary_file}" "${status_reference_cache_file}"; then
+    rm -f -- "${temporary_file}" 2>/dev/null
+    return 1
+  fi
 }
 
-remove_stale_temporary_files() {
+# 異常終了で残ったステージングファイルの存在を、起動時に1行だけ知らせる。
+# パターン列挙は件数の検出と報告のためだけで、削除対象の選択には使わない。
+# 所有を確認できない残置は推測で消さず、人が確認して片付ける。
+# 所有権を主張して先行プロセスが退いた後に呼ぶこと。取得パスの途中の
+# 先行プロセスが作ったばかりのステージングを数える可能性は残るため、
+# 残置と断定せず、その旨を含めた文面にする。
+warn_leftover_staging_files() {
   local candidate
+  local leftover_count=0
   for candidate in "${state_file}.tmp."* "${status_reference_cache_file}.tmp."*; do
     [ -f "${candidate}" ] || continue
-    rm -f -- "${candidate}" 2>/dev/null || true
+    leftover_count=$((leftover_count + 1))
   done
+  if [ "${leftover_count}" -gt 0 ]; then
+    printf 'Redmine監視: 状態ディレクトリに残置とみられるステージングファイルが%d件ある。所有を確認できないため削除していない。確認して片付けること (%s)\n' \
+      "${leftover_count}" "${state_directory}"
+  fi
 }
 
 # journal の差分を1行の通知文へ畳む jq プログラム。
@@ -343,6 +377,8 @@ fi
 sleep "$((owner_token_check_interval_seconds + 1))"
 is_still_owner || exit 0
 
+warn_leftover_staging_files
+
 if [ -z "${redmine_base_url}" ]; then
   printf 'Redmine監視: 接続先 URL を解決できなかった。通知の URL が不完全になる\n'
 fi
@@ -362,8 +398,6 @@ consecutive_discovery_failures=0
 status_cache_save_failure_warned=0
 
 while true; do
-  remove_stale_temporary_files
-
   # --- ステータス参照表の更新と、疎通の確認 ---------------------------------
   statuses_json="$(run_redmine statuses list || true)"
   if [ -n "${statuses_json}" ] && load_status_reference "${statuses_json}"; then

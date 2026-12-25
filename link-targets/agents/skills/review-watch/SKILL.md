@@ -347,6 +347,9 @@ Join-Path $reportDirectory "<owner><repo>-<PR number>.html"
 
 Limit deletion to `*.html` / `*.diff` / `*.partial` directly under `claude-pr-review`.
 Do not create subdirectories or delete other extensions.
+This cleanup is the retention-policy exception to the shared kernel's exact-path deletion rule:
+only this named directory, only these extensions, and only files older than 7 days.
+Do not widen any of the three limits.
 
 `*.partial` is an orphan left when the process died while retrieving a diff (B-3). Because of the 7-day condition,
 it never catches a file that is being retrieved right now.
