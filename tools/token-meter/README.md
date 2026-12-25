@@ -110,19 +110,22 @@ uv run --script tools/token-meter/token_meter.py
 特に`TOKEN_METER_CODEX_HOME`と`TOKEN_METER_CLAUDE_CONFIG_DIR`を保存し忘れると、エラーにならず、既定のアカウントの使用量を送ります。
 登録前に新しいターミナルでドライランを実行し、目的のアカウントの使用率か確認してください。
 
-PowerShellで、`$scriptPath`を配置先の絶対パスに変えて実行します。次の例では30分ごとに実行し、直近の結果をログに残します。
+PowerShellで、`$scriptPath`と`$pwshPath`を配置先の絶対パスに変えて実行します。次の例では30分ごとに実行し、直近の結果をログに残します。
+`pwsh`という名前だけを指定すると、タスクから見つけられず、`0x80070002`で起動に失敗することがあります。aquaで導入した場合は、例のように`bin`にある`pwsh.exe`を指定します。`(Get-Command pwsh).Source`はバージョン別のパスを返すことがあり、更新後に使えなくなるおそれがあるため、使わないでください。
 
 ```powershell
 $scriptPath = 'C:\path\to\token_meter.py'
+$pwshPath = "$env:LOCALAPPDATA\aquaproj-aqua\bin\pwsh.exe"
 $command = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; `$global:LASTEXITCODE = 1; uv run --script '$($scriptPath.Replace("'", "''"))' *> `"`$env:LOCALAPPDATA\token-meter.log`"; exit `$LASTEXITCODE"
 $encodedCommand = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
-$action = New-ScheduledTaskAction -Execute 'pwsh' -Argument "-NoProfile -WindowStyle Hidden -EncodedCommand $encodedCommand"
+$action = New-ScheduledTaskAction -Execute $pwshPath -Argument "-NoProfile -WindowStyle Hidden -EncodedCommand $encodedCommand"
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 30)
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
 Register-ScheduledTask -TaskName 'Token Meter' -Action $action -Trigger $trigger -Settings $settings
 ```
 
 この登録方法では、ユーザーがログオンしている間だけ実行されます。実行時にウィンドウが一瞬表示されることがあります。
+登録後は、`Start-ScheduledTask -TaskName 'Token Meter'`で1回実行し（メールを1通送信します）、`(Get-ScheduledTaskInfo -TaskName 'Token Meter').LastTaskResult`が0になることと、ログの`sent:`の行を確認してください。
 解除するには、`Unregister-ScheduledTask -TaskName 'Token Meter'`を実行します。
 
 ### Linux・macOS
