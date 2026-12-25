@@ -46,6 +46,14 @@ def claude_output(rows):
         {"type": "result", "result": "text"}))
 
 
+def minisign_works():
+    """Return whether minisign runs outside the repository, where the signing test uses it."""
+    # An aqua shim may be on PATH although its package cannot be resolved from other directories.
+    program = shutil.which("minisign")
+    return program is not None and subprocess.run(
+        [program, "-v"], cwd=tempfile.gettempdir(), capture_output=True, check=False).returncode == 0
+
+
 class QuietTestCase(unittest.TestCase):
     """Capture warnings so that tests can check them without cluttering the output."""
 
@@ -354,7 +362,7 @@ class Signing(unittest.TestCase):
             with self.subTest(signature=signature), self.assertRaises(CollectorError):
                 token_meter.check_signature_algorithm(signature)
 
-    @unittest.skipUnless(shutil.which("minisign"), "minisign is not installed")
+    @unittest.skipUnless(minisign_works(), "minisign cannot be run")
     def test_real_minisign_signs_and_rejects_the_default_key_type(self):
         """A key made as documented yields a verifiable signature; a default 2.x key does not."""
         with tempfile.TemporaryDirectory() as directory:
