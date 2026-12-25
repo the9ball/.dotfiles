@@ -93,6 +93,13 @@ repos:
         stages: [manual]
         pass_filenames: false
         files: '^(tools/gmail-filters/|\.pre-commit-config\.yaml$)'
+      - id: validate-instructions
+        name: Instruction reference validation
+        language: system
+        entry: python3 -B link-targets/agents/tools/validate-instructions.py
+        stages: [manual]
+        pass_filenames: false
+        files: '^(link-targets/agents/|web-agents/|codex-wsl/|\.pre-commit-config\.yaml$)'
       - id: token-meter-tests
         name: Token meter unit tests
         language: system
