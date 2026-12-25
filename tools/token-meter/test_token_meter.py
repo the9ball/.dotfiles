@@ -130,6 +130,24 @@ class ClaudeParsing(QuietTestCase):
                 self.assertEqual([window["label"] for window in windows], ["週間枠"])
                 self.assertIn("skipped", self.stderr.getvalue())
 
+    def test_windows_beyond_the_receiver_limits_are_skipped(self):
+        """Long labels and surplus model rows are dropped, but never the plan-wide windows."""
+        longest = "x" * 35
+        models = [longest + "x", longest, *"abcdefg"]
+        rows = [claude_row("weekly_scoped", model=model) for model in models]
+        windows = token_meter.parse_claude_usage(
+            claude_output([*rows, claude_row("session"), claude_row("weekly_all")]))
+        self.assertEqual([window["label"] for window in windows], [
+            "5時間枠", "週間枠", *(f"週間枠（{model}）" for model in (longest, *"abcde"))])
+        self.assertEqual(len(f"週間枠（{longest}）"), 40)
+        self.assertIn("skipped 3 windows", self.stderr.getvalue())
+
+    def test_windows_at_the_receiver_limit_are_all_kept(self):
+        """Exactly eight windows pass without a warning."""
+        rows = [claude_row("weekly_scoped", model=model) for model in "abcdefgh"]
+        self.assertEqual(len(token_meter.parse_claude_usage(claude_output(rows))), 8)
+        self.assertEqual(self.stderr.getvalue(), "")
+
     def test_missing_or_malformed_reports_are_rejected(self):
         """Text-only output, unavailable limits, and malformed rows raise the documented error."""
         text_only = json.dumps({"type": "assistant", "message": {"content": "8% used"}})
@@ -237,19 +255,26 @@ class ChildProcesses(QuietTestCase):
         self.assertEqual((exit_code, output.split()), (0, ["done"]))
         self.assertLess(time.monotonic() - started, 5)
 
-    def test_children_do_not_receive_credentials(self):
-        """Keys and tokens stay in this process while other variables are inherited."""
+    def test_children_receive_only_the_listed_variables(self):
+        """Credentials, endpoint overrides, and unknown variables stay in this process."""
         # Print names only, because the output is stored in a file and may include real variables.
-        program = "import os; print(os.environ['TOKEN_METER_TO'], *os.environ)"
-        credentials = {name: "secret" for name in (
-            "RESEND_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY",
-            "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN")}
-        with mock.patch.dict(os.environ, {**credentials, "TOKEN_METER_TO": "to"}):
+        program = "import os; print(os.environ['CODEX_HOME'], *os.environ)"
+        withheld = {name: "secret" for name in (
+            "RESEND_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL",
+            "OPENAI_API_KEY", "CODEX_ACCESS_TOKEN", "TOKEN_METER_TO", "UNRELATED_VARIABLE")}
+        with mock.patch.dict(os.environ, {**withheld, "CODEX_HOME": "home"}):
             exit_code, output = token_meter.run_child(
                 [sys.executable, "-c", program], tempfile.gettempdir(), 20)
         value, *names = output.split()
-        self.assertEqual((exit_code, value), (0, "to"))
-        self.assertFalse(credentials.keys() & set(names))
+        self.assertEqual((exit_code, value), (0, "home"))
+        self.assertFalse(withheld.keys() & set(names))
+
+    def test_account_selection_and_program_lookup_are_inherited(self):
+        """The variables that choose the account and locate the CLIs keep their values."""
+        inherited = {name: name.lower() for name in (
+            "PATH", "HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "AQUA_GLOBAL_CONFIG")}
+        with mock.patch.dict(os.environ, {**inherited, "UNRELATED_VARIABLE": "x"}, clear=True):
+            self.assertEqual(token_meter.child_environment(), inherited)
 
 
 class Services(QuietTestCase):

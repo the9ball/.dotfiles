@@ -33,11 +33,21 @@ DEFAULT_SECRET_KEY = "~/.config/token-meter/meter.key"
 FIVE_HOUR_LABEL = "5時間枠"
 WEEKLY_LABEL = "週間枠"
 CODEX_LABELS = {300: FIVE_HOUR_LABEL, 7 * 24 * 60: WEEKLY_LABEL}
-# Plan usage needs the login saved by each CLI. These credentials would take precedence over it,
-# and no child needs the Resend key.
-WITHHELD_VARIABLES = ("RESEND_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY",
-                      "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY",
-                      "CODEX_ACCESS_TOKEN")
+# The receiver rejects the whole payload when a service exceeds either limit.
+MAX_WINDOWS = 8
+MAX_LABEL_LENGTH = 40
+# Children get only these variables, so that no credential or endpoint setting can replace the
+# login saved by each CLI, and no unrelated secret reaches them.
+INHERITED_VARIABLES = (
+    "PATH", "HOME", "USER", "TMPDIR",
+    # Windows needs these to start programs and to find user and temporary directories.
+    # Without SYSTEMDRIVE, taskkill takes longer than EXIT_TIMEOUT_SECONDS.
+    "SYSTEMROOT", "SYSTEMDRIVE", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP",
+    # aqua shims resolve the real program through these.
+    "AQUA_GLOBAL_CONFIG", "AQUA_ROOT_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+    # These select which saved login is used.
+    "CODEX_HOME", "CLAUDE_CONFIG_DIR",
+)
 USAGE_TIMEOUT_SECONDS = 60
 SIGN_TIMEOUT_SECONDS = 30
 SEND_TIMEOUT_SECONDS = 30
@@ -54,11 +64,8 @@ def warn(message):
 
 
 def child_environment():
-    """Return the environment for child processes, without WITHHELD_VARIABLES."""
-    environment = os.environ.copy()
-    for name in WITHHELD_VARIABLES:
-        environment.pop(name, None)
-    return environment
+    """Return the environment for child processes: the INHERITED_VARIABLES that are set."""
+    return {name: os.environ[name] for name in INHERITED_VARIABLES if name in os.environ}
 
 
 def find_program(name):
@@ -188,6 +195,16 @@ def claude_label(limit):
     return None
 
 
+def fit_receiver_limits(windows):
+    """Drop windows beyond the receiver's limits, keeping the plan-wide ones first."""
+    fitting = [window for window in windows if len(window["label"]) <= MAX_LABEL_LENGTH]
+    fitting.sort(key=lambda window: window["label"] not in (FIVE_HOUR_LABEL, WEEKLY_LABEL))
+    kept = fitting[:MAX_WINDOWS]
+    if len(kept) < len(windows):
+        warn(f"claude: skipped {len(windows) - len(kept)} windows beyond the receiver's limits")
+    return kept
+
+
 def parse_claude_usage(output):
     """Convert the stream-json output of `claude -p /usage` into payload windows."""
     report = None
@@ -222,6 +239,7 @@ def parse_claude_usage(output):
         if reset_at.tzinfo is None:
             raise CollectorError(f"claude: {label} has a reset time without a time zone")
         windows.append(make_window(label, limit.get("percent"), reset_at))
+    windows = fit_receiver_limits(windows)
     if not windows:
         raise CollectorError("claude reported no usable rate limit window")
     return windows

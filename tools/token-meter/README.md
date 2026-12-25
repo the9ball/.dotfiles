@@ -23,6 +23,7 @@ ChatGPT（Codex）とClaudeの5時間枠・週間枠の使用率とリセット�
 
 Claude Codeは、`usage_report`を出力するバージョンが必要です。動作は2.1.358で確認しています。
 APIキーでのログインや`claude setup-token`のトークンでは、使用量を取得できません。これらを環境変数に設定していても、CLIには渡さず、保存済みのログインを使います。
+CLIとminisignに渡す環境変数は、`token_meter.py`の`INHERITED_VARIABLES`に挙げたものだけです。`HTTPS_PROXY`などのプロキシ設定や独自の証明書の設定も渡しません。
 
 ## 鍵を生成する
 
@@ -136,6 +137,7 @@ APIキーを書いたファイルは、`chmod 600`で本人だけが読めるよ
 | `minisign could not sign` | `-W`なしで作ったパスワード付きの鍵か、壊れた鍵です。`-W`を付けて作り直します。 |
 | `chatgpt is omitted` | `codex login status`で、ChatGPTアカウントでログインしているか確認します。 |
 | `claude is omitted` | `claude`を起動し、`/usage`で枠が表示されるか確認します。 |
+| `skipped ... windows beyond the receiver's limits` | Muse側の上限（1サービス8枠、枠の名前40文字）を超えるモデル別の週間枠です。その枠だけを省略します。 |
 | `RESEND_API_KEY contains characters that a key cannot have` | 貼り付け時に改行や全角文字が混ざっています。設定し直します。 |
 | `skipped ... because it has no reset time` | CLIがリセット日時を返さなかった枠です。その枠だけを省略します。 |
 | `Resend rejected the mail with HTTP status 401`または`403` | APIキー、キーのドメイン制限、送信元ドメインの登録状態を確認します。 |
