@@ -87,6 +87,8 @@ packages:
 - name: terraform-linters/tflint@v0.66.0
 - name: rclone/rclone@v1.76.1
 - name: neovim/neovim@v0.13.0
+# File signing and signature verification.
+- name: jedisct1/minisign@2.0.1
 # Font only: chezmoi registers it on Windows (run_onchange_after_udev-gothic-fonts).
 - name: yuru7/udev-gothic@v2.2.0
   registry: local
