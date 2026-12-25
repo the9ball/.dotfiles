@@ -33,6 +33,11 @@ DEFAULT_SECRET_KEY = "~/.config/token-meter/meter.key"
 FIVE_HOUR_LABEL = "5時間枠"
 WEEKLY_LABEL = "週間枠"
 CODEX_LABELS = {300: FIVE_HOUR_LABEL, 7 * 24 * 60: WEEKLY_LABEL}
+# Plan usage needs the login saved by each CLI. These credentials would take precedence over it,
+# and no child needs the Resend key.
+WITHHELD_VARIABLES = ("RESEND_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY",
+                      "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY",
+                      "CODEX_ACCESS_TOKEN")
 USAGE_TIMEOUT_SECONDS = 60
 SIGN_TIMEOUT_SECONDS = 30
 SEND_TIMEOUT_SECONDS = 30
@@ -49,8 +54,11 @@ def warn(message):
 
 
 def child_environment():
-    """Return the environment for child processes, without the Resend API key they do not need."""
-    return {name: value for name, value in os.environ.items() if name.upper() != "RESEND_API_KEY"}
+    """Return the environment for child processes, without credentials."""
+    environment = os.environ.copy()
+    for name in WITHHELD_VARIABLES:
+        environment.pop(name, None)
+    return environment
 
 
 def find_program(name):

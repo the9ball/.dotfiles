@@ -229,13 +229,18 @@ class ChildProcesses(QuietTestCase):
         self.assertEqual((exit_code, output.split()), (0, ["done"]))
         self.assertLess(time.monotonic() - started, 5)
 
-    def test_children_do_not_receive_the_api_key(self):
-        """The Resend key stays in this process while other variables are inherited."""
-        program = "import os; print(os.environ.get('RESEND_API_KEY'), os.environ['TOKEN_METER_TO'])"
-        with mock.patch.dict(os.environ, {"RESEND_API_KEY": "secret", "TOKEN_METER_TO": "to"}):
+    def test_children_do_not_receive_credentials(self):
+        """Keys and tokens stay in this process while other variables are inherited."""
+        program = "import json, os; print(json.dumps(dict(os.environ)))"
+        credentials = {name: "secret" for name in (
+            "RESEND_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN")}
+        with mock.patch.dict(os.environ, {**credentials, "TOKEN_METER_TO": "to"}):
             exit_code, output = token_meter.run_child(
                 [sys.executable, "-c", program], tempfile.gettempdir(), 20)
-        self.assertEqual((exit_code, output.split()), (0, ["None", "to"]))
+        environment = json.loads(output)
+        self.assertEqual((exit_code, environment["TOKEN_METER_TO"]), (0, "to"))
+        self.assertFalse(credentials.keys() & environment.keys())
 
 
 class Services(QuietTestCase):

@@ -22,7 +22,7 @@ ChatGPT（Codex）とClaudeの5時間枠・週間枠の使用率とリセット�
 - 送信元ドメインを登録済みのResendアカウント
 
 Claude Codeは、`usage_report`を出力するバージョンが必要です。動作は2.1.358で確認しています。
-APIキーでのログインや`claude setup-token`のトークンでは、使用量を取得できません。
+APIキーでのログインや`claude setup-token`のトークンでは、使用量を取得できません。これらを環境変数に設定していても、CLIには渡さず、保存済みのログインを使います。
 
 ## 鍵を生成する
 
@@ -94,10 +94,6 @@ uv run --script tools/token-meter/token_meter.py
 スクリプトは定期実行を登録しません。必要なPCで、手動の送信が成功してから登録します。
 実行間隔は、Resendの契約プランの送信上限に収まるように決めてください。
 
-`CODEX_HOME`と`CLAUDE_CONFIG_DIR`でアカウントを切り替えている場合は、定期実行の環境にも対象アカウントの値を設定してください。
-設定しないと、手動で確認したアカウントではなく、既定のアカウントの使用量を送ります。
-Windowsの例では、`$command`の先頭に``"`$env:CODEX_HOME = '...'; `$env:CLAUDE_CONFIG_DIR = '...'; "``を加えます。
-
 ### Windowsタスクスケジューラ
 
 PowerShellで、`$scriptPath`を配置先の絶対パスに変えて実行します。次の例では30分ごとに実行し、直近の結果をログに残します。
@@ -112,6 +108,14 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
 Register-ScheduledTask -TaskName 'Token Meter' -Action $action -Trigger $trigger -Settings $settings
 ```
 
+`CODEX_HOME`と`CLAUDE_CONFIG_DIR`でアカウントを切り替えている場合、上の例のままでは既定のアカウントの使用量を送ります。
+対象を変えるには、`$command`を作った直後に次の行を実行し、使うホームを絶対パスで指定します。
+通常のCLIのアカウントまで変わるため、この2つはユーザー環境変数に保存しないでください。
+
+```powershell
+$command = "`$env:CODEX_HOME = 'C:\path\to\codex-home'; `$env:CLAUDE_CONFIG_DIR = 'C:\path\to\claude-home'; " + $command
+```
+
 この登録方法では、ユーザーがログオンしている間だけ実行されます。実行時にウィンドウが一瞬表示されることがあります。
 解除するには、`Unregister-ScheduledTask -TaskName 'Token Meter'`を実行します。
 
@@ -119,6 +123,8 @@ Register-ScheduledTask -TaskName 'Token Meter' -Action $action -Trigger $trigger
 
 cronやsystemdのユーザータイマーから、上の送信コマンドを絶対パスで実行します。
 定期実行の環境では`PATH`とシェルの環境変数が引き継がれないため、`uv`、`minisign`、`codex`、`claude`のある`PATH`と、上の環境変数を明示してください。
+アカウントを切り替えている場合は、`CODEX_HOME`と`CLAUDE_CONFIG_DIR`も指定します。
+通信の停滞で処理が残り続けないように、`timeout 10m`やsystemdの`TimeoutStartSec=10min`で、実行時間の上限も設定してください。
 APIキーを書いたファイルは、`chmod 600`で本人だけが読めるようにします。
 
 ## トラブルシューティング
