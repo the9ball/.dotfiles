@@ -87,8 +87,6 @@ packages:
 - name: terraform-linters/tflint@v0.66.0
 - name: rclone/rclone@v1.76.1
 - name: neovim/neovim@v0.13.0
-# SMTP mail sender (CLI).
-- name: muquit/mailsend-go@v1.0.15
 # File signing and signature verification.
 - name: jedisct1/minisign@2.0.1
 # Font only: chezmoi registers it on Windows (run_onchange_after_udev-gothic-fonts).
