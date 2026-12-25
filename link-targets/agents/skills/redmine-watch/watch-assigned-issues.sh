@@ -289,6 +289,25 @@ save_status_reference_cache() {
   fi
 }
 
+# 異常終了で残ったステージングファイルの存在を、起動時に1行だけ知らせる。
+# パターン列挙は件数の検出と報告のためだけで、削除対象の選択には使わない。
+# 所有を確認できない残置は推測で消さず、人が確認して片付ける。
+# 所有権を主張して先行プロセスが退いた後に呼ぶこと。取得パスの途中の
+# 先行プロセスが作ったばかりのステージングを数える可能性は残るため、
+# 残置と断定せず、その旨を含めた文面にする。
+warn_leftover_staging_files() {
+  local candidate
+  local leftover_count=0
+  for candidate in "${state_file}.tmp."* "${status_reference_cache_file}.tmp."*; do
+    [ -f "${candidate}" ] || continue
+    leftover_count=$((leftover_count + 1))
+  done
+  if [ "${leftover_count}" -gt 0 ]; then
+    printf 'Redmine監視: 状態ディレクトリに残置とみられるステージングファイルが%d件ある。所有を確認できないため削除していない。確認して片付けること (%s)\n' \
+      "${leftover_count}" "${state_directory}"
+  fi
+}
+
 # journal の差分を1行の通知文へ畳む jq プログラム。
 # 属性変更の oldValue/newValue は ID の生値なので、そのまま出しても読めない。
 # ステータスだけは対応表で名前に引き直し、それ以外の属性は「〜変更」とだけ書く
@@ -357,6 +376,8 @@ fi
 # (代わりに、こちらが同じ変更を再検知して通知する = 重複に倒す)。
 sleep "$((owner_token_check_interval_seconds + 1))"
 is_still_owner || exit 0
+
+warn_leftover_staging_files
 
 if [ -z "${redmine_base_url}" ]; then
   printf 'Redmine監視: 接続先 URL を解決できなかった。通知の URL が不完全になる\n'
