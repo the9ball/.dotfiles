@@ -123,6 +123,7 @@ class ClaudeParsing(QuietTestCase):
     def test_unusable_rows_are_skipped_with_a_warning(self):
         """Unknown kinds, unnamed scopes, and malformed values drop only the affected row."""
         for unusable in (1, claude_row("monthly"), claude_row("weekly_scoped"),
+                         claude_row("weekly_scoped", model="\ud800"),
                          claude_row("session", resets_at=None),
                          claude_row("session", resets_at="soon"),
                          claude_row("session", resets_at="0001-01-01T00:00:00+01:00"),
@@ -170,7 +171,7 @@ class WindowValues(unittest.TestCase):
         now = datetime.now(timezone.utc)
         for value, expected in ((-1, 0), (0, 0), (99.5, 99.5), (100, 100), (130, 100)):
             self.assertEqual(token_meter.make_window("x", value, now)["used_percent"], expected)
-        for value in (None, True, "5", float("nan")):
+        for value in (None, True, "5", float("nan"), 10 ** 400):
             with self.subTest(value=value), self.assertRaises(CollectorError):
                 token_meter.make_window("x", value, now)
 
@@ -310,6 +311,8 @@ class ChildProcesses(QuietTestCase):
             self.assertEqual(token_meter.child_environment(), {
                 "HOME": home, "USERPROFILE": home, "CODEX_HOME": str(Path(home, "codex")),
                 "CLAUDE_CONFIG_DIR": str(Path(home, "claude"))})
+            os.environ["TOKEN_METER_CODEX_HOME"] = "~unknown-user/codex"
+            self.assertTrue(token_meter.child_environment()["CODEX_HOME"].endswith("codex"))
             os.environ["TOKEN_METER_CODEX_HOME"] = ""
             self.assertEqual(token_meter.child_environment()["CODEX_HOME"], "work")
 
@@ -322,6 +325,15 @@ class Services(QuietTestCase):
             "claude": mock.Mock(return_value=WINDOWS)}, "directory")
         self.assertEqual(services, {"claude": {"windows": WINDOWS}})
         self.assertIn("chatgpt is omitted: logged out", self.stderr.getvalue())
+
+    def test_an_unexpected_error_affects_one_service_and_hides_its_message(self):
+        """An unforeseen failure is isolated, and only its type is shown."""
+        services = token_meter.collect_services({
+            "chatgpt": mock.Mock(side_effect=RuntimeError("private detail")),
+            "claude": mock.Mock(return_value=WINDOWS)}, "directory")
+        self.assertEqual(list(services), ["claude"])
+        self.assertIn("chatgpt is omitted: unexpected RuntimeError", self.stderr.getvalue())
+        self.assertNotIn("private detail", self.stderr.getvalue())
 
     def test_no_service_is_an_error(self):
         """Nothing is signed or sent when every service failed."""

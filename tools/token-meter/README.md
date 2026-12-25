@@ -69,6 +69,9 @@ Windowsでは、PowerShellでユーザー環境変数に保存できます。API
 [Environment]::SetEnvironmentVariable('RESEND_API_KEY', (Read-Host -MaskInput 'API key'), 'User')
 [Environment]::SetEnvironmentVariable('TOKEN_METER_FROM', 'token-meter@example.com', 'User')
 [Environment]::SetEnvironmentVariable('TOKEN_METER_TO', 'recipient@example.com', 'User')
+# アカウントを使い分けている場合だけ設定します。
+[Environment]::SetEnvironmentVariable('TOKEN_METER_CODEX_HOME', '~/.codex-personal', 'User')
+[Environment]::SetEnvironmentVariable('TOKEN_METER_CLAUDE_CONFIG_DIR', '~/.claude-personal', 'User')
 ```
 
 ユーザー環境変数は暗号化されず、同じユーザーのプログラムから読めます。設定後は、新しいターミナルを開いてください。
@@ -103,11 +106,15 @@ uv run --script tools/token-meter/token_meter.py
 
 ### Windowsタスクスケジューラ
 
+タスクは、ターミナルで`$env:`に設定した値を引き継ぎません。上の環境変数は、すべてユーザー環境変数に保存してください。
+特に`TOKEN_METER_CODEX_HOME`と`TOKEN_METER_CLAUDE_CONFIG_DIR`を保存し忘れると、エラーにならず、既定のアカウントの使用量を送ります。
+登録前に新しいターミナルでドライランを実行し、目的のアカウントの使用率か確認してください。
+
 PowerShellで、`$scriptPath`を配置先の絶対パスに変えて実行します。次の例では30分ごとに実行し、直近の結果をログに残します。
 
 ```powershell
 $scriptPath = 'C:\path\to\token_meter.py'
-$command = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; uv run --script '$($scriptPath.Replace("'", "''"))' *> `"`$env:LOCALAPPDATA\token-meter.log`"; exit `$LASTEXITCODE"
+$command = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; `$global:LASTEXITCODE = 1; uv run --script '$($scriptPath.Replace("'", "''"))' *> `"`$env:LOCALAPPDATA\token-meter.log`"; exit `$LASTEXITCODE"
 $encodedCommand = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
 $action = New-ScheduledTaskAction -Execute 'pwsh' -Argument "-NoProfile -WindowStyle Hidden -EncodedCommand $encodedCommand"
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 30)

@@ -68,7 +68,8 @@ def warn(message):
 
 def absolute_path(value):
     """Return a configured path as absolute, with a leading ~ expanded."""
-    return Path(value).expanduser().absolute()
+    # Unlike Path.expanduser, this keeps an unknown ~user instead of raising an error.
+    return Path(os.path.expanduser(value)).absolute()
 
 
 def child_environment():
@@ -146,8 +147,11 @@ def run_child(arguments, directory, timeout):
 
 def make_window(label, used_percent, reset_at):
     """Build one payload window from a percentage and an aware reset time."""
-    if (isinstance(used_percent, bool) or not isinstance(used_percent, (int, float))
-            or not math.isfinite(used_percent)):
+    try:
+        valid = not isinstance(used_percent, bool) and math.isfinite(used_percent)
+    except (TypeError, OverflowError):
+        valid = False
+    if not valid:
         raise CollectorError(f"{label}: the used percentage is not a number")
     try:
         reset_at = reset_at.astimezone(timezone.utc)
@@ -208,7 +212,8 @@ def claude_label(limit):
         scope = limit.get("scope")
         model = scope.get("model") if isinstance(scope, dict) else None
         name = model.get("display_name") if isinstance(model, dict) else None
-        if isinstance(name, str) and name:
+        # Unprintable text includes lone surrogates, which cannot be encoded as UTF-8.
+        if isinstance(name, str) and name and name.isprintable():
             return f"{WEEKLY_LABEL}（{name}）"
     return None
 
@@ -358,6 +363,10 @@ def collect_services(collectors, directory):
             services[name] = {"windows": collector(directory)}
         except CollectorError as error:
             warn(f"{name} is omitted: {error}")
+        except Exception as error:
+            # An unforeseen failure of one service must not stop the other. The message of an
+            # unknown error may contain private output, so only its type is shown.
+            warn(f"{name} is omitted: unexpected {type(error).__name__}")
     if not services:
         raise CollectorError("no service usage could be collected")
     return services
