@@ -93,3 +93,10 @@ repos:
         stages: [manual]
         pass_filenames: false
         files: '^(tools/gmail-filters/|\.pre-commit-config\.yaml$)'
+      - id: token-meter-tests
+        name: Token meter unit tests
+        language: system
+        entry: sh -c 'cd tools/token-meter && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s . -p "test_*.py"'
+        stages: [manual]
+        pass_filenames: false
+        files: '^(tools/token-meter/|\.pre-commit-config\.yaml$)'
