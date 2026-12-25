@@ -18,6 +18,7 @@ ChatGPT（Codex）とClaudeの5時間枠・週間枠の使用率とリセット�
 ## 必要なもの
 
 - Python 3.12以降を実行できるuv、minisign 2系（どちらもこのリポジトリの`aqua.yaml`で導入できます）
+- aquaで導入したCLIを使う場合は、`aqua.yaml`の絶対パスを設定した環境変数`AQUA_GLOBAL_CONFIG`。CLIを一時ディレクトリから起動するため、リポジトリ内で実行するときも必要です
 - ChatGPTアカウントでログイン済みの`codex`、claude.aiアカウントでログイン済みの`claude`（片方だけでも動作します）
 - 送信元ドメインを登録済みのResendアカウント
 
@@ -101,7 +102,7 @@ PowerShellで、`$scriptPath`を配置先の絶対パスに変えて実行しま
 
 ```powershell
 $scriptPath = 'C:\path\to\token_meter.py'
-$command = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; uv run --script '$scriptPath' *> `"`$env:LOCALAPPDATA\token-meter.log`"; exit `$LASTEXITCODE"
+$command = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; uv run --script '$($scriptPath.Replace("'", "''"))' *> `"`$env:LOCALAPPDATA\token-meter.log`"; exit `$LASTEXITCODE"
 $encodedCommand = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
 $action = New-ScheduledTaskAction -Execute 'pwsh' -Argument "-NoProfile -WindowStyle Hidden -EncodedCommand $encodedCommand"
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 30)
@@ -123,7 +124,7 @@ $command = "`$env:CODEX_HOME = 'C:\path\to\codex-home'; `$env:CLAUDE_CONFIG_DIR 
 ### Linux・macOS
 
 cronやsystemdのユーザータイマーから、上の送信コマンドを絶対パスで実行します。
-定期実行の環境では`PATH`とシェルの環境変数が引き継がれないため、`uv`、`minisign`、`codex`、`claude`のある`PATH`と、上の環境変数を明示してください。
+定期実行の環境では`PATH`とシェルの環境変数が引き継がれないため、`uv`、`minisign`、`codex`、`claude`のある`PATH`と、上の環境変数（aquaを使う場合は`AQUA_GLOBAL_CONFIG`も）を明示してください。
 アカウントを切り替えている場合は、`CODEX_HOME`と`CLAUDE_CONFIG_DIR`も指定します。
 通信の停滞で処理が残り続けないように、実行時間の上限も設定してください。cronでは`timeout 10m`（macOSではGNU coreutilsの導入が必要）、systemdでは`Type=oneshot`と`TimeoutStartSec=10min`を使えます。
 APIキーを書いたファイルは、`chmod 600`で本人だけが読めるようにします。
@@ -134,12 +135,14 @@ APIキーを書いたファイルは、`chmod 600`で本人だけが読めるよ
 | --- | --- |
 | Muse側で署名検証に失敗する | 登録済みの公開鍵が、送信に使った秘密鍵の組か確認します。鍵を作り直した場合は再登録します。`--output-dir`で書き出したファイルを`minisign -V`で検証できれば、PC側の署名は正常です。 |
 | `the secret key is not Ed25519` | `-E`なしで作ったSLH-DSA鍵です。`-E`を付けて作り直し、公開鍵を再登録します。 |
+| `chatgpt`と`claude`が両方とも省略される、または`minisign could not sign` | aquaで導入している場合は、`AQUA_GLOBAL_CONFIG`が設定されているか確認します。 |
 | `minisign could not sign` | `-W`なしで作ったパスワード付きの鍵か、壊れた鍵です。`-W`を付けて作り直します。 |
 | `chatgpt is omitted` | `codex login status`で、ChatGPTアカウントでログインしているか確認します。 |
 | `claude is omitted` | `claude`を起動し、`/usage`で枠が表示されるか確認します。 |
 | `skipped ... windows beyond the receiver's limits` | Muse側の上限（1サービス8枠、枠の名前40文字）を超えるモデル別の週間枠です。その枠だけを省略します。 |
 | `RESEND_API_KEY contains characters that a key cannot have` | 貼り付け時に改行や全角文字が混ざっています。設定し直します。 |
-| `skipped ... because it has no reset time` | CLIがリセット日時を返さなかった枠です。その枠だけを省略します。 |
+| `skipped ... has no reset time` | CLIがリセット日時を返さなかった枠です。その枠だけを省略します。 |
+| `claude: skipped a usage row` | Claudeの未対応の枠か、値を読み取れない枠です。その枠だけを省略します。 |
 | `Resend rejected the mail with HTTP status 401`または`403` | APIキー、キーのドメイン制限、送信元ドメインの登録状態を確認します。 |
 | `Resend could not be reached or did not answer in time` | 送信されたかどうかは不明です。Resendの管理画面で確認します。 |
 

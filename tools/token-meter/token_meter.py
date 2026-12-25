@@ -195,6 +195,22 @@ def claude_label(limit):
     return None
 
 
+def parse_claude_limit(limit):
+    """Convert one Claude usage row into a payload window, or raise CollectorError."""
+    label = claude_label(limit) if isinstance(limit, dict) else None
+    if label is None:
+        raise CollectorError("its kind is not supported")
+    if limit.get("resets_at") is None:
+        raise CollectorError(f"{label} has no reset time")
+    try:
+        reset_at = datetime.fromisoformat(limit["resets_at"])
+    except (TypeError, ValueError) as error:
+        raise CollectorError(f"{label} has an invalid reset time") from error
+    if reset_at.tzinfo is None:
+        raise CollectorError(f"{label} has a reset time without a time zone")
+    return make_window(label, limit.get("percent"), reset_at)
+
+
 def fit_receiver_limits(windows):
     """Drop windows beyond the receiver's limits, keeping the plan-wide ones first."""
     fitting = [window for window in windows if len(window["label"]) <= MAX_LABEL_LENGTH]
@@ -223,22 +239,11 @@ def parse_claude_usage(output):
         raise CollectorError("claude could not read the plan usage")
     windows = []
     for limit in limits:
-        if not isinstance(limit, dict):
-            raise CollectorError("claude returned an unexpected usage format")
-        label = claude_label(limit)
-        if label is None:
-            warn("claude: skipped a usage row of an unsupported kind")
-            continue
-        if limit.get("resets_at") is None:
-            warn(f"claude: skipped {label} because it has no reset time")
-            continue
+        # One broken row, such as a new per-model window, must not hide the other windows.
         try:
-            reset_at = datetime.fromisoformat(limit["resets_at"])
-        except (TypeError, ValueError) as error:
-            raise CollectorError(f"claude: {label} has an invalid reset time") from error
-        if reset_at.tzinfo is None:
-            raise CollectorError(f"claude: {label} has a reset time without a time zone")
-        windows.append(make_window(label, limit.get("percent"), reset_at))
+            windows.append(parse_claude_limit(limit))
+        except CollectorError as error:
+            warn(f"claude: skipped a usage row: {error}")
     windows = fit_receiver_limits(windows)
     if not windows:
         raise CollectorError("claude reported no usable rate limit window")

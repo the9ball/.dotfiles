@@ -120,9 +120,12 @@ class ClaudeParsing(QuietTestCase):
             {"label": "週間枠（Example）", "used_percent": 2.5, "reset_at": reset_at}])
 
     def test_unusable_rows_are_skipped_with_a_warning(self):
-        """Unknown kinds, unnamed scopes, and missing reset times drop only the affected row."""
-        for unusable in (claude_row("monthly"), claude_row("weekly_scoped"),
-                         claude_row("session", resets_at=None)):
+        """Unknown kinds, unnamed scopes, and malformed values drop only the affected row."""
+        for unusable in (1, claude_row("monthly"), claude_row("weekly_scoped"),
+                         claude_row("session", resets_at=None),
+                         claude_row("session", resets_at="soon"),
+                         claude_row("session", resets_at="2030-01-01T00:00:00"),
+                         claude_row("weekly_scoped", percent=None, model="x" * 36)):
             with self.subTest(unusable=unusable):
                 self.stderr.truncate(0)
                 windows = token_meter.parse_claude_usage(
@@ -149,7 +152,7 @@ class ClaudeParsing(QuietTestCase):
         self.assertEqual(self.stderr.getvalue(), "")
 
     def test_missing_or_malformed_reports_are_rejected(self):
-        """Text-only output, unavailable limits, and malformed rows raise the documented error."""
+        """Text-only output, unavailable limits, and reports without a usable row are errors."""
         text_only = json.dumps({"type": "assistant", "message": {"content": "8% used"}})
         for output in ("", "not json", text_only, claude_output(None), claude_output([]),
                        claude_output([1]), claude_output([claude_row("session", None)]),
