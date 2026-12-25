@@ -15,6 +15,9 @@ case "$mode" in
         ;;
 esac
 
+# Verify the environment the checks rely on: a Git worktree rooted at the
+# current directory, the tracked validator/test files, an absolute executable
+# CHEZMOI_TEST_BINARY, and working symlink creation in the system temp area.
 check_prerequisites() {
     python3 --version
     test "$(git rev-parse --is-inside-work-tree)" = true
@@ -45,10 +48,14 @@ check_prerequisites() {
     trap - EXIT
 }
 
+# Check that instruction documents reference existing sources and targets.
 run_validate() {
     python3 -B link-targets/agents/tools/validate-instructions.py
 }
 
+# Run the instruction test suite verbosely into a temp log, print the log,
+# propagate a test failure as-is, and otherwise let
+# scripts/instruction-test-results.py judge completeness and skips.
 run_test() {
     output=$(mktemp)
     trap 'rm -f -- "$output"' EXIT

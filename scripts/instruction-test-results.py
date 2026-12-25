@@ -64,6 +64,7 @@ def judge(log: str) -> list[str]:
             skipped[name] = result[3].removeprefix("skipped ")
         position = result.end()
 
+    complete = duplicate is None and position == summary.start()
     if duplicate is not None:
         line = log.count("\n", 0, position) + 1
         reasons.append(f"duplicate test result for {duplicate} at line {line}")
@@ -78,13 +79,18 @@ def judge(log: str) -> list[str]:
         reasons.append(
             f"parsed {len(seen)} test results but the summary reports {reported} tests"
         )
-    if len(seen) < MINIMUM_TESTS:
+    # The floor is about how many tests ran, which the summary reports even
+    # when entry parsing stopped early; comparing the parsed count instead
+    # would misreport a parse failure as a shrinking suite.
+    if reported < MINIMUM_TESTS:
         reasons.append(
-            f"only {len(seen)} tests ran, below the floor of {MINIMUM_TESTS}; "
+            f"only {reported} tests ran, below the floor of {MINIMUM_TESTS}; "
             "if tests were intentionally removed, lower MINIMUM_TESTS in "
             "scripts/instruction-test-results.py with the reason recorded"
         )
-    if skipped != EXPECTED_SKIPS:
+    # Skip excess/shortage can only be judged from a complete entry list;
+    # a partial parse would blame skips that simply were not reached yet.
+    if complete and skipped != EXPECTED_SKIPS:
         unexpected = sorted(set(skipped) - set(EXPECTED_SKIPS))
         missing = sorted(set(EXPECTED_SKIPS) - set(skipped))
         changed = sorted(
@@ -102,6 +108,11 @@ def judge(log: str) -> list[str]:
 
 
 def main() -> int:
+    """Judge the verbose test log named on the command line.
+
+    Returns 0 when the log is complete and expected, 1 with one line per
+    failure reason on stderr otherwise, and 2 on a usage error.
+    """
     if len(sys.argv) != 2:
         print(f"usage: {sys.argv[0]} <verbose-test-log>", file=sys.stderr)
         return 2

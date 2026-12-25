@@ -194,13 +194,14 @@ CI の `syntax-and-secrets` ジョブは、構文・設定チェックとは別�
 `scripts/check-ci.ps1` も同じ検査をコンテナで実行します。
 
 - 参照検証 `link-targets/agents/tools/validate-instructions.py` は短時間で終わるため、`validate-instructions` フックとして manual ステージにも入っています。`prek run --all-files --stage manual` で実行されます。
-- テスト `link-targets/agents/tools/test-instructions.py` は約30秒かかるため manual ステージには入れていません。`scripts/check-ci.ps1` が、manual ステージの後にコンテナで `sh scripts/check-instructions.sh test` を実行します。前提確認（Git の作業ツリー、`CHEZMOI_TEST_BINARY` の実体、symlink 作成）もこのスクリプトが担い、一時ファイルは作業ツリーではなくシステムの一時領域に作るため、読み取り専用マウントのままで動きます。
+- テスト `link-targets/agents/tools/test-instructions.py` は CI で約30秒かかるため manual ステージには入れていません。`scripts/check-ci.ps1` が、manual ステージの後にコンテナで `sh scripts/check-instructions.sh test` を実行します。Windows のバインドマウント経由では数分かかる場合があり（実測288秒）、終了まで出力はありません。`check-ci.ps1` は開始前にその旨を表示します。前提確認（Git の作業ツリー、`CHEZMOI_TEST_BINARY` の実体、symlink 作成）もこのスクリプトが担い、一時ファイルは作業ツリーではなくシステムの一時領域に作るため、読み取り専用マウントのままで動きます。
 - 手動で実行する場合は、リポジトリのルートで `CHEZMOI_TEST_BINARY` に chezmoi の実体の絶対パスを設定してから `sh scripts/check-instructions.sh` を実行してください。前提確認・参照検証・テストをまとめて実行します。
 
 テスト結果は `scripts/instruction-test-results.py` が判定します。
 unittest は skip があっても成功するため、詳細出力の全件が解析できること、実行件数が下限以上であること、skip が許容したものだけであることを要求します。
 現在の下限は144件、許容する skip は Linux で実行できないネイティブ Windows 検査の2件（`InstructionTests.test_windows_junction` と `DownloadsInstructionTests.test_windows_powershell_preflight_with_synthetic_registration`）だけです。
 判定に失敗した場合は、解析できた件数、解析が止まった行、実行件数と下限、想定外・不足・理由変更の skip を分けて表示します。
+判定自体の単体テスト `scripts/test-instruction-test-results.py` は manual ステージで実行され、手動では `python3 -B scripts/test-instruction-test-results.py` で実行できます。
 
 下限は、テストを意図的に増やした変更で現在の総数へ引き上げてください。
 テストを意図的に減らす場合は、理由を記録したうえで同じ変更で下限を下げます。
