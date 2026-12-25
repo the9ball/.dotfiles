@@ -8,6 +8,7 @@ import argparse
 import base64
 import binascii
 from datetime import datetime, timezone
+import http.client
 import json
 import math
 import os
@@ -77,31 +78,41 @@ def stop_child(process):
     # Version managers such as aqua start the real program as a grandchild. Killing only the
     # direct child would leave it running with our pipes open.
     if os.name == "nt":
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)],
-                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, check=False)
+        try:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)],
+                           env=child_environment(), stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=EXIT_TIMEOUT_SECONDS, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            process.kill()
     else:
         try:
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-    process.wait()
+    try:
+        process.wait(timeout=EXIT_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        warn("a child process could not be stopped")
 
 
 def run_child(arguments, directory, timeout):
     """Run a child to completion and return its exit code and UTF-8 standard output."""
     name = Path(arguments[0]).stem
-    process = start_child(arguments, directory, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    try:
-        output, _ = process.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired as error:
-        raise CollectorError(f"{name} did not finish within {timeout} seconds") from error
-    finally:
-        if process.poll() is None:
-            stop_child(process)
-        process.stdout.close()
-    return process.returncode, output.decode("utf-8", errors="replace")
+    # A descendant that outlives the child would keep a pipe open and block the reader, so the
+    # output goes to a file instead.
+    with tempfile.TemporaryFile() as output:
+        process = start_child(arguments, directory, stdin=subprocess.DEVNULL, stdout=output,
+                              stderr=subprocess.DEVNULL)
+        try:
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired as error:
+            raise CollectorError(f"{name} did not finish within {timeout} seconds") from error
+        finally:
+            if process.poll() is None:
+                stop_child(process)
+        output.seek(0)
+        return process.returncode, output.read().decode("utf-8", errors="replace")
 
 
 def make_window(label, used_percent, reset_at):
@@ -135,7 +146,8 @@ def parse_codex_rate_limits(result):
             continue
         if not isinstance(window, dict):
             raise CollectorError("codex returned an unexpected rate limit format")
-        label = CODEX_LABELS.get(window.get("windowDurationMins"))
+        duration = window.get("windowDurationMins")
+        label = CODEX_LABELS.get(duration) if isinstance(duration, int) else None
         if label is None:
             warn(f"codex: skipped the {name} window because its duration is not 5 hours or 1 week")
             continue
@@ -228,7 +240,11 @@ def read_codex_result(process, timeout):
         send({"id": 1, "method": "initialize",
               "params": {"clientInfo": {"name": "token-meter", "version": "1"}}})
         while True:
-            line = lines.get(timeout=max(deadline - time.monotonic(), 0))
+            # get() returns queued lines even with a zero timeout, so check the deadline first.
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise queue.Empty
+            line = lines.get(timeout=remaining)
             if line is None:
                 raise CollectorError("codex app-server exited before answering")
             try:
@@ -356,6 +372,9 @@ def required_setting(name):
 
 def build_request(api_key, sender, recipient, body, nonce):
     """Build the Resend request; the nonce doubles as its idempotency key."""
+    # http.client would quote a malformed key in its own error message.
+    if not (api_key.isascii() and api_key.isprintable()):
+        raise CollectorError("RESEND_API_KEY contains characters that a key cannot have")
     message = {"from": sender, "to": [recipient], "subject": SUBJECT, "text": body}
     return urllib.request.Request(
         RESEND_URL, data=json.dumps(message).encode("utf-8"), method="POST",
@@ -385,7 +404,7 @@ def send_request(request):
     except urllib.error.HTTPError as error:
         with error:
             raise CollectorError(f"Resend rejected the mail with HTTP status {error.code}") from error
-    except OSError as error:
+    except (OSError, http.client.HTTPException) as error:
         raise CollectorError("Resend could not be reached or did not answer in time") from error
 
 
@@ -446,6 +465,10 @@ def main(arguments=None):
         run(options)
     except CollectorError as error:
         print(f"error: {error}", file=sys.stderr)
+        return 1
+    except OSError as error:
+        # The full message would put a personal path into the log of a scheduled run.
+        print(f"error: a file could not be accessed: {error.strerror}", file=sys.stderr)
         return 1
     return 0
 

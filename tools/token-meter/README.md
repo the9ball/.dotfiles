@@ -17,7 +17,7 @@ ChatGPT（Codex）とClaudeの5時間枠・週間枠の使用率とリセット�
 
 ## 必要なもの
 
-- Python 3.12以降を実行できるuv、minisign（どちらもこのリポジトリの`aqua.yaml`で導入できます）
+- Python 3.12以降を実行できるuv、minisign 2系（どちらもこのリポジトリの`aqua.yaml`で導入できます）
 - ChatGPTアカウントでログイン済みの`codex`、claude.aiアカウントでログイン済みの`claude`（片方だけでも動作します）
 - 送信元ドメインを登録済みのResendアカウント
 
@@ -77,8 +77,8 @@ uv run --script tools/token-meter/token_meter.py --dry-run
 使用量JSON、件名、メール本文が表示されます。`--output-dir`を付けると、`usage.json`、`usage.json.minisig`、`message.txt`も書き出し、署名を手元で検証できます。
 
 ```sh
-uv run --script tools/token-meter/token_meter.py --dry-run --output-dir ./token-meter-check
-minisign -V -p ~/.config/token-meter/meter.pub -m ./token-meter-check/usage.json
+uv run --script tools/token-meter/token_meter.py --dry-run --output-dir ~/token-meter-check
+minisign -V -p ~/.config/token-meter/meter.pub -m ~/token-meter-check/usage.json
 ```
 
 確認後は、出力先のディレクトリを削除してください。引数なしで実行すると、メールを1通送信します。
@@ -94,17 +94,22 @@ uv run --script tools/token-meter/token_meter.py
 スクリプトは定期実行を登録しません。必要なPCで、手動の送信が成功してから登録します。
 実行間隔は、Resendの契約プランの送信上限に収まるように決めてください。
 
+`CODEX_HOME`と`CLAUDE_CONFIG_DIR`でアカウントを切り替えている場合は、定期実行の環境にも対象アカウントの値を設定してください。
+設定しないと、手動で確認したアカウントではなく、既定のアカウントの使用量を送ります。
+Windowsの例では、`$command`の先頭に``"`$env:CODEX_HOME = '...'; `$env:CLAUDE_CONFIG_DIR = '...'; "``を加えます。
+
 ### Windowsタスクスケジューラ
 
 PowerShellで、`$scriptPath`を配置先の絶対パスに変えて実行します。次の例では30分ごとに実行し、直近の結果をログに残します。
 
 ```powershell
 $scriptPath = 'C:\path\to\token_meter.py'
-$command = "uv run --script '$scriptPath' *> `"`$env:LOCALAPPDATA\token-meter.log`"; exit `$LASTEXITCODE"
+$command = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; uv run --script '$scriptPath' *> `"`$env:LOCALAPPDATA\token-meter.log`"; exit `$LASTEXITCODE"
 $encodedCommand = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
 $action = New-ScheduledTaskAction -Execute 'pwsh' -Argument "-NoProfile -WindowStyle Hidden -EncodedCommand $encodedCommand"
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 30)
-Register-ScheduledTask -TaskName 'Token Meter' -Action $action -Trigger $trigger
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
+Register-ScheduledTask -TaskName 'Token Meter' -Action $action -Trigger $trigger -Settings $settings
 ```
 
 この登録方法では、ユーザーがログオンしている間だけ実行されます。実行時にウィンドウが一瞬表示されることがあります。
@@ -125,6 +130,7 @@ APIキーを書いたファイルは、`chmod 600`で本人だけが読めるよ
 | `minisign could not sign` | `-W`なしで作ったパスワード付きの鍵か、壊れた鍵です。`-W`を付けて作り直します。 |
 | `chatgpt is omitted` | `codex login status`で、ChatGPTアカウントでログインしているか確認します。 |
 | `claude is omitted` | `claude`を起動し、`/usage`で枠が表示されるか確認します。 |
+| `RESEND_API_KEY contains characters that a key cannot have` | 貼り付け時に改行や全角文字が混ざっています。設定し直します。 |
 | `skipped ... because it has no reset time` | CLIがリセット日時を返さなかった枠です。その枠だけを省略します。 |
 | `Resend rejected the mail with HTTP status 401`または`403` | APIキー、キーのドメイン制限、送信元ドメインの登録状態を確認します。 |
 | `Resend could not be reached or did not answer in time` | 送信されたかどうかは不明です。Resendの管理画面で確認します。 |
@@ -136,7 +142,7 @@ APIキーを書いたファイルは、`chmod 600`で本人だけが読めるよ
 
 ```sh
 cd tools/token-meter
-python3 -B -m unittest discover -s . -p "test_*.py"
+uv run --no-project --python 3.12 python -B -m unittest discover -s . -p "test_*.py"
 ```
 
 テストは使用量の取得もメールの送信も行いません。minisignがある環境では、一時的な鍵で実際の署名と検証も確認します。

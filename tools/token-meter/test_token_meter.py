@@ -1,6 +1,7 @@
 import base64
 import contextlib
 from datetime import datetime, timezone
+import http.client
 import http.server
 import io
 import json
@@ -81,7 +82,7 @@ class CodexParsing(QuietTestCase):
 
     def test_unusable_windows_are_skipped_with_a_warning(self):
         """Unknown durations and missing reset times drop only the affected window."""
-        for unusable in (codex_window(60), codex_window(300, resets_at=None)):
+        for unusable in (codex_window(60), codex_window([]), codex_window(300, resets_at=None)):
             with self.subTest(unusable=unusable):
                 self.stderr.truncate(0)
                 windows = token_meter.parse_codex_rate_limits(
@@ -190,7 +191,7 @@ class ChildProcesses(QuietTestCase):
 
     def test_unrelated_messages_do_not_extend_the_deadline(self):
         """A server that keeps sending notifications without answering still times out."""
-        chatter = "import time\nwhile True: print('{\"method\": \"x\"}', flush=True); time.sleep(0.05)"
+        chatter = "import time\nwhile True: print('{\"method\": \"x\"}', flush=True)"
         process = self.start_server(chatter)
         # Without a deadline the loop would never end, so stop the server as a fallback.
         fallback = threading.Timer(10, token_meter.stop_child, [process])
@@ -216,6 +217,16 @@ class ChildProcesses(QuietTestCase):
         with self.assertRaisesRegex(CollectorError, "did not finish"):
             token_meter.run_child([sys.executable, "-c", shim], tempfile.gettempdir(), 1)
         self.assertLess(time.monotonic() - started, 15)
+
+    def test_surviving_descendant_does_not_block_a_finished_child(self):
+        """The result is returned even while a background descendant still holds the output."""
+        program = ("import subprocess, sys; print('done', flush=True);"
+                   "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)'])")
+        started = time.monotonic()
+        exit_code, output = token_meter.run_child(
+            [sys.executable, "-c", program], tempfile.gettempdir(), 6)
+        self.assertEqual((exit_code, output.split()), (0, ["done"]))
+        self.assertLess(time.monotonic() - started, 5)
 
     def test_children_do_not_receive_the_api_key(self):
         """The Resend key stays in this process while other variables are inherited."""
@@ -272,13 +283,23 @@ class Message(unittest.TestCase):
             "Idempotency-key": "n", "User-agent": "token-meter/1"})
 
 
+    def test_malformed_keys_are_rejected_without_being_shown(self):
+        """A badly pasted key is an error that does not repeat the key."""
+        for api_key in ("secret\nsecret", "secret鍵"):
+            with self.subTest(api_key=api_key), self.assertRaises(CollectorError) as raised:
+                token_meter.build_request(api_key, "from", "to", "body", "n")
+            self.assertNotIn("secret", str(raised.exception))
+
+
 class Sending(unittest.TestCase):
     def test_failures_are_reported_without_the_response_body(self):
         """HTTP and connection failures become errors that omit private details."""
         http_error = urllib.error.HTTPError("url", 403, "x", {}, io.BytesIO(b"private detail"))
         for failure, expected in ((http_error, "HTTP status 403"),
                                   (urllib.error.URLError("private detail"), "could not be reached"),
-                                  (TimeoutError("private detail"), "could not be reached")):
+                                  (TimeoutError("private detail"), "could not be reached"),
+                                  (http.client.BadStatusLine("private detail"),
+                                   "could not be reached")):
             with (self.subTest(expected=expected),
                   mock.patch("urllib.request.OpenerDirector.open", side_effect=failure),
                   self.assertRaisesRegex(CollectorError, expected) as raised):
@@ -394,6 +415,16 @@ class CommandLine(QuietTestCase):
             with self.subTest(setting=setting):
                 _, _, sign, _ = self.run_main(["--dry-run"], {"TOKEN_METER_SECRET_KEY": setting})
                 self.assertEqual(sign.call_args.args[1], Path.home() / expected)
+
+    def test_file_errors_do_not_show_the_path(self):
+        """An inaccessible file ends the run with an error that omits its location."""
+        with mock.patch.object(token_meter, "build_payload",
+                               side_effect=PermissionError(13, "Permission denied", "/private")):
+            exit_code, output, _, send = self.run_main(["--dry-run"], {})
+        self.assertEqual(exit_code, 1)
+        self.assertIn("Permission denied", output)
+        self.assertNotIn("/private", output)
+        send.assert_not_called()
 
     def test_output_directory_requires_a_dry_run(self):
         """The option is refused for a run that would send mail."""
