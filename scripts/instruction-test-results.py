@@ -25,7 +25,7 @@ EXPECTED_SKIPS = {
 }
 
 SUMMARY = re.compile(
-    r"\n-+\nRan ([1-9]\d*) tests in \d+(?:\.\d+)?s\n\nOK \(skipped=2\)\n\Z"
+    r"\n-+\nRan ([1-9]\d*) tests in \d+(?:\.\d+)?s\n\nOK(?: \(skipped=(\d+)\))?\n\Z"
 )
 ENTRY = re.compile(
     r"(\w+) \(__main__\.(\w+)\.\1\)(?:\n[^\n]+?)? \.\.\. (ok|skipped '[^'\n]*')\n"
@@ -39,11 +39,17 @@ def judge(log: str) -> list[str]:
     if not summary:
         reasons.append(
             "summary line not found: expected 'Ran <count> tests in <seconds>s' "
-            "followed by 'OK (skipped=2)' at the end of the log"
+            "followed by 'OK' or 'OK (skipped=<count>)' at the end of the log"
         )
         return reasons
 
     reported = int(summary[1])
+    reported_skips = int(summary[2]) if summary[2] is not None else 0
+    if reported_skips != len(EXPECTED_SKIPS):
+        reasons.append(
+            f"summary reports skipped={reported_skips}, "
+            f"expected skipped={len(EXPECTED_SKIPS)}"
+        )
     seen: set[str] = set()
     skipped: dict[str, str] = {}
     position = 0
