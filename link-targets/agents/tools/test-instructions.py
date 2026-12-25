@@ -1525,6 +1525,34 @@ class InstructionTests(unittest.TestCase):
                 except VALIDATOR.ValidationError as error:
                     self.fail(str(error))
 
+    def test_delegation_prompt_reporting_destination_default(self) -> None:
+        """Pin the Issue/PR reporting default for delegation prompts without widening posting authority."""
+        root = VALIDATOR.instruction_root(SCRIPT)
+        kernel = VALIDATOR.read_source(root, "link-targets/agents/AGENTS.md")
+        instructions = VALIDATOR.read_source(root, "web-agents/chatgpt/custom-instructions.md")
+        for text in (kernel, instructions):
+            self.assertIn(
+                "In a prompt delegating review, investigation, or other work on an identifiable Issue or PR, "
+                "state the reporting destination and the channel for questions explicitly.",
+                text,
+            )
+            self.assertIn(
+                "make that thread the default place for the detailed result, questions, evidence, and pending decisions, "
+                "and ask for only a short summary and the comment URL back in chat.",
+                text,
+            )
+            self.assertIn("ask for approval first or have the", text)
+            self.assertIn("return a draft instead.", text)
+        self.assertIn("Posting authority does not transfer through delegation", kernel)
+        self.assertIn(
+            "This reporting default applies in ordinary operation and does not by itself activate any orchestrator or coordinator mode",
+            kernel,
+        )
+        self.assertIn(
+            "This reporting default applies in ordinary operation and does not activate Orchestrator Mode",
+            instructions,
+        )
+
     def test_gemini_settings_text_is_self_contained(self) -> None:
         """Pin the safeguards in Gemini's settings text and keep it independent of fetched instructions."""
         root = VALIDATOR.instruction_root(SCRIPT)

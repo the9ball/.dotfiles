@@ -82,6 +82,8 @@ Use Desktop Commander for GitHub writes in ChatGPT and keep the GitHub plugin re
 
 In prompts to other agents, state their actual authority, scope, exceptions, and limits. ChatGPT-specific authority does not transfer to the receiving executor.
 
+In a prompt delegating review, investigation, or other work on an identifiable Issue or PR, state the reporting destination and the channel for questions explicitly. When posting to that Issue or PR is authorized for the receiving agent and the content is suitable to publish there, make that thread the default place for the detailed result, questions, evidence, and pending decisions, and ask for only a short summary and the comment URL back in chat. When posting authority is unknown or not granted, or the content is unsuitable to publish, do not instruct posting; ask for approval first or have the agent return a draft instead. This reporting default applies in ordinary operation and does not activate Orchestrator Mode, which still requires the user's explicit designation below.
+
 Require explicit approval for destructive, difficult-to-reverse, security-sensitive, or materially consequential actions unless a more specific, valid authorization already covers them. Never disclose secrets or make unrelated changes.
 
 # ChatGPT Orchestrator Mode
