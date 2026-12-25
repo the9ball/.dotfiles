@@ -1,0 +1,142 @@
+# トークン利用量コレクタ
+
+ChatGPT（Codex）とClaudeの5時間枠・週間枠の使用率とリセット日時を取得し、署名付きメールでMuseの「トークン利用量メーター」へ送るスクリプトです。
+
+1. 取得: 各公式CLIのログイン状態を使い、CLI自身に使用量を問い合わせます。スクリプトは認証情報を読みません。
+2. 署名: 使用量JSONをminisignで署名します。
+3. 送信: ResendのHTTPS APIでMuse宛てにメールを送ります。
+4. 取り込み: Muse側が署名を検証し、成功した場合だけ取り込みます。
+
+| サービス | 取得方法 | 取得する枠 |
+| --- | --- | --- |
+| ChatGPT | `codex app-server`の`account/rateLimits/read` | 5時間枠、週間枠 |
+| Claude | `claude -p "/usage" --output-format stream-json`の`usage_report` | 5時間枠、週間枠、モデル別の週間枠 |
+
+どちらもモデルを呼び出さないため、取得自体は利用枠を消費しません。
+`codex app-server`と`usage_report`は実験的な機能で、CLIの更新により形式が変わることがあります。
+
+## 必要なもの
+
+- Python 3.12以降を実行できるuv、minisign（どちらもこのリポジトリの`aqua.yaml`で導入できます）
+- ChatGPTアカウントでログイン済みの`codex`、claude.aiアカウントでログイン済みの`claude`（片方だけでも動作します）
+- 送信元ドメインを登録済みのResendアカウント
+
+Claude Codeは、`usage_report`を出力するバージョンが必要です。動作は2.1.358で確認しています。
+APIキーでのログインや`claude setup-token`のトークンでは、使用量を取得できません。
+
+## 鍵を生成する
+
+送信するPCごとに、次のコマンドを実行します。PowerShellでは、`mkdir -p`の代わりに`New-Item -ItemType Directory -Force`を使います。
+
+```sh
+mkdir -p ~/.config/token-meter
+cd ~/.config/token-meter
+minisign -G -E -W -p meter.pub -s meter.key
+```
+
+- `-E`は必須です。minisign 2系の既定はSLH-DSA形式なので、付け忘れるとMuse側で検証できません。スクリプトもEd25519以外の鍵による署名を拒否します。
+- `-W`は、定期実行で入力待ちにならないように、鍵をパスワードなしで作る指定です。秘密鍵のファイルを読める人は誰でも署名できます。
+- 秘密鍵`meter.key`はPCの外へ出さないでください。Secret Vaultにも入れないでください。
+
+## Museに公開鍵を登録する
+
+`meter.pub`の中身は秘密ではありません。Museとのチャットに貼り、トークン利用量メーターの検証用公開鍵として登録を依頼します。
+Muse側は検証用ファイルとして保存し、以降の署名付きメールを取り込みます。
+鍵を作り直したときは、新しい`meter.pub`の再登録が必要です。
+
+## 環境変数を設定する
+
+| 環境変数 | 内容 | ドライランでの要否 |
+| --- | --- | --- |
+| `RESEND_API_KEY` | ResendのAPIキー | 不要 |
+| `TOKEN_METER_FROM` | 送信元アドレス（例: `token-meter@example.com`） | 不要 |
+| `TOKEN_METER_TO` | Museの受信アドレス | 不要 |
+| `TOKEN_METER_SECRET_KEY` | 秘密鍵のパス。省略時は`~/.config/token-meter/meter.key` | 任意 |
+
+APIキーは、Resendの管理画面で権限を「Sending access」にし、対象を送信元ドメインだけに限定して発行します。
+キー、実ドメイン、実アドレスをこのリポジトリに書かないでください。
+
+Windowsでは、PowerShellでユーザー環境変数に保存できます。APIキーは画面と履歴に残らないように入力します。
+
+```powershell
+[Environment]::SetEnvironmentVariable('RESEND_API_KEY', (Read-Host -MaskInput 'API key'), 'User')
+[Environment]::SetEnvironmentVariable('TOKEN_METER_FROM', 'token-meter@example.com', 'User')
+[Environment]::SetEnvironmentVariable('TOKEN_METER_TO', 'recipient@example.com', 'User')
+```
+
+ユーザー環境変数は暗号化されず、同じユーザーのプログラムから読めます。設定後は、新しいターミナルを開いてください。
+
+## 実行する
+
+以下のコマンドは、リポジトリのルートで実行します。最初に、送信しないドライランで内容を確認します。
+
+```sh
+uv run --script tools/token-meter/token_meter.py --dry-run
+```
+
+使用量JSON、件名、メール本文が表示されます。`--output-dir`を付けると、`usage.json`、`usage.json.minisig`、`message.txt`も書き出し、署名を手元で検証できます。
+
+```sh
+uv run --script tools/token-meter/token_meter.py --dry-run --output-dir ./token-meter-check
+minisign -V -p ~/.config/token-meter/meter.pub -m ./token-meter-check/usage.json
+```
+
+確認後は、出力先のディレクトリを削除してください。引数なしで実行すると、メールを1通送信します。
+
+```sh
+uv run --script tools/token-meter/token_meter.py
+```
+
+成功すると`sent: chatgpt, claude`のように、送信したサービスを表示します。終了コードは、成功時が0、失敗時が1、引数の誤りが2です。
+
+## 定期実行する
+
+スクリプトは定期実行を登録しません。必要なPCで、手動の送信が成功してから登録します。
+実行間隔は、Resendの契約プランの送信上限に収まるように決めてください。
+
+### Windowsタスクスケジューラ
+
+PowerShellで、`$scriptPath`を配置先の絶対パスに変えて実行します。次の例では30分ごとに実行し、直近の結果をログに残します。
+
+```powershell
+$scriptPath = 'C:\path\to\token_meter.py'
+$command = "uv run --script '$scriptPath' *> `"`$env:LOCALAPPDATA\token-meter.log`"; exit `$LASTEXITCODE"
+$encodedCommand = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+$action = New-ScheduledTaskAction -Execute 'pwsh' -Argument "-NoProfile -WindowStyle Hidden -EncodedCommand $encodedCommand"
+$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 30)
+Register-ScheduledTask -TaskName 'Token Meter' -Action $action -Trigger $trigger
+```
+
+この登録方法では、ユーザーがログオンしている間だけ実行されます。実行時にウィンドウが一瞬表示されることがあります。
+解除するには、`Unregister-ScheduledTask -TaskName 'Token Meter'`を実行します。
+
+### Linux・macOS
+
+cronやsystemdのユーザータイマーから、上の送信コマンドを絶対パスで実行します。
+定期実行の環境では`PATH`とシェルの環境変数が引き継がれないため、`uv`、`minisign`、`codex`、`claude`のある`PATH`と、上の環境変数を明示してください。
+APIキーを書いたファイルは、`chmod 600`で本人だけが読めるようにします。
+
+## トラブルシューティング
+
+| 症状 | 確認すること |
+| --- | --- |
+| Muse側で署名検証に失敗する | 登録済みの公開鍵が、送信に使った秘密鍵の組か確認します。鍵を作り直した場合は再登録します。`--output-dir`で書き出したファイルを`minisign -V`で検証できれば、PC側の署名は正常です。 |
+| `the secret key is not Ed25519` | `-E`なしで作ったSLH-DSA鍵です。`-E`を付けて作り直し、公開鍵を再登録します。 |
+| `minisign could not sign` | `-W`なしで作ったパスワード付きの鍵か、壊れた鍵です。`-W`を付けて作り直します。 |
+| `chatgpt is omitted` | `codex login status`で、ChatGPTアカウントでログインしているか確認します。 |
+| `claude is omitted` | `claude`を起動し、`/usage`で枠が表示されるか確認します。 |
+| `skipped ... because it has no reset time` | CLIがリセット日時を返さなかった枠です。その枠だけを省略します。 |
+| `Resend rejected the mail with HTTP status 401`または`403` | APIキー、キーのドメイン制限、送信元ドメインの登録状態を確認します。 |
+| `Resend could not be reached or did not answer in time` | 送信されたかどうかは不明です。Resendの管理画面で確認します。 |
+
+取得に失敗したサービスは警告を出して省略し、残りのサービスだけを送ります。両方とも失敗した場合は、送信せずに終了コード1で終わります。
+送信に失敗しても自動では再送しません。次回の実行で、その時点の使用量を新しく送ります。
+
+## テスト
+
+```sh
+cd tools/token-meter
+python3 -B -m unittest discover -s . -p "test_*.py"
+```
+
+テストは使用量の取得もメールの送信も行いません。minisignがある環境では、一時的な鍵で実際の署名と検証も確認します。

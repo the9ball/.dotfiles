@@ -1,0 +1,355 @@
+import base64
+import contextlib
+from datetime import datetime, timezone
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+import urllib.error
+
+import token_meter
+from token_meter import CollectorError
+
+ED25519_SIGNATURE = (b"untrusted comment: test\n" + base64.b64encode(b"ED" + bytes(72))
+                     + b"\ntrusted comment: test\n" + base64.b64encode(bytes(64)) + b"\n")
+WINDOWS = [{"label": "5時間枠", "used_percent": 1, "reset_at": "2030-01-01T00:00:00+00:00"}]
+
+
+def codex_window(minutes, percent=5, resets_at=1893456000):
+    """Return one app-server rate limit window; the default reset is 2030-01-01T00:00:00Z."""
+    return {"usedPercent": percent, "windowDurationMins": minutes, "resetsAt": resets_at}
+
+
+def claude_row(kind, percent=8, resets_at="2030-01-01T09:00:00+09:00", model=None):
+    """Return one usage_report row, scoped to a model when a name is given."""
+    scope = {"model": {"display_name": model}} if model else None
+    return {"kind": kind, "group": "any", "percent": percent, "resets_at": resets_at,
+            "scope": scope, "severity": "normal", "is_active": False}
+
+
+def claude_output(rows):
+    """Return stream-json lines that deliver the given usage rows."""
+    return "\n".join(json.dumps(message) for message in (
+        {"type": "system", "subtype": "init"},
+        {"type": "assistant", "usage_report": {"session": {}, "rate_limits": {"limits": rows}}},
+        {"type": "result", "result": "text"}))
+
+
+class QuietTestCase(unittest.TestCase):
+    """Capture warnings so that tests can check them without cluttering the output."""
+
+    def setUp(self):
+        """Redirect standard error for the duration of a test."""
+        self.stderr = io.StringIO()
+        redirect = contextlib.redirect_stderr(self.stderr)
+        redirect.__enter__()
+        self.addCleanup(redirect.__exit__, None, None, None)
+
+
+class CodexParsing(QuietTestCase):
+    def test_windows_are_labelled_by_duration_and_drop_account_data(self):
+        """Both windows are converted, and nothing else from the response is kept."""
+        limits = {"primary": codex_window(300, 5), "secondary": codex_window(10080, 6),
+                  "planType": "team"}
+        windows = token_meter.parse_codex_rate_limits({"rateLimits": limits, "accountId": "secret"})
+        self.assertEqual(windows, [
+            {"label": "5時間枠", "used_percent": 5, "reset_at": "2030-01-01T00:00:00+00:00"},
+            {"label": "週間枠", "used_percent": 6, "reset_at": "2030-01-01T00:00:00+00:00"}])
+
+    def test_weekly_primary_window_keeps_its_label(self):
+        """A plan whose primary window is weekly is not reported as the 5-hour window."""
+        windows = token_meter.parse_codex_rate_limits(
+            {"rateLimits": {"primary": codex_window(10080), "secondary": None}})
+        self.assertEqual([window["label"] for window in windows], ["週間枠"])
+
+    def test_codex_bucket_takes_precedence(self):
+        """The codex bucket wins over the backward-compatible single bucket."""
+        windows = token_meter.parse_codex_rate_limits({
+            "rateLimits": {"primary": codex_window(300, 1)},
+            "rateLimitsByLimitId": {"codex": {"primary": codex_window(300, 2)}}})
+        self.assertEqual(windows[0]["used_percent"], 2)
+
+    def test_unusable_windows_are_skipped_with_a_warning(self):
+        """Unknown durations and missing reset times drop only the affected window."""
+        for unusable in (codex_window(60), codex_window(300, resets_at=None)):
+            with self.subTest(unusable=unusable):
+                self.stderr.truncate(0)
+                windows = token_meter.parse_codex_rate_limits(
+                    {"rateLimits": {"primary": unusable, "secondary": codex_window(10080)}})
+                self.assertEqual([window["label"] for window in windows], ["週間枠"])
+                self.assertIn("skipped", self.stderr.getvalue())
+
+    def test_unexpected_results_are_rejected(self):
+        """Malformed or empty results raise the documented error type."""
+        for result in (None, {}, {"rateLimits": {}}, {"rateLimits": {"primary": 1}},
+                       {"rateLimits": {"primary": codex_window(300, "5")}},
+                       {"rateLimits": {"primary": codex_window(300, resets_at="soon")}}):
+            with self.subTest(result=result), self.assertRaises(CollectorError):
+                token_meter.parse_codex_rate_limits(result)
+
+
+class ClaudeParsing(QuietTestCase):
+    def test_rows_are_converted_with_model_scoped_labels(self):
+        """Session, weekly, and per-model rows get labels and UTC reset times."""
+        windows = token_meter.parse_claude_usage(claude_output([
+            claude_row("session", 8), claude_row("weekly_all", 4),
+            claude_row("weekly_scoped", 2.5, model="Example")]))
+        reset_at = "2030-01-01T00:00:00+00:00"
+        self.assertEqual(windows, [
+            {"label": "5時間枠", "used_percent": 8, "reset_at": reset_at},
+            {"label": "週間枠", "used_percent": 4, "reset_at": reset_at},
+            {"label": "週間枠（Example）", "used_percent": 2.5, "reset_at": reset_at}])
+
+    def test_unusable_rows_are_skipped_with_a_warning(self):
+        """Unknown kinds, unnamed scopes, and missing reset times drop only the affected row."""
+        for unusable in (claude_row("monthly"), claude_row("weekly_scoped"),
+                         claude_row("session", resets_at=None)):
+            with self.subTest(unusable=unusable):
+                self.stderr.truncate(0)
+                windows = token_meter.parse_claude_usage(
+                    claude_output([unusable, claude_row("weekly_all")]))
+                self.assertEqual([window["label"] for window in windows], ["週間枠"])
+                self.assertIn("skipped", self.stderr.getvalue())
+
+    def test_missing_or_malformed_reports_are_rejected(self):
+        """Text-only output, unavailable limits, and malformed rows raise the documented error."""
+        text_only = json.dumps({"type": "assistant", "message": {"content": "8% used"}})
+        for output in ("", "not json", text_only, claude_output(None), claude_output([]),
+                       claude_output([1]), claude_output([claude_row("session", None)]),
+                       claude_output([claude_row("session", resets_at="soon")]),
+                       claude_output([claude_row("session", resets_at="2030-01-01T00:00:00")])):
+            with self.subTest(output=output), self.assertRaises(CollectorError):
+                token_meter.parse_claude_usage(output)
+
+
+class WindowValues(unittest.TestCase):
+    def test_percentage_is_limited_to_the_payload_range(self):
+        """Values outside 0-100 are clamped, and non-numbers are rejected."""
+        now = datetime.now(timezone.utc)
+        for value, expected in ((-1, 0), (0, 0), (99.5, 99.5), (100, 100), (130, 100)):
+            self.assertEqual(token_meter.make_window("x", value, now)["used_percent"], expected)
+        for value in (None, True, "5", float("nan")):
+            with self.subTest(value=value), self.assertRaises(CollectorError):
+                token_meter.make_window("x", value, now)
+
+
+# A stand-in for `codex app-server`: it interleaves a notification, a server request that reuses
+# our ID, and a non-JSON line, and answers only after a correct handshake.
+FAKE_SERVER = """
+import json, sys
+def receive(): return json.loads(sys.stdin.readline())
+def reply(message): print(json.dumps(message), flush=True)
+assert receive()["method"] == "initialize"
+print("noise", flush=True)
+reply({"method": "configWarning"})
+reply({"id": 1, "result": {}})
+assert receive() == {"method": "initialized"}
+assert receive()["method"] == "account/rateLimits/read"
+reply({"id": 2, "method": "server/request"})
+reply(json.loads(sys.argv[1]))
+"""
+
+
+class ChildProcesses(QuietTestCase):
+    def start_server(self, program, *arguments):
+        """Start a Python stand-in for the app-server and clean it up after the test."""
+        process = token_meter.start_child(
+            [sys.executable, "-c", program, *arguments], tempfile.gettempdir(),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(token_meter.close_server, process)
+        return process
+
+    def test_handshake_returns_the_matching_response(self):
+        """Notifications, server requests, and noise are not mistaken for the answer."""
+        process = self.start_server(FAKE_SERVER, json.dumps({"id": 2, "result": {"value": 1}}))
+        self.assertEqual(token_meter.read_codex_result(process, 20), {"value": 1})
+
+    def test_server_failures_raise_collector_errors(self):
+        """An error response, an early exit, and silence are reported without raw output."""
+        refusal = json.dumps({"id": 2, "error": {"message": "private detail"}})
+        for program, timeout, expected in (
+                (FAKE_SERVER, 20, "rejected"), ("", 20, "codex app-server"),
+                ("import time; time.sleep(30)", 0.2, "did not answer")):
+            with self.subTest(expected=expected):
+                process = self.start_server(program, refusal)
+                with self.assertRaisesRegex(CollectorError, expected) as raised:
+                    token_meter.read_codex_result(process, timeout)
+                self.assertNotIn("private detail", str(raised.exception))
+                token_meter.stop_child(process)
+
+    def test_timeout_ends_grandchildren_that_hold_the_output(self):
+        """A shim whose real program keeps the pipe open cannot block the collector."""
+        shim = ("import subprocess, sys;"
+                "subprocess.run([sys.executable, '-c', 'import time; time.sleep(30)'])")
+        started = time.monotonic()
+        with self.assertRaisesRegex(CollectorError, "did not finish"):
+            token_meter.run_child([sys.executable, "-c", shim], tempfile.gettempdir(), 1)
+        self.assertLess(time.monotonic() - started, 15)
+
+    def test_children_do_not_receive_the_api_key(self):
+        """The Resend key stays in this process while other variables are inherited."""
+        program = "import os; print(os.environ.get('RESEND_API_KEY'), os.environ['TOKEN_METER_TO'])"
+        with mock.patch.dict(os.environ, {"RESEND_API_KEY": "secret", "TOKEN_METER_TO": "to"}):
+            exit_code, output = token_meter.run_child(
+                [sys.executable, "-c", program], tempfile.gettempdir(), 20)
+        self.assertEqual((exit_code, output.split()), (0, ["None", "to"]))
+
+
+class Services(QuietTestCase):
+    def test_a_failed_service_is_omitted(self):
+        """One failure leaves the other service in the report and is explained."""
+        services = token_meter.collect_services({
+            "chatgpt": mock.Mock(side_effect=CollectorError("logged out")),
+            "claude": mock.Mock(return_value=WINDOWS)}, "directory")
+        self.assertEqual(services, {"claude": {"windows": WINDOWS}})
+        self.assertIn("chatgpt is omitted: logged out", self.stderr.getvalue())
+
+    def test_no_service_is_an_error(self):
+        """Nothing is signed or sent when every service failed."""
+        with self.assertRaises(CollectorError):
+            token_meter.collect_services(
+                {"claude": mock.Mock(side_effect=CollectorError("x"))}, "directory")
+
+
+class Message(unittest.TestCase):
+    def test_payload_follows_the_agreed_format(self):
+        """The payload holds exactly the agreed fields."""
+        payload = token_meter.build_payload(
+            {"claude": {"windows": WINDOWS}}, datetime(2030, 1, 1, tzinfo=timezone.utc), "n")
+        self.assertEqual(json.loads(payload), {
+            "version": 1, "fetched_at": "2030-01-01T00:00:00+00:00", "nonce": "n",
+            "services": {"claude": {"windows": WINDOWS}}})
+
+    def test_body_has_four_lines_that_decode_to_the_inputs(self):
+        """Each marker is followed by one base64 line, even for long input."""
+        payload = "枠".encode() * 500
+        lines = token_meter.build_body(payload, ED25519_SIGNATURE).splitlines()
+        self.assertEqual(lines[::2], ["TOKEN-METER-PAYLOAD-V1", "TOKEN-METER-SIGNATURE-V1"])
+        self.assertEqual([base64.b64decode(line) for line in lines[1::2]],
+                         [payload, ED25519_SIGNATURE])
+
+    def test_request_carries_the_message_and_required_headers(self):
+        """The request goes to Resend with authentication, a nonce, and a User-Agent."""
+        request = token_meter.build_request("key", "from@example.com", "to@example.com", "body", "n")
+        self.assertEqual((request.get_method(), request.full_url),
+                         ("POST", "https://api.resend.com/emails"))
+        self.assertEqual(json.loads(request.data), {
+            "from": "from@example.com", "to": ["to@example.com"],
+            "subject": "TOKEN-METER-USAGE v1", "text": "body"})
+        self.assertEqual(dict(request.header_items()), {
+            "Authorization": "Bearer key", "Content-type": "application/json",
+            "Idempotency-key": "n", "User-agent": "token-meter/1"})
+
+
+class Sending(unittest.TestCase):
+    def test_failures_are_reported_without_the_response_body(self):
+        """HTTP and connection failures become errors that omit private details."""
+        http_error = urllib.error.HTTPError("url", 403, "x", {}, io.BytesIO(b"private detail"))
+        for failure, expected in ((http_error, "HTTP status 403"),
+                                  (urllib.error.URLError("private detail"), "could not be reached"),
+                                  (TimeoutError("private detail"), "could not be reached")):
+            with (self.subTest(expected=expected),
+                  mock.patch("urllib.request.OpenerDirector.open", side_effect=failure),
+                  self.assertRaisesRegex(CollectorError, expected) as raised):
+                token_meter.send_request(mock.Mock())
+            self.assertNotIn("private detail", str(raised.exception))
+
+    def test_redirects_are_refused(self):
+        """No follow-up request is built, so the API key cannot reach another host."""
+        self.assertIsNone(token_meter.RejectRedirects().redirect_request(
+            mock.Mock(), None, 302, "Found", {}, "https://example.com/"))
+
+
+class Signing(unittest.TestCase):
+    def test_only_ed25519_signatures_are_accepted(self):
+        """Both Ed25519 forms pass; SLH-DSA and malformed files are rejected."""
+        for algorithm in (b"ED", b"Ed"):
+            token_meter.check_signature_algorithm(b"comment\n" + base64.b64encode(algorithm + b"x"))
+        for signature in (b"", b"comment\n???", b"comment\n" + base64.b64encode(b"SLH-DSA")):
+            with self.subTest(signature=signature), self.assertRaises(CollectorError):
+                token_meter.check_signature_algorithm(signature)
+
+    @unittest.skipUnless(shutil.which("minisign"), "minisign is not installed")
+    def test_real_minisign_signs_and_rejects_the_default_key_type(self):
+        """A key made as documented yields a verifiable signature; a default 2.x key does not."""
+        with tempfile.TemporaryDirectory() as directory:
+            for name, options in (("ed", ["-E"]), ("default", [])):
+                subprocess.run([shutil.which("minisign"), "-G", *options, "-W", "-p", f"{name}.pub",
+                                "-s", f"{name}.key"], cwd=directory, check=True, capture_output=True)
+            signature = token_meter.sign_payload(b"payload", Path(directory, "ed.key"), directory)
+            self.assertNotIn(b"\r", signature)
+            Path(directory, "usage.json.minisig").write_bytes(signature)
+            subprocess.run([shutil.which("minisign"), "-V", "-p", "ed.pub", "-m", "usage.json"],
+                           cwd=directory, check=True, capture_output=True)
+            with self.assertRaisesRegex(CollectorError, "not Ed25519"):
+                token_meter.sign_payload(b"payload", Path(directory, "default.key"), directory)
+
+
+class CommandLine(QuietTestCase):
+    def run_main(self, arguments, environment):
+        """Run main with fake collection and signing; return its exit code, output, and sender."""
+        stdout = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="\n")
+        stderr = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="\n")
+        with (mock.patch.dict(os.environ, environment),
+              mock.patch.object(token_meter, "collect_chatgpt", return_value=WINDOWS),
+              mock.patch.object(token_meter, "collect_claude", return_value=WINDOWS),
+              mock.patch.object(token_meter, "sign_payload", return_value=ED25519_SIGNATURE) as sign,
+              mock.patch.object(token_meter, "send_request") as send,
+              contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr)):
+            exit_code = token_meter.main(arguments)
+            stdout.flush()
+            stderr.flush()
+        return exit_code, (stdout.buffer.getvalue() + stderr.buffer.getvalue()).decode(), sign, send
+
+    def test_dry_run_writes_verifiable_files_without_sending(self):
+        """A dry run needs no mail settings, prints the message, and writes the same content."""
+        environment = {"RESEND_API_KEY": "", "TOKEN_METER_FROM": "", "TOKEN_METER_TO": "",
+                       "TOKEN_METER_SECRET_KEY": "custom.key"}
+        with tempfile.TemporaryDirectory() as directory:
+            output_directory = Path(directory, "new")
+            exit_code, output, sign, send = self.run_main(
+                ["--dry-run", "--output-dir", str(output_directory)], environment)
+            payload = (output_directory / "usage.json").read_bytes()
+            body = (output_directory / "message.txt").read_text(encoding="ascii")
+            self.assertEqual((output_directory / "usage.json.minisig").read_bytes(),
+                             ED25519_SIGNATURE)
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(sign.call_args.args[:2], (payload, Path("custom.key").absolute()))
+        self.assertEqual(body, token_meter.build_body(payload, ED25519_SIGNATURE))
+        self.assertIn(body, output)
+        send.assert_not_called()
+
+    def test_sending_uses_the_settings_and_payload_nonce(self):
+        """A normal run sends one request whose idempotency key is the payload nonce."""
+        exit_code, _, sign, send = self.run_main([], {
+            "RESEND_API_KEY": "key", "TOKEN_METER_FROM": "from@example.com",
+            "TOKEN_METER_TO": "to@example.com"})
+        self.assertEqual(exit_code, 0)
+        request = send.call_args.args[0]
+        message = json.loads(request.data)
+        self.assertEqual((message["from"], message["to"]), ("from@example.com", ["to@example.com"]))
+        self.assertEqual(request.get_header("Idempotency-key"),
+                         json.loads(sign.call_args.args[0])["nonce"])
+
+    def test_missing_settings_stop_before_signing(self):
+        """Each missing mail setting is named, and nothing is signed or sent."""
+        complete = {"RESEND_API_KEY": "key", "TOKEN_METER_FROM": "from", "TOKEN_METER_TO": "to"}
+        for name in complete:
+            with self.subTest(name=name):
+                exit_code, output, sign, send = self.run_main([], {**complete, name: " "})
+                self.assertEqual(exit_code, 1)
+                self.assertIn(name, output)
+                sign.assert_not_called()
+                send.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
