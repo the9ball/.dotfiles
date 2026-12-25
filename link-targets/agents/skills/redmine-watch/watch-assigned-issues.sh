@@ -193,12 +193,12 @@ commit_state() {
       printf '%s\t%s\n' "${committed_issue_ids[index]}" "${committed_journal_ids[index]}" || return 1
       index=$((index + 1))
     done
-  } >> "${temporary_file}" || return 1
+  } >> "${temporary_file}" || { rm -f -- "${temporary_file}" 2>/dev/null; return 1; }
   if mv -f "${temporary_file}" "${state_file}"; then
     return 0
   fi
   sleep 1
-  mv -f "${temporary_file}" "${state_file}" || return 1
+  mv -f "${temporary_file}" "${state_file}" || { rm -f -- "${temporary_file}" 2>/dev/null; return 1; }
 }
 
 commit_state_or_exit() {
@@ -262,16 +262,16 @@ load_status_reference() {
 save_status_reference_cache() {
   local statuses_json="$1"
   local temporary_file="${status_reference_cache_file}.tmp.$$"
-  printf '%s' "${statuses_json}" > "${temporary_file}" || return 1
-  mv -f "${temporary_file}" "${status_reference_cache_file}"
+  printf '%s' "${statuses_json}" > "${temporary_file}" || { rm -f -- "${temporary_file}" 2>/dev/null; return 1; }
+  mv -f "${temporary_file}" "${status_reference_cache_file}" || { rm -f -- "${temporary_file}" 2>/dev/null; return 1; }
 }
 
-remove_stale_temporary_files() {
-  local candidate
-  for candidate in "${state_file}.tmp."* "${status_reference_cache_file}.tmp."*; do
-    [ -f "${candidate}" ] || continue
-    rm -f -- "${candidate}" 2>/dev/null || true
-  done
+# 一時ファイルは自プロセスの正確なパスだけを片付ける。パターンで拾うと、
+# 所有権の受け渡しの途中で並行している別プロセスが mv 前の一時ファイルを消してしまう。
+# 異常終了したプロセスの残置ファイルは、所有を確認できないため消さずに残す
+# (次回起動時に同じ名前を使うのは PID が再利用された場合だけで、その場合は上書きされる)。
+remove_own_temporary_files() {
+  rm -f -- "${state_file}.tmp.$$" "${status_reference_cache_file}.tmp.$$" 2>/dev/null || true
 }
 
 # journal の差分を1行の通知文へ畳む jq プログラム。
@@ -362,7 +362,7 @@ consecutive_discovery_failures=0
 status_cache_save_failure_warned=0
 
 while true; do
-  remove_stale_temporary_files
+  remove_own_temporary_files
 
   # --- ステータス参照表の更新と、疎通の確認 ---------------------------------
   statuses_json="$(run_redmine statuses list || true)"
