@@ -82,6 +82,8 @@ def child_environment():
 
 def find_program(name):
     """Return the full path of a program on PATH, or raise CollectorError."""
+    # Windows would otherwise prefer a program of the same name in the current directory.
+    os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
     path = shutil.which(name)
     if path is None:
         raise CollectorError(f"{name} was not found on PATH")
@@ -106,11 +108,11 @@ def stop_child(process):
     # direct child would leave it running with our pipes open.
     if os.name == "nt":
         try:
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)],
+            subprocess.run([find_program("taskkill"), "/T", "/F", "/PID", str(process.pid)],
                            env=child_environment(), stdin=subprocess.DEVNULL,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=EXIT_TIMEOUT_SECONDS, check=False)
-        except (OSError, subprocess.TimeoutExpired):
+                           timeout=EXIT_TIMEOUT_SECONDS, check=True)
+        except (CollectorError, OSError, subprocess.SubprocessError):
             process.kill()
     else:
         try:
@@ -147,10 +149,14 @@ def make_window(label, used_percent, reset_at):
     if (isinstance(used_percent, bool) or not isinstance(used_percent, (int, float))
             or not math.isfinite(used_percent)):
         raise CollectorError(f"{label}: the used percentage is not a number")
+    try:
+        reset_at = reset_at.astimezone(timezone.utc)
+    except OverflowError as error:
+        raise CollectorError(f"{label} has an invalid reset time") from error
     return {
         "label": label,
         "used_percent": min(max(used_percent, 0), 100),
-        "reset_at": reset_at.astimezone(timezone.utc).isoformat(timespec="seconds"),
+        "reset_at": reset_at.isoformat(timespec="seconds"),
     }
 
 

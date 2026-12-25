@@ -51,7 +51,8 @@ def minisign_works():
     # An aqua shim may be on PATH although its package cannot be resolved from other directories.
     program = shutil.which("minisign")
     return program is not None and subprocess.run(
-        [program, "-v"], cwd=tempfile.gettempdir(), capture_output=True, check=False).returncode == 0
+        [program, "-v"], cwd=tempfile.gettempdir(), env=token_meter.child_environment(),
+        capture_output=True, check=False).returncode == 0
 
 
 class QuietTestCase(unittest.TestCase):
@@ -124,6 +125,7 @@ class ClaudeParsing(QuietTestCase):
         for unusable in (1, claude_row("monthly"), claude_row("weekly_scoped"),
                          claude_row("session", resets_at=None),
                          claude_row("session", resets_at="soon"),
+                         claude_row("session", resets_at="0001-01-01T00:00:00+01:00"),
                          claude_row("session", resets_at="2030-01-01T00:00:00"),
                          claude_row("weekly_scoped", percent=None, model="x" * 36)):
             with self.subTest(unusable=unusable):
@@ -247,6 +249,26 @@ class ChildProcesses(QuietTestCase):
                 token_meter.run_child([sys.executable, "-c", shim], directory, 2)
             time.sleep(4)
             self.assertFalse(Path(directory, "survived").exists())
+
+    @unittest.skipUnless(os.name == "nt", "taskkill is used only on Windows")
+    def test_failed_taskkill_falls_back_to_ending_the_child(self):
+        """A child is ended directly when taskkill reports an error."""
+        process = token_meter.start_child(
+            [sys.executable, "-c", "import time; time.sleep(30)"], tempfile.gettempdir())
+        self.addCleanup(process.kill)
+        failure = subprocess.CalledProcessError(1, "taskkill")
+        with mock.patch.object(token_meter.subprocess, "run", side_effect=failure) as run:
+            token_meter.stop_child(process)
+        self.assertTrue(run.call_args.kwargs["check"])
+        self.assertIsNotNone(process.poll())
+
+    @unittest.skipUnless(os.name == "nt", "only Windows searches the current directory")
+    def test_programs_in_the_current_directory_are_ignored(self):
+        """A program beside the caller is not started in place of the one on PATH."""
+        with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory):
+            Path("token-meter-example.exe").touch()
+            with self.assertRaisesRegex(CollectorError, "not found"):
+                token_meter.find_program("token-meter-example")
 
     def test_surviving_descendant_does_not_block_a_finished_child(self):
         """The result is returned even while a background descendant still holds the output."""
@@ -408,12 +430,14 @@ class Signing(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             for name, options in (("ed", ["-E"]), ("default", [])):
                 subprocess.run([shutil.which("minisign"), "-G", *options, "-W", "-p", f"{name}.pub",
-                                "-s", f"{name}.key"], cwd=directory, check=True, capture_output=True)
+                                "-s", f"{name}.key"], cwd=directory, env=token_meter.child_environment(),
+                                check=True, capture_output=True)
             signature = token_meter.sign_payload(b"payload", Path(directory, "ed.key"), directory)
             self.assertNotIn(b"\r", signature)
             Path(directory, "usage.json.minisig").write_bytes(signature)
             subprocess.run([shutil.which("minisign"), "-V", "-p", "ed.pub", "-m", "usage.json"],
-                           cwd=directory, check=True, capture_output=True)
+                           cwd=directory, env=token_meter.child_environment(),
+                           check=True, capture_output=True)
             with self.assertRaisesRegex(CollectorError, "not Ed25519"):
                 token_meter.sign_payload(b"payload", Path(directory, "default.key"), directory)
 
