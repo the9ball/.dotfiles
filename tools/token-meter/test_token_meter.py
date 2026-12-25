@@ -1,6 +1,7 @@
 import base64
 import contextlib
 from datetime import datetime, timezone
+import http.server
 import io
 import json
 import os
@@ -9,10 +10,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
 import urllib.error
+import urllib.request
 
 import token_meter
 from token_meter import CollectorError
@@ -185,6 +188,26 @@ class ChildProcesses(QuietTestCase):
                 self.assertNotIn("private detail", str(raised.exception))
                 token_meter.stop_child(process)
 
+    def test_unrelated_messages_do_not_extend_the_deadline(self):
+        """A server that keeps sending notifications without answering still times out."""
+        chatter = "import time\nwhile True: print('{\"method\": \"x\"}', flush=True); time.sleep(0.05)"
+        process = self.start_server(chatter)
+        # Without a deadline the loop would never end, so stop the server as a fallback.
+        fallback = threading.Timer(10, token_meter.stop_child, [process])
+        fallback.start()
+        self.addCleanup(fallback.cancel)
+        with self.assertRaisesRegex(CollectorError, "did not answer"):
+            token_meter.read_codex_result(process, 1)
+        token_meter.stop_child(process)
+
+    def test_claude_failure_is_not_parsed(self):
+        """Output of a failed claude run is not used, even if it looks valid."""
+        output = claude_output([claude_row("session")])
+        with (mock.patch.object(token_meter, "find_program", return_value="claude"),
+              mock.patch.object(token_meter, "run_child", return_value=(1, output)),
+              self.assertRaisesRegex(CollectorError, "code 1")):
+            token_meter.collect_claude("directory")
+
     def test_timeout_ends_grandchildren_that_hold_the_output(self):
         """A shim whose real program keeps the pipe open cannot block the collector."""
         shim = ("import subprocess, sys;"
@@ -263,9 +286,35 @@ class Sending(unittest.TestCase):
             self.assertNotIn("private detail", str(raised.exception))
 
     def test_redirects_are_refused(self):
-        """No follow-up request is built, so the API key cannot reach another host."""
-        self.assertIsNone(token_meter.RejectRedirects().redirect_request(
-            mock.Mock(), None, 302, "Found", {}, "https://example.com/"))
+        """A redirect is an error, and the API key never reaches the new location."""
+        requested_paths = []
+
+        class Redirect(http.server.BaseHTTPRequestHandler):
+            """Redirect every request to another path of the same server."""
+
+            def respond(self):
+                """Record the path and answer with a redirect, or success at the new location."""
+                requested_paths.append(self.path)
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                self.send_response(200 if self.path == "/new" else 302)
+                self.send_header("Location", "/new")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            do_GET = do_POST = respond
+
+            def log_message(self, *arguments):
+                """Keep the test output quiet."""
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Redirect)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        request = urllib.request.Request(f"http://127.0.0.1:{server.server_port}/old", data=b"x")
+        with (mock.patch.dict(os.environ, {"NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}),
+              self.assertRaisesRegex(CollectorError, "HTTP status 302")):
+            token_meter.send_request(request)
+        self.assertEqual(requested_paths, ["/old"])
 
 
 class Signing(unittest.TestCase):
@@ -338,6 +387,19 @@ class CommandLine(QuietTestCase):
         self.assertEqual((message["from"], message["to"]), ("from@example.com", ["to@example.com"]))
         self.assertEqual(request.get_header("Idempotency-key"),
                          json.loads(sign.call_args.args[0])["nonce"])
+
+    def test_secret_key_path_expands_the_home_directory(self):
+        """Both the default path and a custom path may start with a tilde."""
+        for setting, expected in (("", ".config/token-meter/meter.key"), ("~/my.key", "my.key")):
+            with self.subTest(setting=setting):
+                _, _, sign, _ = self.run_main(["--dry-run"], {"TOKEN_METER_SECRET_KEY": setting})
+                self.assertEqual(sign.call_args.args[1], Path.home() / expected)
+
+    def test_output_directory_requires_a_dry_run(self):
+        """The option is refused for a run that would send mail."""
+        with self.assertRaises(SystemExit) as raised:
+            token_meter.parse_arguments(["--output-dir", "x"])
+        self.assertEqual(raised.exception.code, 2)
 
     def test_missing_settings_stop_before_signing(self):
         """Each missing mail setting is named, and nothing is signed or sent."""
