@@ -202,6 +202,13 @@ This exception does not authorize changes outside the task's range, loss of pre-
 
 - For AI reviews with Advisor or explicit read scope contracts, apply the advisor-review Skill self-contained contract. If the skill cannot be resolved, stop.
 
+## User-requested reviews
+
+- When the user asks for a review of a pull request, branch, commit, or diff, the agent that received the request also asks Codex for an independent review of the same target by default, in addition to its own review, unless the user says it is not needed. Mere reading, status checks, `review-consolidation`, and reviews of plans or documents are outside this default.
+- When the agent that received the request is Codex itself, it does not request a duplicate review from the same model family; instead, it asks Claude for the independent review when Claude can be used. Below, "the other reviewer" means Codex, or Claude in this case.
+- Ask the other reviewer in a fresh session, without passing the conclusion of any review already produced, and fix the target by its head and base SHAs. Follow the `codex-invocation` or `claude-invocation` Skill, as applicable, for how to start it; this section does not restate those procedures.
+- The requesting agent checks the other reviewer's findings itself, reconciles duplicates and disagreements, and reports one combined result that shows which findings came from which review. It does not take the other reviewer's conclusion at face value.
+- If the other reviewer cannot be used, for example because of a usage limit, a missing login, or its absence from the environment, continue with the agent's own review and state in the result that the Codex or Claude review, as applicable, was not done and why; do not silently substitute another route. This default changes neither the ready, final-gate, or merge conditions nor the authorization for external operations such as posting the result, which follow the existing rules.
 
 ## Implementation plans and runbooks
 
