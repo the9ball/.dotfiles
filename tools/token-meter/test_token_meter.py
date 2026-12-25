@@ -231,16 +231,17 @@ class ChildProcesses(QuietTestCase):
 
     def test_children_do_not_receive_credentials(self):
         """Keys and tokens stay in this process while other variables are inherited."""
-        program = "import json, os; print(json.dumps(dict(os.environ)))"
+        # Print names only, because the output is stored in a file and may include real variables.
+        program = "import os; print(os.environ['TOKEN_METER_TO'], *os.environ)"
         credentials = {name: "secret" for name in (
             "RESEND_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY",
             "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN")}
         with mock.patch.dict(os.environ, {**credentials, "TOKEN_METER_TO": "to"}):
             exit_code, output = token_meter.run_child(
                 [sys.executable, "-c", program], tempfile.gettempdir(), 20)
-        environment = json.loads(output)
-        self.assertEqual((exit_code, environment["TOKEN_METER_TO"]), (0, "to"))
-        self.assertFalse(credentials.keys() & environment.keys())
+        value, *names = output.split()
+        self.assertEqual((exit_code, value), (0, "to"))
+        self.assertFalse(credentials.keys() & set(names))
 
 
 class Services(QuietTestCase):

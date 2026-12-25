@@ -124,7 +124,7 @@ $command = "`$env:CODEX_HOME = 'C:\path\to\codex-home'; `$env:CLAUDE_CONFIG_DIR 
 cronやsystemdのユーザータイマーから、上の送信コマンドを絶対パスで実行します。
 定期実行の環境では`PATH`とシェルの環境変数が引き継がれないため、`uv`、`minisign`、`codex`、`claude`のある`PATH`と、上の環境変数を明示してください。
 アカウントを切り替えている場合は、`CODEX_HOME`と`CLAUDE_CONFIG_DIR`も指定します。
-通信の停滞で処理が残り続けないように、`timeout 10m`やsystemdの`TimeoutStartSec=10min`で、実行時間の上限も設定してください。
+通信の停滞で処理が残り続けないように、実行時間の上限も設定してください。cronでは`timeout 10m`（macOSではGNU coreutilsの導入が必要）、systemdでは`Type=oneshot`と`TimeoutStartSec=10min`を使えます。
 APIキーを書いたファイルは、`chmod 600`で本人だけが読めるようにします。
 
 ## トラブルシューティング

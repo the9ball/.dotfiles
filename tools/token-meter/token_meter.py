@@ -54,7 +54,7 @@ def warn(message):
 
 
 def child_environment():
-    """Return the environment for child processes, without credentials."""
+    """Return the environment for child processes, without WITHHELD_VARIABLES."""
     environment = os.environ.copy()
     for name in WITHHELD_VARIABLES:
         environment.pop(name, None)
