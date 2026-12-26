@@ -33,7 +33,7 @@ When changing or redesigning this contract itself, refer to the non-runtime Desi
 - The standard route for GitHub service/API operations is the official `gh` / `gh api`, regardless of the execution environment. Even if the host provides another route, do not switch to Connector, MCP, app integration, browser, direct HTTP, another CLI, or another account as a fallback or alternative route for this contract.
 - A host-specific integration workflow is treated as a separate workflow only if it is explicitly adopted. This rule does not mean that each product lacks that capability.
 - This guide is a behavioral contract; it does not define host-side technical enforcement such as permissions, hooks, or managed settings.
-- Merging a pull request as an agent task, including the related issue's post-merge update and closure in a repository that adopted that workflow, is owned by the `github-pr-merge-followup` Skill; this guide still owns the GitHub service semantics it uses.
+- In a repository that adopted the `github-pr-merge-followup` workflow, that Skill owns only the related issue's side of a pull request: the Issue mapping required when an agent creates a pull request or updates its body, the pre-merge confirmation of the related issue, and its post-merge update and closure. It does not own merging itself; this guide still owns the GitHub service semantics involved.
 
 ### Diagnosing access failure
 
