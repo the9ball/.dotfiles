@@ -41,6 +41,10 @@ ref="$HOME/dotfiles-reference"
 url=https://github.com/the9ball/.dotfiles.git
 test -d "$ref"
 test ! -L "$ref"
+physical_ref=$(cd "$ref" && pwd -P)
+worktree=$(git -C "$ref" rev-parse --show-toplevel)
+physical_worktree=$(cd "$worktree" && pwd -P)
+test "$physical_ref" = "$physical_worktree"
 origin=$(git -C "$ref" remote get-url --all origin)
 branch=$(git -C "$ref" symbolic-ref HEAD)
 upstream=$(git -C "$ref" rev-parse --symbolic-full-name '@{upstream}')
@@ -62,6 +66,10 @@ printf '%s -> %s\n' "$old" "$new"
 git -C "$ref" log --oneline "$old..$new"
 git -C "$ref" diff --name-status "$old" "$new"
 ```
+
+Require the actual Git worktree root to equal the physical reference directory.
+On Windows compare resolved paths equivalently and reject a linked/reparse
+reference directory; a broken clone must not fall through to its parent repo.
 
 Fast-forward alone does not prove freshness: require HEAD, origin/master and
 fresh remote master to agree; record the SHAs and check time. Wrong branch or
