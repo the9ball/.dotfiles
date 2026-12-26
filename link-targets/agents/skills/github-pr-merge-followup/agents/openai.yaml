@@ -1,4 +1,4 @@
 interface:
   display_name: "PRマージ後のIssue後処理"
-  short_description: "PRをマージし、関連Issueの更新とクローズまで行う"
+  short_description: "closeタグ付きPRのマージと関連Issue後処理を行う"
   default_prompt: "Use $github-pr-merge-followup to merge this pull request and follow up its related issue."
