@@ -868,7 +868,12 @@ class InstructionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), private_path)
         write(self.root, private_path, "ignored bytes must not be parsed\n").write_bytes(b"\xff")
-        texts, _ = VALIDATOR.validate(self.root)
+        # The validator shells out to git for this fixture's inventory. Keep
+        # inherited GIT_DIR/GIT_WORK_TREE overrides (set for a linked
+        # worktree's real-repository checks) from redirecting that call to
+        # the outer repository's index.
+        with patch.dict(os.environ, environment, clear=True):
+            texts, _ = VALIDATOR.validate(self.root)
         self.assertNotIn(private_path, texts)
 
     def test_optional_overlay_exemption_is_exact(self) -> None:

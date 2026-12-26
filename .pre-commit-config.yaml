@@ -19,7 +19,7 @@ repos:
         language: system
         entry: sh scripts/check-files.sh shellcheck-sh
         stages: [manual]
-        files: &sh_files '^(bin/fs|scripts/check-files\.sh)$'
+        files: &sh_files '^(bin/fs|scripts/(check-files|check-instructions)\.sh)$'
         exclude: &template_excludes '(^git-completion/|\.tmpl$|(^|/)chezmoi/\.chezmoitemplates/|(^|/)chezmoi/(.*/)?(modify_|create_)[^/]*$)'
       - id: sh-syntax
         name: POSIX sh syntax
@@ -93,6 +93,20 @@ repos:
         stages: [manual]
         pass_filenames: false
         files: '^(tools/gmail-filters/|\.pre-commit-config\.yaml$)'
+      - id: validate-instructions
+        name: Instruction reference validation
+        language: system
+        entry: python3 -B link-targets/agents/tools/validate-instructions.py
+        stages: [manual]
+        pass_filenames: false
+        files: '^(link-targets/agents/|web-agents/|codex-wsl/|\.pre-commit-config\.yaml$)'
+      - id: instruction-test-results-tests
+        name: Instruction test results unit tests
+        language: system
+        entry: python3 -B scripts/test-instruction-test-results.py
+        stages: [manual]
+        pass_filenames: false
+        files: '^(scripts/(instruction-test-results|test-instruction-test-results)\.py|\.pre-commit-config\.yaml$)'
       - id: token-meter-tests
         name: Token meter unit tests
         language: system
