@@ -47,7 +47,7 @@ Examples include task-branch pushes, updates to the task's own Draft PR, PR body
 
 **Exceptions.** Require explicit user instructions or an applicable specific grant. Explicit prohibitions, missing permissions, and mandatory stops still block execution.
 
-- Merge, auto-merge, and Issue close. The user or Orchestrator owns these operations, and the Orchestrator follows explicit or conditional authorization. Authorization to merge or set auto-merge also covers the automatic closing of reviewed Issues under "Closing references" in the `github` Skill. Any other Issue close needs its own authorization.
+- Merge, auto-merge, and Issue close. The user or an independent AI merge executor under "Merge execution role separation" owns merge and auto-merge, subject to explicit or conditional authorization. Standalone Issue close remains with the user or Orchestrator under its existing authorization. Authorization to merge or set auto-merge also covers the automatic closing of reviewed Issues under "Closing references" in the `github` Skill. Any other Issue close needs its own authorization.
 - Direct push to the default branch.
 - History changes or record overwrites that "Published artifact modification (provisional)" reserves for explicit instructions.
 - Deletion of remote refs, comments, or external data.
@@ -83,6 +83,14 @@ An `INDETERMINATE` provenance result stops only the operations that rely on the 
 In another repository, resolve the `~/.agents` links to their actual policy repository. The user verifies ChatGPT custom instructions at deployment. The custom instructions reference the governing Skill and grant no additional authority. ChatGPT relies on the Skills it retrieves from the current `master` for authority, and that retrieval satisfies provenance for those Skills. Apply user narrowing or revocation immediately regardless of fetch state.
 
 **Delegation and precedence.** Subagents and child CLIs, including Advisors, evidence children, and Workers, have no independent standing authorization. They operate only within the scope explicitly passed by their parent. Specific Skills, repository instructions, and role restrictions take precedence. State the content, reason, and scope of additional restrictions. Revisit them when the applicable policy changes or causes operational friction. A fixed expiry or periodic audit is unnecessary. Obtain user approval before expanding privileges or relaxing safeguards. An approved scope under `execution-lifecycle-gate` "Approved scope and duplicate approval" supplies that approval for the content of a rule change. Actually changing permissions or settings remains an operation that needs authorization.
+
+### Merge execution role separation
+
+The submitting side includes all PR creation, submission, implementation, and coordinating actors, including their delegates and proxies acting on their behalf. The submitting side must not merge, enable auto-merge, or enqueue or schedule a merge for that PR by default. Do not circumvent this restriction by changing sessions or proxies or by directly updating the default branch.
+
+The user may merge directly. An AI merge executor must hold its own current user delegation and explicit or conditional authorization covering the specific PR and operation. Independently verify and record in the operation record its role, implementation nonparticipation, fresh independent context, and a model family different from every AI on the submitting side, using actual runtime or service evidence. Self-report, a different version or tier of the same family, a new thread, service or account name alone, or acting as a submitting-side proxy is insufficient. A verified different family in the same service can qualify. Handoff and reviewer status do not grant authorization. If independence, identity, authorization, target, or legitimate access cannot be verified, hold. The executor rechecks the current head, applicable final gate and acceptance, findings, CI, checks and protections, stop notices, authorization conditions, and reviewed closing references before the operation.
+
+Only a direct explicit user instruction naming the specific PR, operation, and submitting-side executor may exempt that executor from role separation for that operation. Ordinary implementation, Ready, conditional merge authorization, one-shot completion labels, reviews, or recorded acceptance do not imply this exception. The exception removes no other authorization, verification or gate requirement. Authorized cancellation of unsafe or pending auto-merge remains available. No new technical permissions are granted; existing non-AI automation is unchanged.
 
 ### Push special rule
 
@@ -298,7 +306,7 @@ Place only the minimum authorization boundaries necessary at all times in AGENTS
 
 | Restriction | Disposition | Reason and scope |
 | --- | --- | --- |
-| Merge, auto-merge, Issue close, default-branch push | Kept | These change integration or disposition for other users. Merge and close remain with the user or Orchestrator. |
+| Merge, auto-merge, Issue close, default-branch push | Kept | These change integration or disposition for other users. Merge follows "Merge execution role separation"; standalone Issue close remains with the user or Orchestrator. |
 | History changes and overwrites | Adjusted | Protect human-reviewed records and adopted or released artifacts. Permit bounded pre-review modification under the provisional rule. |
 | Deletion, irreversible actions, and substantial third-party effects | Kept | Recovery or limiting downstream effects may be impossible. Applies to remote refs, comments, external data, and other operations with those effects. |
 | Permission changes, privilege expansion, safety relaxation, and missing permissions | Kept | Capability changes and technical access require independent authority. |

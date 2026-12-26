@@ -75,6 +75,13 @@ EXTERNAL_OPERATION_RULES = {
         "Account and API permissions establish technical access only. Do not bypass missing permissions.",
         "Require explicit user instructions or an applicable specific grant.",
         "Merge, auto-merge, and Issue close.",
+        "The submitting side must not merge, enable auto-merge, or enqueue or schedule a merge for that PR by default.",
+        "An AI merge executor must hold its own current user delegation and explicit or conditional authorization covering the specific PR and operation.",
+        "a model family different from every AI on the submitting side, using actual runtime or service evidence.",
+        "Handoff and reviewer status do not grant authorization.",
+        "Only a direct explicit user instruction naming the specific PR, operation, and submitting-side executor",
+        "The exception removes no other authorization, verification or gate requirement.",
+        "Authorized cancellation of unsafe or pending auto-merge remains available.",
         "Direct push to the default branch.",
         'History changes or record overwrites that "Published artifact modification (provisional)" reserves for explicit instructions.',
         "Deletion of remote refs, comments, or external data.",
@@ -1366,9 +1373,9 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("In three-layer operation, the Coordinator's gate ends at the ready check. At the pre-merge check, the merge owner (the user or the Orchestrator acting under the user's merge authorization) completes the final gate before the merge decision or setting auto-merge.", order)
         self.assertIn("The Orchestrator's final review and the merge owner's final gate are required even when `effective_user_review=NONE`.", order)
         self.assertIn("If the Coordinator's appointment has ended, the Decision Maker decides under the handover rules in `codex-orchestration`.", order)
-        self.assertIn("When the Coordinator sets an instruction-named auto-merge after the merge owner completes the final gate, it may rely on a ledger entry recording the user's direct statement of acceptance.", order)
+        self.assertIn("The Coordinator may execute an instruction-named auto-merge only under the explicit submitting-side exception", order)
         self.assertIn("Without an Orchestrator, the Coordinator completes the final gate as submitter. In two-layer operation, the executor completes the final gate as submitter and holds it while any concrete concern from the Orchestrator's final review remains unresolved.", order)
-        self.assertIn("Only a submitter without an Orchestrator may use one-shot delegation to both complete the final gate and set instruction-named auto-merge.", order)
+        self.assertIn("a one-shot delegation alone does not establish that exception.", order)
         self.assertIn("Record only acceptance actually stated by the user", order)
         self.assertIn("A PR record serves only as a pointer and evidence log and grants no approval, merge authorization, or other authority.", order)
         self.assertIn("neither that authorization nor the Orchestrator's final review substitutes for user review.", order)
@@ -1601,7 +1608,7 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("Merge approval and the Orchestrator's final review cannot substitute for user review.", guide)
         self.assertIn("Stop and report if approval conditions change, including changes to head or base, CI results or detections, new findings, protections or required checks, or a stop notice.", guide)
         self.assertIn("Continue without a status-only handoff or repeat approval request.", guide)
-        self.assertIn('When all required decisions are in place and conditions still hold, the merge owner proceeds from the pre-merge check through the authorized merge, read-back under `external-operation-authorization` "Consumption state and retry", and authorized Issue/PR maintenance.', guide)
+        self.assertIn('When all required decisions are in place and conditions still hold, the eligible authorized merge executor proceeds from the pre-merge check through the authorized merge, read-back under `external-operation-authorization` "Consumption state and retry", and authorized Issue/PR maintenance.', guide)
         self.assertIn('resolve each eligible non-required CI failure before the ready check under `execution-lifecycle-gate` "Conditional pre-approval" item (i)', guide)
         self.assertIn('For an exempt PR, use the four-field Ready record under `external-operation-authorization` "Pull request creation and state"', guide)
         self.assertIn("record any directly approved CI exception for the reviewed head in the verification evidence", guide)
