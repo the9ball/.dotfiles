@@ -38,7 +38,7 @@
 ## 別系統モデルレビューによる Ready 化
 
 - `cross_model_ready_route: enabled` を指定する。実装に参加していない別系統モデル（同系統の版・ティア違いは別系統として数えない。例: Muse＋Dot、Claude＋Codex は数えられるが、同系統の Codex＋Dot は2つと数えない）の独立詳細レビューが同一の exact head で2つ以上そろい、すべて承認相当で未解消ブロッカーがない場合に限り、`execution-lifecycle-gate` の「Cross-model ready route」に従って ready check のレビュー証拠を満たせる。数える各レビューは Advisor 最終評価に相当するカバレッジを持ち、それ自体が Advisor 証拠を満たすため、適格候補では別途の Advisor 最終評価を stage 2 前・Ready 前・最終ゲートで要求しない。stage 1・stage 2、必須CI、ミューテーションテスト証拠、Ready 遷移の認可など、レビュー以外の条件は従来どおり必要である。
-- 初回 Ready の条件は変更しない。既にこの経路で Ready となった PR の軽微な修正に限り、同 Skill の「Post-Ready limited rereview」に従って各必須席の現行 head に対する限定確認を利用できる。累積比較の全体レビュー anchor、影響範囲、証跡、早期マージ防止、必要な再検証と認可を維持し、不適格・不明な場合は通常の Draft 差し戻しと全体再レビューに戻す。
+- 初回 Ready の条件は変更しない。既にこの経路で Ready となった PR のうち同 Skill の限定再レビュー適格条件を満たす狭い修正に限り、「Post-Ready limited rereview」に従って各必須席の現行 head に対する限定確認を利用できる。head が変わる修正は限定再レビューでも push 前に Draft に戻す。累積比較の全体レビュー anchor、影響範囲、証跡、必要な再検証と認可を維持し、不適格・不明な場合は Draft のまま通常の全体再レビューを行う。
 - Ready 化は最終ゲート通過でもマージ認可でもない。最終ゲートとマージ判断は Ready 後に従来どおり別途行い、`review_gate` は最終ゲートまで未設定とする。この経路や宣言を導入・変更する候補自身には適用せず、変更前の規定で評価する。
 
 ## autonomous-agents 文書の独立レビュー
