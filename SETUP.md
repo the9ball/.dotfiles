@@ -162,7 +162,7 @@ push 前は、Docker の Linux エンジン（Windows では Docker Desktop）�
 pwsh -NoProfile -File scripts/check-ci.ps1
 ```
 
-スクリプトは [`Dockerfile.ci`](Dockerfile.ci) から CI と同じ Ubuntu 24.04 ベースのイメージをビルドし、作業ツリーを読み取り専用でマウントして `prek run --all-files --stage manual` を実行します。
+スクリプトは [`Dockerfile.ci`](Dockerfile.ci) から CI と同じ Ubuntu 24.04 ベースのイメージをビルドし、作業ツリーを読み取り専用でマウントして `prek run --all-files --stage manual` と規定文書テスト（下記）を実行します。
 ツールは `aqua.yaml` の `ci` タグの宣言から導入するため、Aqua の自動更新に追従します。
 ビルドやチェックに失敗した場合はその終了コードを返します。
 ビルドには Ubuntu のパッケージ配布元と GitHub への接続が必要です。
@@ -188,6 +188,26 @@ native Bash の構文判定も必要な場合は、対象を指定して手動�
 sh scripts/check-files.sh bash-syntax path/to/script.sh
 ```
 
+### 規定文書チェック
+
+CI の `syntax-and-secrets` ジョブは、構文・設定チェックとは別に規定文書の検査を実行します。
+`scripts/check-ci.ps1` も同じ検査をコンテナで実行します。
+
+- 参照検証 `link-targets/agents/tools/validate-instructions.py` は短時間で終わるため、`validate-instructions` フックとして manual ステージにも入っています。`prek run --all-files --stage manual` で実行されます。
+- テスト `link-targets/agents/tools/test-instructions.py` は CI で約30秒かかるため manual ステージには入れていません。`scripts/check-ci.ps1` が、manual ステージの後にコンテナで `sh scripts/check-instructions.sh test` を実行します。Windows のバインドマウント経由では数分かかる場合があり（実測288秒）、終了まで出力はありません。`check-ci.ps1` は開始前にその旨を表示します。前提確認（Git の作業ツリー、`CHEZMOI_TEST_BINARY` の実体、symlink 作成）もこのスクリプトが担い、一時ファイルは作業ツリーではなくシステムの一時領域に作るため、読み取り専用マウントのままで動きます。
+- 手動で実行する場合は、リポジトリのルートで `CHEZMOI_TEST_BINARY` に chezmoi の実体の絶対パスを設定してから `sh scripts/check-instructions.sh` を実行してください。前提確認・参照検証・テストをまとめて実行します。
+
+テスト結果は `scripts/instruction-test-results.py` が判定します。
+unittest は skip があっても成功するため、詳細出力の全件が解析できること、実行件数が下限以上であること、skip が許容したものだけであることを要求します。
+現在の下限は144件、許容する skip は Linux で実行できないネイティブ Windows 検査の2件（`InstructionTests.test_windows_junction` と `DownloadsInstructionTests.test_windows_powershell_preflight_with_synthetic_registration`）だけです。
+判定に失敗した場合は、解析できた件数、解析が止まった行、実行件数と下限、想定外・不足・理由変更の skip を分けて表示します。
+判定自体の単体テスト `scripts/test-instruction-test-results.py` は manual ステージで実行され、手動では `python3 -B scripts/test-instruction-test-results.py` で実行できます。
+
+下限は、テストを意図的に増やした変更で現在の総数へ引き上げてください。
+テストを意図的に減らす場合は、理由を記録したうえで同じ変更で下限を下げます。
+許容 skip は、対象環境で原理的に実行できない検査に限り、理由と合わせて追加します。
+ホストで直接実行した場合は `CHEZMOI_TEST_BINARY` の有無などで skip 件数が変わるため、判定はコンテナまたは CI の結果を基準にします。
+
 ### 隔離 Linux 環境向けの代替手順
 
 Docker Engine を利用できない隔離 Linux 環境で push 前検証を代替する場合は、リポジトリルートの `AGENTS.local.md` にユーザーが環境固有の手順を記載するか、その記載内容と配置を明示的に承認してください。エージェントによる自己承認は認めません。
@@ -201,7 +221,8 @@ sha256sum aqua-policy.yaml | cmp -s - chezmoi/.aqua-policy.sha256 &&
     CHEZMOI_TEST_BINARY=$(aqua which chezmoi) &&
     export CHEZMOI_TEST_BINARY &&
     test -x "$CHEZMOI_TEST_BINARY" &&
-    prek run --all-files --stage manual
+    prek run --all-files --stage manual &&
+    sh scripts/check-instructions.sh test
 ```
 
 失敗時は push せず、成功時も Ubuntu 24.04 との環境差を報告します。例えば Ubuntu の `/bin/sh` は dash、Alpine の `/bin/sh` は通常 BusyBox ash であり、構文の受理判定が異なる可能性があります。この代替手順は GitHub Actions の全ジョブやコミット範囲の秘密情報スキャンを代替するものではありません。

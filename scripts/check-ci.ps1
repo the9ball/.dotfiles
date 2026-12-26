@@ -4,7 +4,11 @@
 Builds the Linux CI image and checks this repository in a read-only mount.
 .DESCRIPTION
 Run with PowerShell 7 and Docker's Linux engine. Returns the build exit code
-on build failure, or the container's exit code after running the manual hooks.
+on build failure. Otherwise runs the manual hooks and the instruction test
+suite in the container, returning the first nonzero exit code. The test
+suite takes about 30 seconds in CI, so it is not part of the manual stage;
+through a Windows bind mount it has taken several minutes (288 seconds
+measured), with no output until it finishes.
 A linked worktree is supported by also mounting the shared Git directory.
 #>
 [CmdletBinding()]
@@ -51,4 +55,17 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 docker run @runArguments $imageName
-exit $LASTEXITCODE
+$hooksExitCode = $LASTEXITCODE
+
+# The instruction tests need the container's chezmoi binary and a writable
+# temporary directory; the worktree mount stays read-only. They print
+# nothing until they finish and can take several minutes through the
+# Windows bind mount, so say so before starting them.
+Write-Host 'Running the instruction tests in the container; on Windows this can take several minutes with no output until they finish.'
+docker run @runArguments $imageName sh scripts/check-instructions.sh test
+$instructionExitCode = $LASTEXITCODE
+
+if ($hooksExitCode -ne 0) {
+    exit $hooksExitCode
+}
+exit $instructionExitCode
