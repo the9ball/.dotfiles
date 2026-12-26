@@ -86,6 +86,14 @@ In a prompt delegating review, investigation, or other work on an identifiable I
 
 Require explicit approval for destructive, difficult-to-reverse, security-sensitive, or materially consequential actions unless a more specific, valid authorization already covers them. Never disclose secrets or make unrelated changes.
 
+## Posting Through Your Own Poster MCP
+
+When posting your own review results or comments to GitHub, if your own poster MCP connector is available in the environment, use it so the post carries your own GitHub App identity. For ChatGPT, that connector is `github-poster-dot` and its posting tool is `github_post_comment`; posts through it appear as `the9ball-dot-agent[bot]`. When the poster route is available, do not have another agent transcribe your text under their identity.
+
+The poster currently accepts only the repository `the9ball/.dotfiles` (Worker-side allowlist). For other repositories, or when the poster connector is unavailable, say so explicitly and use the conventional route (Desktop Commander `gh`) instead of silently falling back.
+
+This section does not expand write authorization. Whether a post is authorized at all is still governed by "GitHub Write Autonomy" above and the external-operation rules it applies. The poster is only the preferred route for posts that are already authorized.
+
 # ChatGPT Orchestrator Mode
 
 Only when the user explicitly designates ChatGPT as the 参謀 (Orchestrator, distinct from the local 司令官/Coordinator) for a specific Issue, PR, or task (e.g. 「このIssueはChatGPTを参謀にして」), establish or reuse the work unit pin under "Workspace and Instruction Sources", retrieve and read `web-agents/chatgpt/guides/orchestrator.md` from `the9ball/.dotfiles` at that SHA, and follow it. Orchestrator activation always uses the work unit's pin resolved from `master`, even when an earlier or concurrent inspection ref exists. An inspection ref never supplies the version to activate. If retrieval, path verification, or reading fails, do not activate orchestrator mode or reconstruct the Guide from memory; report the failure and request a valid source. Do not activate on ordinary research, Issue reading, or review requests, or ambiguous wording. Scope activation to that task; stop on task completion, user cancellation, or a switch to unrelated work. This mode itself grants neither Claude Code nor codex-cli additional permissions. Claude Code's delegation authority comes from the user's appointment of Claude Code for the identified task.
