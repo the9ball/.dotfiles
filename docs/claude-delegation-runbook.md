@@ -1,0 +1,282 @@
+# Claude implementation delegation runbook
+
+Deterministic gates live in `scripts/claude-delegation.py`, always copied
+from trusted master. Claude only edits; postflight and Ready jobs write.
+Ready is not merge approval, and the final gate stays with the user.
+
+## Packet
+
+Post on the target Issue (implement) or PR (fix-review/ready/
+redispatch-ci). The
+`@claude implement` prefix is reserved: any owner comment starting
+with it routes to the delegation jobs (review/question jobs exclude
+it), so never start an ordinary comment with that prefix. The first
+line must be exactly `@claude implement`, followed by `key: value` lines:
+
+- Identity/scope: `delegation_id` (stable per PR), `request_id` (fresh per
+  request, different from `delegation_id`), `mode`, `repo`,
+  `target_type`, `target_number`, `report_to` (must match the target).
+- Base/branch: `base_branch: master`, `base_sha`, `branch`
+  (`claude/issue-N-<slug>`), `allowed_paths` (comma-separated; workflows,
+  the gate scripts, and CI execution infrastructure are always
+  forbidden, even if `allowed_paths` names them: winget pin check
+  (`scripts/winget-versions.sh`, its test, `winget.json`), instruction
+  checks (`scripts/check-instructions.sh`, `scripts/check-files.sh`,
+  `scripts/check-ci.ps1`, instruction validators/tests), gitleaks range
+  (`scripts/ci-gitleaks-range.sh` and its test), Docker router build
+  and regression tests (`docker-ssh/scripts/Build-DockerRouter.ps1`,
+  `tests/DockerRouter/`, `tests/docker-ssh-runtime.ps1`,
+  `tests/docker-ssh-bootstrap-diagnostics.ps1`,
+  `tests/windows-psmux-startup-guards.ps1`,
+  `tests/dotfiles-sync-winget-operation.ps1`, `tests/winget-upgrade.ps1`),
+  prek hooks (`.pre-commit-config.yaml`, `tests/chezmoi-templates.py`,
+  `tools/gmail-filters/test_*.py`, `tools/token-meter/test_*.py`),
+  tool config files at any depth where the tool searches upward or
+  per-directory (`prek.toml`, which takes precedence over
+  `.pre-commit-config.yaml` and would replace the hook set;
+  `.gitleaks.toml`/`.gitleaksignore`, which can allowlist secrets;
+  `.shellcheckrc`, which can disable checks;
+  `.github/actionlint.yaml`/`.yml`; `Directory.Build.props`/
+  `Directory.Build.targets`/`Directory.Build.rsp`,
+  `Directory.Packages.props`, `Directory.Solution.props`/
+  `Directory.Solution.targets`, `.editorconfig`/`.globalconfig`
+  (analyzer severity), `.config/dotnet-tools.json`, `global.json`,
+  and `nuget.config`, which steer the dotnet build; and
+  `.gitattributes`, which can install filters), shadow modules in
+  every directory CI/prek puts on `sys.path` (`tools/gmail-filters`,
+  `tools/token-meter`,
+  `scripts`, `tests`, `link-targets/agents/tools`: any
+  stdlib/startup module or package name there, including
+  `unittest.py`/`sitecustomize.py`/`usercustomize.py`, plus any
+  other new top-level module/package judged against the base
+  tree), and aqua definitions/policy
+  (`aqua.yaml`, `aqua-registry.yaml`, `aqua-policy.yaml`,
+  `chezmoi/.aqua-policy.sha256`, `Dockerfile.ci`). Product modules
+  imported by those tests stay editable; the test/check entry points
+  CI/prek executes from the merge tree do not. Forbidden matching
+  is Windows-normalized (case-insensitive, trailing dots/spaces,
+  backslashes, and ADS suffixes cannot bypass it), changed and
+  allowed paths must already be Windows-canonical, and a changed
+  path that collides with an existing or changed path under that
+  normalization (including case-only renames) HOLDs. A pin test extracts
+  executed paths from `ci.yaml`, `.pre-commit-config.yaml`, and
+  `scripts/check-instructions.sh` and fails if any is not forbidden,
+  and mirrors every forbidden entry into the edit job's
+  `disallowedTools`; adding a CI/prek entry point requires updating
+  the forbidden list, the workflow, and this enumeration together.
+  A delegation patch
+  must not weaken the checks that validate it; change CI infrastructure
+  through the normal non-delegation route instead. Binary changes are
+  rejected, as is any path containing control characters (including
+  newline/CR); the generated PR body JSON-encodes `changed-paths` on
+  one line so a path can never inject a `Closes` or metadata line.
+- Work: self-contained `task_spec` and `acceptance` (do not delegate the
+  specification to the Issue/PR text), `commit_message`, `pr_title`,
+  `closes_issue`, `closes_issue_number`.
+- Authorization: `expires_at` (timezone required, at most 7 days ahead),
+  `authorization_reference`. The packet is re-parsed (and expiry
+  re-checked) in preflight, package, postflight, and ready-gate, so
+  `expires_at` must cover queueing plus the edit job (60-minute
+  timeout) plus postflight/Ready, with margin for one recovery
+  reissue. A packet that expires mid-run HOLDs; reissue with a fresh
+  `request_id` and a later `expires_at` instead of re-running.
+- fix-review/ready/redispatch-ci also require `expected_head`. Ready
+  also requires `review_evidence` and `review_attestation` (below).
+  `mode: redispatch-ci` is the redispatch-only recovery packet: same
+  `expected_head` and lifecycle fields, fresh `request_id`, and a
+  self-contained `task_spec`/`acceptance` stating CI redispatch only.
+  Head plus PR-body metadata must already match; preflight then
+  outputs `resume=true`, the edit job is skipped, and postflight only
+  refreshes the PR body and redispatches CI for the unchanged head.
+  A fix-review packet whose head already matches is still an edit
+  request, never a redispatch.
+- Lifecycle-stable fields: `base_sha` (the original implement merge
+  base), `delegation_id`, `pr_title`, and `closes_issue_number` must
+  not change between implement, fix-review, and ready packets for the
+  same PR; the gate compares them with the existing PR body/metadata
+  and HOLDs on drift. Only `request_id` is fresh per request, and
+  `expected_head` advances with each pushed head.
+- Size limits: the patch is at most 1,000,000 bytes and at most 100
+  changed paths per package (rename/copy source and destination both
+  count). The same 100-path cap also applies to the cumulative PR
+  file list at redispatch-ci and Ready time, so fix cycles cannot
+  grow a delegation past the cap one package at a time. Cumulative
+  patch bytes across fix cycles are not capped: only each package
+  is (1,000,000 bytes), because the PR files API does not reliably
+  expose full patch text. Byte growth is therefore bounded by the
+  per-package cap, the cumulative 100-path cap, and the orchestrator
+  splitting work that outgrows reviewable size into a new delegation;
+  measure cumulative size in real runs before adding a byte cap.
+  Oversized packages HOLD before artifact upload/push; split the
+  work into a new delegation instead of widening one packet. The
+  downloaded package zip is capped per member before extract
+  (patch 1,000,000, report 16,384, paths 65,536, manifest 4,096
+  bytes); an over-cap member is a present-but-invalid package and
+  HOLDs even with a resume head.
+
+## Evidence and attestation
+
+Each Ready evidence entry is an unedited owner comment on the PR with one
+`<!-- review-evidence:v1 -->` block containing single-token fields:
+`reviewer-model`, `reviewer-family`, `review-head`, `review-pr`,
+`review-verdict: approval-equivalent`, `review-request-id`,
+`blockers: none`, and verification fields `stage1-result`,
+`stage1-reason`, `stage2-result`, `stage2-reason`, `mutation-result`,
+`mutation-reason`. Each result is `pass` (reason `none`) or
+`not-applicable` (reason is a short token explaining why).
+
+Anthropic review never counts for a Claude-authored PR. Ready requires a
+Meta-family seat plus at least one other distinct non-Anthropic family;
+Gemini/Google alone does not fill the Meta seat. Accepted
+`reviewer-model` tokens (exact allowlist; `reviewer-family` must match):
+`muse` (meta), `dot`/`codex`/`chatgpt` (openai, one family, not three
+seats), `gemini` (google), and `claude`/`claude-code` (anthropic, parsed
+but never counted for a Claude-authored PR). Any other token HOLDs.
+
+`review_attestation` binds every evidence comment:
+
+```text
+owner-or-orchestrator-attribution-declaration:not-mechanical-proof;comment:<id>:<family>:<head>:<review-request-id>:<verification-sha256>
+```
+
+The verification digest is the SHA-256 of
+`stage1-result=<v>|stage1-reason=<v>|stage2-result=<v>|stage2-reason=<v>|mutation-result=<v>|mutation-reason=<v>`
+using the exact evidence values. The attestation is an attribution
+declaration, not mechanical proof of reviewer identity.
+
+Edit detection is `created_at == updated_at` at second resolution: an
+edit within the creation second is not detected. The attestation binds
+family, exact head, request ID, and verification digest, and the gate
+revalidates those fields; unbound prose in the comment is not evidence.
+This is not complete tamper-proofing of the comment body.
+
+## Serialization
+
+The orchestrator must not issue the next packet for the same Issue
+until the previous request's DONE/HOLD is confirmed. Edit jobs use a
+separate per-Issue concurrency group from postflight/Ready on purpose:
+merging them into one group would make jobs of the same workflow run
+queue against each other. Postflight and Ready share one group, so
+writes are serialized, but a second packet issued early can still
+start an edit job from a stale head, burn Claude quota, and then HOLD
+on head/tree mismatch in postflight. Waiting for DONE/HOLD is an
+orchestrator obligation, not something the workflow enforces.
+
+## CI and Ready
+
+Postflight dispatches `ci.yaml` from master (never the PR branch) with
+`pr_number` and `expected_head`. Because the dispatch ref is master,
+the workflow run and its `ci-required` check-run are attached to the
+master SHA, not the PR head; the gate finds the run by run-name
+(PR/head) plus master `head_sha`, then reads that run's `ci-required`
+job by run ID and its ci-context annotation. Several PRs dispatched
+against the same master SHA are told apart by run-name and run ID.
+The gate scans dispatch history newest-first and stops at the latest
+completed run for this PR/head (at most 5 pages of 100); it never
+fetches the whole history. If no completed matching run is in that
+window, Ready HOLDs and postflight redispatches instead of paging
+deeper. If the latest completed matching run succeeded but a newer
+run for the same PR/head/master context is still in progress, Ready
+may proceed on the completed success: the in-progress run
+revalidates the identical merge result, so waiting would only
+re-prove the same context. A newer completed failure, by contrast,
+overrides an older success. If the in-progress run later fails, the
+final gate must treat the Ready PR as not CI-proven and recheck the
+latest CI before merge. The ci-context annotation, merge-commit parents, changed paths, the
+full delegation commit range (author/committer and parent chain),
+evidence, and PR body are all revalidated at Ready. If revalidation
+of an already-Ready PR fails, the gate returns it to Draft and
+reports HOLD.
+
+Branch-protection prerequisite: this gate does not configure or
+verify GitHub branch protection/rulesets. Dispatched CI attaches its
+`ci-required` check-run to the master SHA, not the PR head, so a
+server-side required-status-check rule keyed to the PR head may not
+be satisfied by the dispatched run. Before relying on Ready, the
+owner must confirm the repository's protection settings are
+compatible (or accept that merge stays blocked until a head-attached
+check passes); Ready is not proof that protection will allow merge,
+and the final gate must recheck mergeability and protection state.
+
+The pre-push secret scan matches high-confidence patterns only.
+Generic passwords and unknown token formats can pass it; full
+gitleaks runs in dispatched CI after the Draft push, so a missed
+secret can reach the public branch before CI fails. API-call count,
+duration, interventions, and token savings must be measured in real
+runs before any gate revalidation is simplified.
+
+If GitHub has not yet computed the PR `merge_commit_sha` when
+postflight checks for an existing dispatch, a completed success
+cannot be context-matched and postflight dispatches a duplicate CI
+run for the same head. That is wasted CI, not a correctness hole
+(`ci.yaml` derives the merge itself); measure the duplicate-dispatch
+rate in real runs before adding merge-sha polling.
+
+An invalid Ready packet (malformed, expired, wrong head/evidence
+shape) fails in preflight and changes nothing: in particular it does
+not return an already-Ready PR to Draft. Draft-restore on failed
+revalidation only happens for a valid packet that reaches the Ready
+gate. Until a valid ready packet revalidates it, treat an
+already-Ready PR whose revalidation was attempted with an invalid
+packet as not Ready-reviewed, and reissue a valid packet promptly.
+
+The canonical postflight DONE record is the PR comment. Implement mode
+also posts a DONE notice with the PR link to the `report_to` Issue.
+
+Wrapper boundary for the edit job: `wrapper diff`/`diff-stat` show
+tracked unstaged changes only. Untracked new files appear only in
+`wrapper status`, but packaging stages everything (`git add -A`), so
+untracked files under `allowed_paths` are included in the patch and
+counted against the path/size limits.
+
+## Recovery
+
+- HOLD/failure: read the run log, fix the cause, and reissue with a fresh
+  `request_id`. Do not reuse a request ID.
+- Resume / Artifact expiry (postflight already pushed the expected
+  commit, then failed or the artifact expired; retention is 1 day):
+  preflight detects the
+  resume commit and outputs `resume=true`, the Claude edit job is
+  skipped, and postflight resumes from the branch/PR body, real
+  diff, and CI state without spending edit quota. Canonical recovery
+  paths, in order of preference:
+  1. Packet reissue (new comment, fresh `request_id`, still-valid
+     `expires_at`): a new run with no package artifact, so postflight
+     takes the artifact-less resume path. Use this when the packet
+     expired, the cause needed a packet change, or the artifact is
+     gone.
+  2. Re-run all jobs in the same run: preflight re-detects resume and
+     skips the edit job; postflight reuses this run's package
+     artifact if it still exists (tree-checked against the resumed
+     head) or resumes artifact-less if it expired. Only while the
+     packet is still unexpired.
+  3. Re-run failed jobs only: preflight/edit results are kept, so
+     only postflight re-runs against this run's existing artifact.
+     This does not re-detect resume; if the artifact is the problem,
+     use packet reissue instead.
+  Only a nonexistent/expired artifact resumes artifact-less. A
+  present package that fails digest, manifest, size, report, or
+  secret validation HOLDs even with a resume head; do not treat it
+  as expiry.
+- Master moved or CI context stale: reissue a `mode: redispatch-ci`
+  packet (same `expected_head` and lifecycle fields, fresh
+  `request_id`) on the Draft PR. The edit job is skipped, postflight
+  refreshes the body and redispatches CI from current master for the
+  unchanged head; then rerun the ready packet. Head unchanged means
+  existing exact-head review evidence still applies. Do not use a
+  fix-review packet for this: it would run an edit and change the
+  head. Manual `ci.yaml` dispatch remains possible but counts as an
+  orchestrator intervention.
+- Closed PR or closed target Issue: resume/create never resurrects
+  them. Retire the old branch (owner deletes/renames it) and start a
+  new delegation, or get a user decision.
+- Head mismatch or external commit in the range: stop. Do not force-push;
+  start a new delegation branch/PR or get a user decision.
+- Stale delegation branch for the same Issue: single-writer rejects a
+  new delegation while an old `claude/issue-N-*` branch/PR remains.
+  The workflow never deletes branches; the owner must delete or
+  retire (close the PR and delete/rename the branch) the old one
+  first, then reissue. Do not work around this by reusing the old
+  branch for a different delegation.
+- Ready gate returned the PR to Draft: treat it as not Ready-reviewed,
+  fix the cause, and rerun a fresh ready packet.

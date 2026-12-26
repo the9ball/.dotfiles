@@ -12,7 +12,7 @@ needs_check() {
     [[ $sha =~ ^[0-9a-f]{40}$ && $sha == "$(git rev-parse --verify HEAD 2>/dev/null)" ]] || return 0
     case "$event" in
         pull_request) base='HEAD^1' ;;
-        push)
+        push|workflow_dispatch)
             [[ $before =~ ^[0-9a-f]{40}$ && $before != 0000000000000000000000000000000000000000 ]] || return 0
             base=$before
             ;;

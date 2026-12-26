@@ -1,5 +1,6 @@
 #!/bin/bash
-# Print the gitleaks commit range for a pull_request or push event.
+# Print the gitleaks commit range for a pull_request, push, or
+# workflow_dispatch event.
 # Usage: bash scripts/ci-gitleaks-range.sh EVENT BASE_SHA HEAD_SHA [PR_MERGE_SHA]
 # Requires complete local history and full commit SHAs. It never fetches.
 # Invalid, missing, ambiguous, or unrelated history fails closed.
@@ -9,7 +10,7 @@ event_name=${1:?An event name is required}
 comparison_base_sha=${2:?A comparison base SHA is required}
 scan_head_sha=${3:?A scan head SHA is required}
 scan_commits=("$comparison_base_sha" "$scan_head_sha")
-if [[ "$event_name" == pull_request ]]; then
+if [[ "$event_name" == pull_request || "$event_name" == workflow_dispatch ]]; then
     pr_merge_sha=${4:?A PR merge SHA is required}
     scan_commits+=("$pr_merge_sha")
 fi
@@ -29,7 +30,7 @@ if [[ $(git rev-parse --is-shallow-repository) != false ]]; then
 fi
 
 case "$event_name" in
-    pull_request)
+    pull_request|workflow_dispatch)
         if [[ $(git rev-parse --verify HEAD) != "$pr_merge_sha" ]]; then
             printf 'The PR merge SHA must match checkout HEAD.\n' >&2
             exit 1
@@ -69,6 +70,10 @@ case "$event_name" in
         ;;
 esac
 
+if [[ "$event_name" != push && "$comparison_base_sha" == "$scan_head_sha" ]]; then
+    printf 'The PR scan range must not be empty.\n' >&2
+    exit 1
+fi
 commit_range="${comparison_base_sha}..${scan_head_sha}"
 # Force Git to traverse the range before emitting it for the scanner.
 git rev-list "$commit_range" > /dev/null
