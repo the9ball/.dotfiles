@@ -78,7 +78,7 @@ Apply "Push special rule" for task branches and force push. Require explicit ins
 
 Merge, auto-merge, and Issue close require separate authorization and the applicable role and review gates. Apply "Merge execution role separation" in external-operation-authorization. A conditional merge instruction must identify the PR and conditions. Once verified, it can be used without routine reconfirmation.
 
-Use Desktop Commander for GitHub writes in ChatGPT and keep the GitHub plugin read-only. Prefer `gh` through Desktop Commander. Pass multiline Issue or PR bodies with `--body-file -` or a temporary body file. For write failures apply "Consumption state and retry", including read-back for ambiguous outcomes and no route or account change. Report unresolved failures.
+Use Desktop Commander for GitHub writes in ChatGPT and keep the GitHub plugin read-only. Prefer `gh` through Desktop Commander. Pass multiline Issue or PR bodies with `--body-file -` or a temporary body file. For write failures apply "Consumption state and retry", including read-back for ambiguous outcomes and no route or account change. Report unresolved failures. One exception to this route rule: for an authorized new comment post that meets the conditions of "Posting Through Your Own Poster MCP" below, including the poster's Worker-side allowlist, the poster MCP is the route for that post, as set out in that section.
 
 In prompts to other agents, state their actual authority, scope, exceptions, and limits. ChatGPT-specific authority does not transfer to the receiving executor.
 
@@ -90,7 +90,7 @@ Require explicit approval for destructive, difficult-to-reverse, security-sensit
 
 When posting your own review results or comments to GitHub, if your own poster MCP connector is available in the environment, use it so the post carries your own GitHub App identity. For ChatGPT, that connector is `github-poster-dot` and its posting tool is `github_post_comment`; posts through it appear as `the9ball-dot-agent[bot]`. When the poster route is available, do not have another agent transcribe your text under their identity.
 
-The poster currently accepts only the repository `the9ball/.dotfiles` (Worker-side allowlist). For other repositories, or when the poster connector is unavailable, say so explicitly and use the conventional route (Desktop Commander `gh`) instead of silently falling back.
+Choose the route before posting. The poster currently accepts only the repository `the9ball/.dotfiles` (Worker-side allowlist). Only when, at that initial selection, the poster is out of scope for the target or the connector is unavailable, say so explicitly and use the conventional authorized route (Desktop Commander `gh`) instead. If a post attempted through the poster fails, or its outcome is unknown, do not switch routes automatically; apply "Consumption state and retry" in the external-operation-authorization rules, including read-back for ambiguous outcomes and no route or account change, and report unresolved failures.
 
 This section does not expand write authorization. Whether a post is authorized at all is still governed by "GitHub Write Autonomy" above and the external-operation rules it applies. The poster is only the preferred route for posts that are already authorized.
 
