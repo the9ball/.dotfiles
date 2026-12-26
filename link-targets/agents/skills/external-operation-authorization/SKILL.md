@@ -47,7 +47,7 @@ Examples include task-branch pushes, updates to the task's own Draft PR, PR body
 
 **Exceptions.** Require explicit user instructions or an applicable specific grant. Explicit prohibitions, missing permissions, and mandatory stops still block execution.
 
-- Merge, auto-merge, and Issue close. The user or Orchestrator owns these operations, and the Orchestrator follows explicit or conditional authorization.
+- Merge, auto-merge, and Issue close. The user or Orchestrator owns these operations, and the Orchestrator follows explicit or conditional authorization. Authorization to merge or set auto-merge also covers the automatic closing of reviewed Issues under "Closing references" in the `github` Skill. Any other Issue close needs its own authorization.
 - Direct push to the default branch.
 - History changes or record overwrites that "Published artifact modification (provisional)" reserves for explicit instructions.
 - Deletion of remote refs, comments, or external data.

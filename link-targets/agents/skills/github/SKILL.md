@@ -72,6 +72,15 @@ When changing or redesigning this contract itself, refer to the non-runtime Desi
 - If you cannot reliably identify a suitable template among multiple candidates, do not choose one by guessing.
 - If you can identify the template, write the body while retaining its structure and check items.
 
+### Closing references
+
+A closing reference is anything that makes GitHub close an Issue automatically when a pull request merges: a closing keyword such as `Closes #N` in the pull request body or a commit message, or an Issue linked manually in the Development section.
+
+- **Submitter:** Decide whether merging the pull request completes the whole Issue. Add a closing reference only when it does, and take responsibility for that judgment. For partial or related work, use a plain reference.
+- **Reviewer:** Include in the review of a pull request whether each Issue it would close may be closed. Identify those Issues from `closingIssuesReferences` and the commit messages, and compare each Issue's body, checklist, and completion conditions with the change. Judge by whether the merged change satisfies them, not by whether the boxes are checked. Treat an Issue that must not be closed as a finding to correct before merge. Record the Issues checked together with the reviewed head SHA, and report any that could not be checked.
+- **Merging:** Authorization to merge covers the automatic closing of the Issues confirmed in that review. Immediately before merging or enabling auto-merge, confirm that the head and the Issues to be closed still match the review; have any difference or unreviewed Issue reviewed first. Do not otherwise repeat the completion judgment, but stop if there is clear evidence that an Issue is incomplete.
+- Without a closing reference, a merge does not authorize closing the Issue. Closing it manually, including when automatic closing did not happen, requires its own authorization under `link-targets/agents/skills/external-operation-authorization/SKILL.md`.
+
 ### Maintenance rule
 
 Add GitHub-specific rules only when decisions about resources, effects, read-backs, etc. cannot be made stably using only the common contract and normal GitHub knowledge. Do not add an exhaustive list of operations, general workflows, or restatements of common responsibilities.
