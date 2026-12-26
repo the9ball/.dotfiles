@@ -1354,10 +1354,34 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("If the notification grant is required and missing, keep the PR Draft until the grant is obtained.", order)
         self.assertIn("After ready, conduct selected user review (`effective_user_review=REQUIRED`) on the actual ready PR head. In three-layer and two-layer operation, the Orchestrator conducts its final review of that head after ready.", order)
         self.assertIn("or a decision outside scope, to the user before ready.", order)
-        self.assertIn("If corrections are needed after ready, including when the user rejects the candidate, the submitter returns the PR to Draft under the applicable authorization before pushing a new head.", order)
+        self.assertIn("If corrections are needed after ready, including when the user rejects the candidate, the submitter returns the PR to Draft under the applicable authorization before pushing a new head, except for the narrow [Post-Ready limited rereview](#post-ready-limited-rereview) route below.", order)
         self.assertIn("If returning the PR to Draft is unauthorized, stop before pushing and ask for authorization.", order)
         self.assertIn("Repeat correction, planned builds and tests with all stage-1 cases, detailed review, and the needed stage-2 cases.", order)
         self.assertIn("Repeat the ready check and the applicable post-ready reviews for the new head.", order)
+        limited = order.split("\n###### Post-Ready limited rereview\n", 1)[1]
+        for clause in (
+            "It changes neither initial Ready",
+            "Do not use it for a selected user's rejection",
+            "last full-review anchor (the exact Ready head with qualifying full independent reviews from every counted seat)",
+            "complete old-to-new and direct anchor-to-new diffs",
+            "Keep the anchor unchanged across limited corrections",
+            "examples, not automatic eligibility",
+            "any required reviewer's or submitter's demand for full review",
+            "Preserve at least two mutually different verified model families",
+            "Never inherit a prior CLEAR",
+            "auto-merge is disabled, the PR is not queued for merge",
+            "leave the active review_gate unset and old records historical",
+            "repeat any selected user review/acceptance and the Orchestrator's final review",
+            "All required CI and checks must succeed for the current exact head",
+        ):
+            self.assertIn(clause, limited)
+        transitions = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/execution-lifecycle-gate/tests/review-transitions.md")
+        for case in ("Post-Ready limited correction", "Unchanged-head minor deferral", "Cumulative limited correction", "Limited correction identities and coverage", "Limited correction merge safeguards", "Limited correction pending or rejected", "Governing candidate exclusion"):
+            self.assertIn(f"| {case} |", transitions)
+        orchestration = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/codex-orchestration/SKILL.md")
+        self.assertIn("except when the narrow Post-Ready limited rereview route", orchestration)
+        guide = VALIDATOR.read_source(root, "web-agents/chatgpt/guides/orchestrator.md")
+        self.assertIn("The user's rejection requires the Draft cycle", guide)
         self.assertIn("append corrections as new commits and record autosquash as `SKIPPED` with that reason, and recommend squash at merge, unless explicitly instructed otherwise.", order)
         self.assertIn("Complete the final gate only after the applicable post-ready reviews.", order)
         self.assertIn("Hold the final gate while any concrete concern from that review remains unresolved.", order)
