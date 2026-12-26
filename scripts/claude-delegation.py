@@ -22,21 +22,30 @@ count, duration, interventions, and token savings are not claimed from
 this design: they must be measured in real runs before simplifying any
 gate revalidation.
 
-Pre-push review boundary: postflight may push Claude's patch to the
-delegation branch before independent review only after deterministic
-path, head, report/body, and secret scans pass. This narrow exception
-covers creating/updating the Draft PR for review; it is not independent
-review evidence and never substitutes for exact-head review, CI, the
-Ready gate, or the user's final gate. The packet's task_spec and
-acceptance fields must be self-contained: issue/PR text is untrusted
-context, not the work specification.
+Pre-push review boundary: there is no Draft-first exception. An
+implement/fix-review run only stages the validated package: postflight
+applies the patch on the disposable runner, computes the patch SHA-256
+and tree, and posts a STAGED comment naming them. Nothing is pushed.
+The orchestrator downloads the staged artifact, has an independent
+reviewer (never the Anthropic implementer family) review the full
+patch, and posts a pre-push-review evidence comment bound to the patch
+SHA-256 and tree. A separate ``mode: publish`` packet, carrying the
+source run ID, that evidence, and a bound owner/orchestrator
+attestation, is what authorizes postflight to recreate the commit,
+re-verify patch/tree/evidence, run the full gitleaks scan, and only
+then push and create/update the Draft PR. The staged run's
+deterministic scan is not review evidence and never substitutes for
+exact-head review, CI, the Ready gate, or the user's final gate. The
+packet's task_spec and acceptance fields must be self-contained:
+issue/PR text is untrusted context, not the work specification.
 
-Residual secret-scan boundary: the pre-push scan only matches
-high-confidence patterns (plus the workflow token). Generic passwords
-and unknown token formats can pass it; the full gitleaks scan runs in
-dispatched CI after the Draft push, so a missed secret can reach the
-public branch before CI fails. That is the accepted cost of the narrow
-Draft-first exception above, not a claim of complete secret detection.
+Secret-scan boundary: the package/staging scans match high-confidence
+patterns (plus the workflow token). Generic passwords and unknown
+token formats can pass them, so publish additionally runs the full
+gitleaks scan (pinned release, checksum-verified) over the exact
+commit range before any push; dispatched CI repeats the full scan
+after the push. A gitleaks download or checksum failure is a HOLD,
+never a silent skip.
 """
 
 from __future__ import annotations
@@ -67,6 +76,18 @@ FORBIDDEN_PATHS = (
     "scripts/claude-delegation.py",
     "scripts/test-claude-delegation.py",
     "AGENTS.local.md",
+    # Agent configuration the pinned Claude Code Action restores
+    # from the base branch before the edit job runs (restore-config):
+    # if a delegation patch could change them, packaging would pick
+    # up the Action's base-branch restoration as a spurious revert
+    # (or the reverse). They are forbidden outright, and the package
+    # step additionally restores them to the checkout state before
+    # staging, so a restoration can never enter the patch.
+    "AGENTS.md",
+    "CLAUDE.md",
+    ".claude/",
+    ".claude/settings.json",
+    ".mcp.json",
     # CI execution infrastructure: a delegation patch must not weaken
     # the checks that validate it. Changes here go through the normal
     # (non-delegation) route with its own review. This covers every
@@ -238,6 +259,12 @@ KNOWN_SHADOW_DIR_ENTRIES = {
 # rejected outright; the PR body additionally JSON-encodes paths.
 CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 REPORT_FILE = ".claude-delegation-report.md"
+# Paths the pinned Claude Code Action restores from the base branch
+# before the edit job runs. The package step resets them to the
+# checkout state so the Action's restoration can never be staged as
+# a delegation change (they are also in FORBIDDEN_PATHS, so any
+# residual difference still HOLDs at validation).
+RESTORE_CONFIG_PATHS = ("AGENTS.md", "CLAUDE.md", ".claude", ".mcp.json")
 MODEL_FAMILIES = {
     "claude": "anthropic", "claude-code": "anthropic",
     "dot": "openai", "codex": "openai", "chatgpt": "openai",
@@ -266,7 +293,11 @@ REQUIRED_FIELDS = {
     "expires_at",
     "authorization_reference",
 }
-OPTIONAL_FIELDS = {"expected_head", "review_evidence", "review_attestation"}
+OPTIONAL_FIELDS = {
+    "expected_head", "review_evidence", "review_attestation",
+    "source_run_id", "pre_push_review_evidence",
+    "pre_push_review_attestation",
+}
 EVIDENCE_FIELDS = {
     "reviewer-model", "reviewer-family", "review-head", "review-verdict",
     "review-request-id", "review-pr", "blockers", "workflow-run-id",
@@ -343,8 +374,8 @@ def parse_packet(body: str) -> dict[str, str]:
         fail("invalid request_id")
     if packet["request_id"] == packet["delegation_id"]:
         fail("request_id must differ from lifecycle delegation_id")
-    if packet["mode"] not in {"implement", "fix-review", "ready", "redispatch-ci"}:
-        fail("mode must be implement, fix-review, ready, or redispatch-ci")
+    if packet["mode"] not in {"implement", "fix-review", "ready", "redispatch-ci", "publish"}:
+        fail("mode must be implement, fix-review, ready, redispatch-ci, or publish")
     if packet["base_branch"] != "master":
         fail("base_branch must be master")
     if not SHA_RE.fullmatch(packet["base_sha"]):
@@ -376,20 +407,50 @@ def parse_packet(body: str) -> dict[str, str]:
     branch_match = BRANCH_RE.fullmatch(packet["branch"])
     if not branch_match:
         fail("branch must match claude/issue-N-<slug>")
-    if packet["mode"] == "implement":
+    if packet["mode"] == "implement" or (
+        packet["mode"] == "publish" and packet["target_type"] == "issue"
+    ):
         if packet["target_type"] != "issue":
             fail("implement mode requires an issue target")
         if branch_match.group(1) != packet["target_number"]:
             fail("implement branch issue number must match the target")
         if packet.get("expected_head", "none") != "none":
-            fail("implement mode expected_head must be none")
+            fail("implement and issue-target publish modes require expected_head none")
         if closes_number != "none" and closes_number != packet["target_number"]:
             fail("implement closes_issue_number must match the target issue")
     else:
         if packet["target_type"] != "pull_request":
-            fail("fix-review, ready, and redispatch-ci modes require a pull_request target")
+            fail("fix-review, ready, redispatch-ci, and publish modes require a pull_request target")
         if not SHA_RE.fullmatch(packet.get("expected_head", "")):
-            fail("fix-review, ready, and redispatch-ci modes require expected_head")
+            fail("fix-review, ready, redispatch-ci, and publish modes require expected_head")
+    publish_fields = {
+        "source_run_id", "pre_push_review_evidence",
+        "pre_push_review_attestation",
+    }
+    if packet["mode"] == "publish":
+        if not packet.get("source_run_id", "").isdigit():
+            fail("publish mode requires a numeric source_run_id")
+        if not packet.get("pre_push_review_evidence"):
+            fail("publish mode requires pre_push_review_evidence")
+        # Same attribution-declaration boundary as the Ready gate:
+        # not mechanical proof of reviewer identity, bound per
+        # comment, family, patch hash, tree, and request ID in
+        # parse_pre_push_review_evidence.
+        attestation = packet.get("pre_push_review_attestation", "")
+        if not attestation.startswith(
+            "owner-or-orchestrator-attribution-declaration:not-mechanical-proof;"
+        ):
+            fail("publish mode requires bound owner pre_push_review_attestation")
+    elif packet.keys() & publish_fields:
+        fail("publish-only fields are not accepted in other modes")
+    # The generated commit message is owner text that lands on the
+    # branch: any GitHub closing reference in it must be the one the
+    # packet explicitly authorizes (and must name this repository).
+    message_numbers, message_foreign = closing_references(
+        packet["commit_message"], packet["repo"])
+    authorized = set() if closes_number == "none" else {closes_number}
+    if message_foreign or not message_numbers <= authorized:
+        fail("commit_message contains an unauthorized issue-closing reference")
     if packet["mode"] == "ready":
         if not packet.get("review_evidence"):
             fail("ready mode requires review_evidence")
@@ -638,8 +699,39 @@ def reject_closed_pr_for_branch(api: GhApi, branch: str) -> None:
              "user decision")
 
 
-def closes_numbers(body: str) -> set[str]:
-    return set(re.findall(r"(?im)^Closes #(\d+)\s*$", body or ""))
+# Every keyword form GitHub turns into an automatic issue close on
+# merge: close/closes/closed, fix/fixes/fixed, resolve/resolves/
+# resolved, with an optional colon and an optional owner/repo
+# qualifier (e.g. "Fixes: the9ball/.dotfiles#123"). Anything narrower
+# lets an unapproved reference slip into a PR body or a generated
+# commit message and close an issue at merge time.
+CLOSING_REF_RE = re.compile(
+    r"(?i)\b(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)"
+    r"\s*:?\s+(?:([A-Za-z0-9][A-Za-z0-9_.-]*)/([A-Za-z0-9_.-]+))?#([0-9]+)"
+)
+
+
+def closing_references(text: str, repo: str | None = None):
+    """Issue numbers a text would close in ``repo``, plus a foreign flag.
+
+    Unqualified references count for ``repo``; a reference qualified
+    with a different owner/repo sets the foreign flag instead.
+    """
+    numbers: set[str] = set()
+    foreign = False
+    for match in CLOSING_REF_RE.finditer(text or ""):
+        if match.group(1):
+            qualified = f"{match.group(1)}/{match.group(2)}"
+            if repo is not None and qualified.lower() != repo.lower():
+                foreign = True
+                continue
+        numbers.add(match.group(3))
+    return numbers, foreign
+
+
+def closes_numbers(body: str, repo: str | None = None) -> set[str]:
+    numbers, _foreign = closing_references(body, repo)
+    return numbers
 
 
 def validate_existing_pr(packet, api, pr, head_sha, require_draft=True,
@@ -660,7 +752,11 @@ def validate_existing_pr(packet, api, pr, head_sha, require_draft=True,
         set() if packet["closes_issue_number"] == "none"
         else {packet["closes_issue_number"]}
     )
-    if closes_numbers(pr.get("body") or "") != expected_closes:
+    body_numbers, body_foreign = closing_references(
+        pr.get("body") or "", api.repo)
+    if body_foreign:
+        fail("existing pull request body closes an issue in another repository")
+    if body_numbers != expected_closes:
         fail("existing pull request Closes target does not match the packet")
     metadata_heads = metadata_head_shas or {head_sha}
     if not any(metadata_matches(pr.get("body") or "", packet, item)
@@ -763,8 +859,18 @@ def tree_paths(api, sha: str) -> list[str]:
 
 
 def metadata_matches(body: str, packet: dict[str, str], head_sha: str) -> bool:
-    return all(marker in (body or "") for marker in (
-        "<!-- claude-delegation",
+    # Only the generated HTML-comment block counts: marker strings in
+    # prose, quoted text, or a report field elsewhere in the body must
+    # not satisfy the metadata check.
+    text = body or ""
+    start = text.find("<!-- claude-delegation")
+    if start < 0:
+        return False
+    end = text.find("-->", start)
+    if end < 0:
+        return False
+    block = text[start:end]
+    return all(marker in block for marker in (
         f"delegation-id: {packet['delegation_id']}",
         f"branch: {packet['branch']}",
         f"head: {head_sha}",
@@ -778,9 +884,12 @@ def resume_head(packet, api, branch_sha, parent_sha):
     parents = [item["sha"] for item in commit.get("parents", [])]
     detail = commit.get("commit", {})
     message = detail.get("message", "").splitlines()[0]
-    # Same identity bar as the Ready commit-range check: author and
-    # committer name and email must all be the delegation bot, so an
-    # externally pushed commit cannot pass as a resume head.
+    # Same identity filter as the Ready commit-range check: author
+    # and committer name and email must all be the delegation bot.
+    # These strings are forgeable, so this is a consistency filter,
+    # not proof of origin; the binding to postflight is the exact
+    # head SHA, which validate_existing_pr cross-checks against the
+    # PR-body metadata postflight generated for its pushed commit.
     identities_ok = all(
         detail.get(role, {}).get("name") == DELEGATION_AUTHOR_NAME
         and detail.get(role, {}).get("email") == DELEGATION_AUTHOR_EMAIL
@@ -844,6 +953,20 @@ def validate_remote(packet: dict[str, str], api: GhApi, trigger_number: int, tri
 
     validate_single_writer_issue(packet, api)
     branch_ref = api.optional_ref(packet["branch"])
+    if packet["mode"] == "publish" and packet["target_type"] == "issue":
+        # Publish recreates the staged commit and pushes it for the
+        # first time: the branch must not exist yet. An existing
+        # branch head was already pushed (by an earlier publish) and
+        # is handled by fix-review/resume, never by re-publishing.
+        issue = api.get(f"repos/{api.repo}/issues/{trigger_number}")
+        if issue.get("state") != "open" or "pull_request" in issue:
+            fail("target issue is not an open issue")
+        reject_closed_pr_for_branch(api, packet["branch"])
+        if branch_ref is not None:
+            fail("delegation branch already exists; publish does not re-push it")
+        if master_sha != packet["base_sha"]:
+            fail("publish base_sha must equal current master")
+        return {"checkout_sha": packet["base_sha"], "master_sha": master_sha}
     if packet["mode"] == "implement":
         # Closed target issue or closed delegation PR: never resume
         # or recreate work the owner already closed.
@@ -907,7 +1030,7 @@ def validate_remote(packet: dict[str, str], api: GhApi, trigger_number: int, tri
         fail("target pull request head does not match expected_head")
     validate_existing_pr(
         packet, api, pr, packet["expected_head"],
-        require_draft=packet["mode"] in {"fix-review", "redispatch-ci"},
+        require_draft=packet["mode"] in {"fix-review", "redispatch-ci", "publish"},
     )
     if packet["mode"] == "redispatch-ci":
         # Redispatch-only recovery (e.g. master moved and the old CI
@@ -1192,8 +1315,10 @@ def command_wrapper(args) -> None:
 def sanitize_report(report: str, packet: dict[str, str]) -> str:
     if len(report) > 8000:
         fail("delegation report is too large")
+    if CLOSING_REF_RE.search(report):
+        fail("delegation report contains an issue-closing reference")
     forbidden = re.compile(
-        r"(?i)(closes|fixes|resolves)\s+#|@claude|@\w|<!--|-->|"
+        r"(?i)@claude|@\w|<!--|-->|"
         r"review-evidence|ready\s+gate|delegation-id:|head:\s*[0-9a-f]{40}"
     )
     if forbidden.search(report):
@@ -1297,6 +1422,32 @@ def report_from_pr_body(body: str | None) -> str:
     )
 
 
+def restore_agent_config(workspace: Path) -> None:
+    """Reset Action-restored config paths to the checkout state.
+
+    The pinned Claude Code Action restores AGENTS.md, CLAUDE.md,
+    .claude/, and .mcp.json from the base branch before Claude runs.
+    On a fix-review checkout (HEAD is the PR head, not the base)
+    that restoration differs from HEAD, and a bare `git add -A`
+    would stage the reversion as if Claude had edited those files.
+    Reset each path to HEAD (or remove it when HEAD does not have
+    it) before anything is staged.
+    """
+    import shutil
+    for rel in RESTORE_CONFIG_PATHS:
+        probe = subprocess.run(
+            ["git", "ls-tree", "--name-only", "HEAD", "--", rel],
+            cwd=workspace, check=False, capture_output=True, text=True,
+        )
+        target = workspace / rel
+        if probe.returncode == 0 and probe.stdout.strip():
+            run(["git", "checkout", "HEAD", "--", rel], cwd=workspace)
+        elif target.is_dir() and not target.is_symlink():
+            shutil.rmtree(target)
+        elif target.exists() or target.is_symlink():
+            target.unlink()
+
+
 def command_package(args) -> None:
     packet, _trigger_number, _trigger_is_pr = packet_from_env()
     workspace = Path(args.workspace).resolve()
@@ -1307,6 +1458,7 @@ def command_package(args) -> None:
         fail(f"Claude must write {REPORT_FILE}")
     report = sanitize_report(report_path.read_text(encoding="utf-8"), packet)
     report_path.unlink()
+    restore_agent_config(workspace)
     run(["git", "add", "-A", "--", "."], cwd=workspace)
     paths = changed_paths(workspace)
     validate_changed_paths(
@@ -1533,6 +1685,46 @@ def ci_context_matches(api, run, pr_number, head_sha, current_base, current_merg
     return False
 
 
+def head_ci_succeeded(api, pr_number, head_sha, head_ref):
+    """True if a pull_request CI run proved the exact PR head.
+
+    Only a normal pull_request-event run of ci.yaml attaches its
+    ci-required check to the head SHA, which is what the repository
+    ruleset requires. The run must name this PR (pull_requests),
+    this branch, and the exact head, be completed with success, and
+    its ci-required job must have succeeded on the head SHA. Runs
+    GitHub created for a GITHUB_TOKEN-created PR sit awaiting
+    approval until an owner approves them; until then this returns
+    False and the dispatched-CI proof remains the fallback.
+    """
+    runs = api.get_list(
+        f"repos/{api.repo}/actions/workflows/ci.yaml/runs"
+        f"?event=pull_request&head_sha={head_sha}",
+        key="workflow_runs")
+    for run in runs:
+        if run.get("head_sha") != head_sha:
+            continue
+        if run.get("head_branch") != head_ref:
+            continue
+        if run.get("status") != "completed" or run.get("conclusion") != "success":
+            continue
+        if not any(item.get("number") == pr_number
+                   for item in run.get("pull_requests", [])):
+            continue
+        jobs = api.get_list(
+            f"repos/{api.repo}/actions/runs/{run['id']}/jobs", key="jobs")
+        required = [
+            item for item in jobs
+            if item.get("name") == "ci-required"
+            and item.get("head_sha") == head_sha
+            and item.get("status") == "completed"
+            and item.get("conclusion") == "success"
+        ]
+        if len(required) == 1:
+            return True
+    return False
+
+
 def dispatched_ci_succeeded(api, pr_number, head_sha, current_base, current_merge, runs=None):
     """True only if the latest completed dispatch for this context passed.
 
@@ -1607,6 +1799,9 @@ def command_postflight(args) -> None:
     packet, trigger_number, trigger_is_pr = packet_from_env()
     if packet["mode"] == "ready":
         fail("postflight does not handle ready mode")
+    if packet["mode"] == "publish":
+        command_publish(args, packet, trigger_number, trigger_is_pr)
+        return
     api = GhApi(os.environ["GITHUB_REPOSITORY"])
     state = validate_remote(packet, api, trigger_number, trigger_is_pr)
     workspace = Path(args.workspace).resolve()
@@ -1692,15 +1887,269 @@ def command_postflight(args) -> None:
         run(["git", "commit", "-m", packet["commit_message"]], cwd=workspace)
         head_sha = run(["git", "rev-parse", "HEAD"], cwd=workspace).strip()
         pr_body = generated_pr_body(packet, head_sha, paths, report, issue_number, tree_sha)
-        # Deterministic pre-push secret scan. Failure is HOLD before any
-        # push; the local commit stays on the disposable runner.
+        # Deterministic scan of everything that could be published.
+        # Failure is HOLD; the local commit stays on the disposable
+        # runner either way, because this run never pushes.
         secret_scan((("patch", patch_text), ("report", report), ("pr-body", pr_body)))
         validate_remote(packet, api, trigger_number, trigger_is_pr)
-        expected_remote = None if packet["mode"] == "implement" else packet["expected_head"]
-        push_head(workspace, api, packet, expected_remote)
-        pr = state.get("pull_request")
+        # Staged, not pushed: there is no pre-push exception. The
+        # orchestrator downloads this run's package artifact, has the
+        # full patch independently reviewed, posts pre-push-review
+        # evidence bound to the patch hash and tree below, and issues
+        # a mode: publish packet. Only publish recreates this commit,
+        # re-verifies the evidence, runs the full gitleaks scan, and
+        # pushes. The staged local head SHA is informational only:
+        # publish recomputes its own commit, so evidence binds the
+        # patch and tree, never this SHA.
+        patch_sha256 = hashlib.sha256(patch_text.encode()).hexdigest()
+        post_comment(api, trigger_number, (
+            f"Claude delegation `{packet['delegation_id']}` "
+            f"request `{packet['request_id']}`: STAGED (not pushed)\n\n"
+            f"- patch-sha256: {patch_sha256}\n"
+            f"- tree: {tree_sha}\n"
+            f"- source-run-id: {os.environ.get('GITHUB_RUN_ID', '')}\n"
+            f"- changed-paths: {json.dumps(paths, ensure_ascii=True)}\n"
+            "- Next: independent pre-push review of the full patch from "
+            "the staged artifact, a pre-push-review evidence comment "
+            "bound to patch-sha256 and tree, then a mode: publish "
+            "packet with source_run_id set to this run. Nothing has "
+            "been pushed and no PR has been created or updated."
+        ))
+        write_outputs({
+            "staged": "true", "patch_sha256": patch_sha256,
+            "tree_sha": tree_sha,
+        })
+        return
 
-    if packet["mode"] == "implement":
+    finish_postflight(
+        api, packet, trigger_number, head_sha, pr_body, report,
+        issue_number, pr)
+
+
+PRE_PUSH_EVIDENCE_START = "<!-- pre-push-review:v1 -->"
+PRE_PUSH_EVIDENCE_END = "<!-- /pre-push-review -->"
+PRE_PUSH_EVIDENCE_FIELDS = {
+    "reviewer-model", "reviewer-family", "review-verdict",
+    "review-request-id", "review-patch-sha256", "review-tree",
+    "blockers",
+}
+# Pinned to the gitleaks version aqua.yaml installs for CI
+# (gitleaks/gitleaks@v8.30.1); the tarball checksum is the upstream
+# release checksum for linux_x64. Bump both together.
+GITLEAKS_VERSION = "8.30.1"
+GITLEAKS_LINUX_X64_SHA256 = (
+    "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+)
+
+
+def parse_pre_push_block(body: str) -> dict[str, str]:
+    if body.count(PRE_PUSH_EVIDENCE_START) != 1 or body.count(PRE_PUSH_EVIDENCE_END) != 1:
+        fail("pre-push review evidence requires exactly one evidence block")
+    block = body.split(PRE_PUSH_EVIDENCE_START, 1)[1].split(PRE_PUSH_EVIDENCE_END, 1)[0]
+    if re.search(r"(?im)^>.*(reviewer-model|review-verdict|review-patch-sha256):", body):
+        fail("quoted pre-push review evidence markers are not accepted")
+    if re.search(r"(?im)^\s*(?:review-)?verdict:\s*HOLD\b", body):
+        fail("pre-push review verdict is HOLD")
+    fields = {}
+    for line in block.strip().splitlines():
+        match = re.match(r"^([a-z][a-z0-9-]*):\s*(\S+)\s*$", line.strip())
+        if not match:
+            fail("malformed pre-push review evidence block")
+        if match.group(1) in fields:
+            fail("duplicate pre-push review evidence field")
+        fields[match.group(1)] = match.group(2)
+    unknown = fields.keys() - PRE_PUSH_EVIDENCE_FIELDS
+    if unknown:
+        fail(f"unknown pre-push review evidence fields: {', '.join(sorted(unknown))}")
+    if fields.get("blockers") != "none":
+        fail("pre-push review evidence requires blockers: none")
+    return fields
+
+
+def parse_pre_push_attestation(packet):
+    prefix = "owner-or-orchestrator-attribution-declaration:not-mechanical-proof;"
+    raw = packet.get("pre_push_review_attestation", "")
+    if not raw.startswith(prefix):
+        fail("pre-push review attestation declaration is missing")
+    bound = {}
+    for entry in raw[len(prefix):].split(";"):
+        match = re.fullmatch(
+            r"comment:([0-9]+):([a-z]+):([0-9a-f]{64}):([0-9a-f]{40}):"
+            r"([A-Za-z0-9][A-Za-z0-9._-]{2,127})",
+            entry.strip(),
+        )
+        if not match or match.group(1) in bound:
+            fail("pre-push review attestation entry is malformed or duplicated")
+        bound[match.group(1)] = match.groups()[1:]
+    return bound
+
+
+def parse_pre_push_review_evidence(packet, api, trigger_number,
+                                   patch_sha256, tree_sha):
+    """Verify the staged patch's independent pre-push review.
+
+    The implementer is Claude/Anthropic, so an Anthropic-family
+    review never counts. Attribution uses the same boundary as the
+    Ready gate: an owner/orchestrator declaration bound to comment,
+    family, patch hash, tree, and request ID, not mechanical proof.
+    """
+    entries = [item.strip() for item in
+               packet["pre_push_review_evidence"].split(",") if item.strip()]
+    if not entries or len(set(entries)) != len(entries):
+        fail("publish requires at least one distinct pre-push review evidence comment")
+    attestation = parse_pre_push_attestation(packet)
+    entry_ids = []
+    for entry in entries:
+        match = re.fullmatch(r"comment:([0-9]+)", entry)
+        if not match:
+            fail("pre_push_review_evidence entries must be comment:<id>")
+        entry_ids.append(match.group(1))
+    if set(entry_ids) != set(attestation):
+        fail("pre-push review attestation does not bind exactly the evidence comments")
+    families = set()
+    for comment_id in entry_ids:
+        comment = api.get(f"repos/{api.repo}/issues/comments/{comment_id}")
+        if comment.get("user", {}).get("login") != "the9ball":
+            fail("pre-push review evidence must be an owner comment")
+        if not comment.get("issue_url", "").endswith(f"/issues/{trigger_number}"):
+            fail("pre-push review evidence comment does not belong to the target")
+        if comment.get("created_at") != comment.get("updated_at"):
+            fail("edited pre-push review evidence comments are not accepted")
+        fields = parse_pre_push_block(comment.get("body", ""))
+        model = fields.get("reviewer-model", "").lower()
+        family = MODEL_FAMILIES.get(model)
+        if family is None or fields.get("reviewer-family") != family:
+            fail("pre-push reviewer model/family is not in the normalized allowlist")
+        if family == "anthropic":
+            fail("Anthropic review does not count for the implementer's own patch")
+        if fields.get("review-verdict") != "approval-equivalent":
+            fail("pre-push review evidence is not approval-equivalent")
+        if fields.get("review-patch-sha256") != patch_sha256:
+            fail("pre-push review evidence does not name the staged patch hash")
+        if fields.get("review-tree") != tree_sha:
+            fail("pre-push review evidence does not name the staged tree")
+        request_id = fields.get("review-request-id", "")
+        if not ID_RE.fullmatch(request_id):
+            fail("pre-push review evidence requires review-request-id")
+        if attestation[comment_id] != (family, patch_sha256, tree_sha, request_id):
+            fail("pre-push review attestation does not match comment/family/patch/tree/request")
+        families.add(family)
+    return families
+
+
+def run_full_gitleaks(workspace: Path, range_base: str) -> None:
+    """Full gitleaks scan of the exact range, before any push.
+
+    The binary is the pinned upstream release, checksum-verified
+    before execution. Any download, checksum, platform, or scan
+    failure is a HOLD: publish never falls back to the narrow
+    deterministic scan alone.
+    """
+    if sys.platform != "linux" or os.uname().machine not in {"x86_64", "amd64"}:
+        fail("pre-push gitleaks scan requires a linux x86_64 runner")
+    import tarfile
+    import tempfile
+    import urllib.request
+    asset = f"gitleaks_{GITLEAKS_VERSION}_linux_x64.tar.gz"
+    url = (f"https://github.com/gitleaks/gitleaks/releases/download/"
+           f"v{GITLEAKS_VERSION}/{asset}")
+    with tempfile.TemporaryDirectory(prefix="claude-delegation-gitleaks-") as tmp:
+        tarball = Path(tmp) / asset
+        try:
+            with urllib.request.urlopen(url, timeout=120) as response:
+                tarball.write_bytes(response.read())
+        except Exception:
+            fail("pre-push gitleaks download failed")
+        if hashlib.sha256(tarball.read_bytes()).hexdigest() != GITLEAKS_LINUX_X64_SHA256:
+            fail("pre-push gitleaks checksum mismatch")
+        try:
+            with tarfile.open(tarball, "r:gz") as archive:
+                member = archive.getmember("gitleaks")
+                extracted = archive.extractfile(member)
+                if extracted is None:
+                    fail("pre-push gitleaks binary missing from release tarball")
+                binary = Path(tmp) / "gitleaks"
+                binary.write_bytes(extracted.read())
+        except GateError:
+            raise
+        except Exception:
+            fail("pre-push gitleaks release tarball is unreadable")
+        binary.chmod(0o755)
+        result = subprocess.run(
+            [str(binary), "git", "--redact",
+             f"--log-opts=--diff-merges=first-parent {range_base}..HEAD"],
+            cwd=workspace, check=False, capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            fail("pre-push full gitleaks scan failed for the publish range")
+
+
+def command_publish(args, packet, trigger_number, trigger_is_pr) -> None:
+    """Recreate a staged commit and push it, gated on pre-push review.
+
+    The package comes from the staged run named by source_run_id,
+    never from this run. Patch hash and tree are recomputed from the
+    downloaded package and must match the reviewed evidence exactly;
+    the full gitleaks scan runs on the recreated range before push.
+    """
+    api = GhApi(os.environ["GITHUB_REPOSITORY"])
+    state = validate_remote(packet, api, trigger_number, trigger_is_pr)
+    workspace = Path(args.workspace).resolve()
+    package_dir = Path(args.package_dir).resolve()
+    source_run_id = packet["source_run_id"]
+    download_package(
+        api, source_run_id, f"claude-delegation-{source_run_id}", package_dir)
+    try:
+        report = sanitize_report(
+            (package_dir / "report.md").read_text(encoding="utf-8"), packet)
+        packaged_paths = json.loads(
+            (package_dir / "paths.json").read_text(encoding="utf-8"))
+        patch_text = (package_dir / "changes.patch").read_text(
+            encoding="utf-8", errors="replace")
+    except GateError:
+        raise
+    except (OSError, ValueError):
+        fail("delegation package contents are unreadable")
+    validate_patch_size(patch_text)
+    if "GIT binary patch" in patch_text or "Binary files " in patch_text:
+        fail("binary changes are not allowed in delegation")
+    secret_scan((
+        ("patch", patch_text), ("report", report),
+        ("paths", json.dumps(packaged_paths)),
+    ))
+    run(["git", "apply", "--binary", "--index",
+         str(package_dir / "changes.patch")], cwd=workspace)
+    paths = changed_paths(workspace)
+    validate_changed_paths(
+        paths, packet, existing_paths=git_existing_paths(workspace))
+    if packaged_paths != paths:
+        fail("packaged path list does not match the applied patch")
+    tree_sha = run(["git", "write-tree"], cwd=workspace).strip()
+    run(["git", "config", "user.name", DELEGATION_AUTHOR_NAME], cwd=workspace)
+    run(["git", "config", "user.email", DELEGATION_AUTHOR_EMAIL], cwd=workspace)
+    run(["git", "commit", "-m", packet["commit_message"]], cwd=workspace)
+    head_sha = run(["git", "rev-parse", "HEAD"], cwd=workspace).strip()
+    issue_number = trigger_number if packet["target_type"] == "issue" else None
+    pr_body = generated_pr_body(packet, head_sha, paths, report, issue_number, tree_sha)
+    secret_scan((("patch", patch_text), ("report", report), ("pr-body", pr_body)))
+    patch_sha256 = hashlib.sha256(patch_text.encode()).hexdigest()
+    parse_pre_push_review_evidence(
+        packet, api, trigger_number, patch_sha256, tree_sha)
+    range_base = (packet["base_sha"] if packet["target_type"] == "issue"
+                  else packet["expected_head"])
+    run_full_gitleaks(workspace, range_base)
+    validate_remote(packet, api, trigger_number, trigger_is_pr)
+    expected_remote = None if packet["target_type"] == "issue" else packet["expected_head"]
+    push_head(workspace, api, packet, expected_remote)
+    pr = state.get("pull_request")
+    finish_postflight(
+        api, packet, trigger_number, head_sha, pr_body, report,
+        issue_number, pr)
+
+
+def finish_postflight(api, packet, trigger_number, head_sha, pr_body,
+                      report, issue_number, pr) -> None:
+    if issue_number is not None:
         if pr is None:
             pr = pr_for_branch(api, packet["branch"])
         if pr is None:
@@ -1745,9 +2194,12 @@ def command_postflight(args) -> None:
         fail("pull request head changed during postflight")
     if fresh_pr.get("head", {}).get("ref") != packet["branch"]:
         fail("pull request head branch changed during postflight")
+    # Bind the dispatch context to the current master ref, not the
+    # PR object's base.sha, which can lag the ref after master moves.
+    current_master = api.get(f"repos/{api.repo}/git/ref/heads/master")
     ci_state = ensure_ci_dispatch(
         api, packet, pr_number, head_sha,
-        fresh_pr.get("base", {}).get("sha", ""),
+        current_master.get("object", {}).get("sha", ""),
         fresh_pr.get("merge_commit_sha") or "",
     )
     post_postflight_done(
@@ -1898,10 +2350,20 @@ def parse_review_evidence(packet, api, pr_number, head_sha):
     return families
 
 def validate_delegation_commit_range(packet, api, master_sha, head_sha):
-    """Every commit in base..head must be a delegation-bot commit.
+    """Every commit in packet-base..head must be a delegation commit.
 
-    An externally pushed commit anywhere in the range rejects Ready,
-    even if the tip commit and diff paths look correct.
+    The range is anchored at the packet base_sha, not at current
+    master, so master advancing after the branch was created does
+    not invalidate it. Merging master into the delegation branch
+    would add a merge commit and non-delegation commits and is
+    rejected by the parent-chain/identity checks below; recovery
+    from a moved master is redispatch-ci (a fresh merge result
+    against current master), never a merge into the branch.
+
+    The author/committer identity check is a consistency filter, not
+    proof of origin: those strings are forgeable by anyone. Origin
+    binding comes from postflight's lease push and the exact head
+    recorded in the PR-body metadata and review evidence.
     """
     compare = api.get(f"repos/{api.repo}/compare/{master_sha}...{head_sha}")
     if compare.get("merge_base_commit", {}).get("sha") != packet["base_sha"]:
@@ -1935,18 +2397,40 @@ def validate_ready(packet, api, trigger_number, trigger_is_pr):
     pr = state["pull_request"]
     head_sha = packet["expected_head"]
     master_sha = state["master_sha"]
-    if pr["base"]["sha"] != master_sha:
-        fail("PR base is not current master; merge master, rerun CI, and re-review")
+    # Do not compare pr.base.sha with current master: the PR object's
+    # base SHA can lag the master ref, and requiring equality made a
+    # moved master unrecoverable (merging master into the branch —
+    # the old advice — breaks the delegation commit range). Instead
+    # master_sha always comes from the master ref (validate_remote),
+    # and the merge result is verified against it below through the
+    # merge commit GitHub computes for [current master, exact head].
     if pr.get("mergeable") is not True:
         fail("pull request is not mergeable")
-    if pr.get("mergeable_state") in {"dirty", "blocked", "behind", "unknown"}:
+    # mergeable_state discrimination, measured on PR #497: a Draft PR
+    # whose normal CI run had already succeeded still reported
+    # "blocked", because "blocked" only aggregates branch-protection
+    # requirements (required head checks, required reviews) that this
+    # gate verifies itself through other evidence: merge parents,
+    # CI proof, review evidence, and changed paths are all rechecked
+    # below. "behind" likewise only states the branch position; the
+    # merge result against current master is verified directly, and
+    # redispatch-ci refreshes it without touching the branch.
+    # Treating "blocked"/"behind"/"draft" as HOLD would make Ready
+    # fail on signals the gate cannot act on. The states that name a
+    # concrete defect in the PR itself (dirty, unknown) stay HOLD.
+    # The final gate must still recheck mergeability before merging:
+    # Ready here does not prove GitHub will accept a merge.
+    if pr.get("mergeable_state") in {"dirty", "unknown"}:
         fail(f"pull request mergeable_state is {pr.get('mergeable_state')}")
     merge_sha = pr.get("merge_commit_sha")
     if not merge_sha:
         fail("pull request merge commit is unavailable")
     merge_commit = commit_info(api, merge_sha)
     if [item["sha"] for item in merge_commit.get("parents", [])] != [master_sha, head_sha]:
-        fail("PR merge commit parents are not current master and exact head")
+        fail("PR merge commit parents are not current master and exact head; "
+             "redispatch CI from current master (mode: redispatch-ci) so a "
+             "fresh merge result is computed, then rerun ready — do not "
+             "merge master into the delegation branch")
     body = pr.get("body") or ""
     if not metadata_matches(body, packet, head_sha):
         fail("PR body delegation metadata does not match packet/head")
@@ -1957,23 +2441,39 @@ def validate_ready(packet, api, trigger_number, trigger_is_pr):
     validate_delegation_commit_range(packet, api, master_sha, head_sha)
     parse_review_evidence(packet, api, trigger_number, head_sha)
 
-    # Dispatched CI runs from master: its run and ci-required
-    # check-run are attached to the master SHA, not the PR head, so
-    # PR-head check-runs must not be consulted here. The run is bound
+    # Two CI proofs are accepted; either one suffices.
+    #
+    # (a) Head-attached pull_request CI: the repository ruleset
+    # requires ci-required success on the PR head, and only a normal
+    # pull_request run attaches its checks to the head. Per GitHub's
+    # documentation, a PR created by a workflow using GITHUB_TOKEN
+    # does not start its pull_request runs automatically: the run is
+    # created awaiting approval, and an owner must approve it (a
+    # counted intervention, like a manual dispatch). Once approved
+    # and successful, head_ci_succeeded binds the run to this PR,
+    # branch, and exact head and requires its ci-required job to
+    # have succeeded on the head SHA. This is also the only proof
+    # that can clear a ruleset "blocked" state.
+    #
+    # (b) Master-dispatched CI: its run and ci-required check-run are
+    # attached to the master SHA, not the PR head. The run is bound
     # to this PR/head by run-name and to current master by head_sha;
     # its ci-required job (fetched by run ID) and ci-context
     # annotation prove the exact base/head/merge/PR validated. This
-    # prevents an old CI success against an older master merge result,
-    # or another PR's dispatch on the same master SHA, from
-    # satisfying Ready.
-    if not dispatched_ci_succeeded(
-            api, trigger_number, head_sha, master_sha, merge_sha):
-        fail("latest master-dispatched CI run has not succeeded with a "
-             "ci-context annotation proving current base/head/merge/PR; "
-             "reissue a redispatch-ci packet (mode: redispatch-ci, same "
-             "expected_head, fresh request_id) to redispatch CI from "
-             "current master without editing, then rerun ready; or "
-             "dispatch ci.yaml manually as a counted intervention")
+    # prevents an old CI success against an older master merge
+    # result, or another PR's dispatch on the same master SHA, from
+    # satisfying Ready. It does not satisfy a head-keyed ruleset by
+    # itself; the final gate must recheck protection state.
+    if not (head_ci_succeeded(api, trigger_number, head_sha, packet["branch"])
+            or dispatched_ci_succeeded(
+                api, trigger_number, head_sha, master_sha, merge_sha)):
+        fail("no accepted CI proof for the exact head: either approve "
+             "the pull_request CI run GitHub created for this "
+             "GITHUB_TOKEN-created PR (owner approval is required "
+             "before it starts) and let it succeed on the head, or "
+             "reissue a redispatch-ci packet (mode: redispatch-ci, "
+             "same expected_head, fresh request_id) to redispatch CI "
+             "from current master without editing, then rerun ready")
     return pr
 
 

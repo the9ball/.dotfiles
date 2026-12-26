@@ -6,8 +6,8 @@ Ready is not merge approval, and the final gate stays with the user.
 
 ## Packet
 
-Post on the target Issue (implement) or PR (fix-review/ready/
-redispatch-ci). The
+Post on the target Issue (implement, or publish of an implement) or
+PR (fix-review/ready/redispatch-ci, or publish of a fix-review). The
 `@claude implement` prefix is reserved: any owner comment starting
 with it routes to the delegation jobs (review/question jobs exclude
 it), so never start an ordinary comment with that prefix. The first
@@ -19,7 +19,12 @@ line must be exactly `@claude implement`, followed by `key: value` lines:
 - Base/branch: `base_branch: master`, `base_sha`, `branch`
   (`claude/issue-N-<slug>`), `allowed_paths` (comma-separated; workflows,
   the gate scripts, and CI execution infrastructure are always
-  forbidden, even if `allowed_paths` names them: winget pin check
+  forbidden, even if `allowed_paths` names them: agent configuration
+  the edit Action restores from the base branch (`AGENTS.md`,
+  `CLAUDE.md`, `.claude/` including `.claude/settings.json`, and
+  `.mcp.json`; the package step also resets these to the checkout
+  state before staging, so a restoration can never be packaged as a
+  delegation change), winget pin check
   (`scripts/winget-versions.sh`, its test, `winget.json`), instruction
   checks (`scripts/check-instructions.sh`, `scripts/check-files.sh`,
   `scripts/check-ci.ps1`, instruction validators/tests), gitleaks range
@@ -90,6 +95,20 @@ line must be exactly `@claude implement`, followed by `key: value` lines:
   refreshes the PR body and redispatches CI for the unchanged head.
   A fix-review packet whose head already matches is still an edit
   request, never a redispatch.
+- Push is a separate `mode: publish` packet (see "Pre-push review"
+  below). It additionally requires `source_run_id` (the staged run),
+  `pre_push_review_evidence`, and `pre_push_review_attestation`.
+  Issue-target publish requires `expected_head: none` and a branch
+  that does not exist yet; PR-target publish requires the current
+  Draft head as `expected_head`. Publish-only fields are rejected in
+  every other mode.
+- Closing references: the gate parses every GitHub closing-keyword
+  form (close/closes/closed, fix/fixes/fixed, resolve/resolves/
+  resolved; optional colon; optional `owner/repo` qualifier) in the
+  existing PR body and in the packet `commit_message`. A body or
+  commit message may close only the packet-authorized issue in this
+  repository; any other closing reference, including one qualified
+  with another repository, HOLDs.
 - Lifecycle-stable fields: `base_sha` (the original implement merge
   base), `delegation_id`, `pr_title`, and `closes_issue_number` must
   not change between implement, fix-review, and ready packets for the
@@ -113,6 +132,51 @@ line must be exactly `@claude implement`, followed by `key: value` lines:
   (patch 1,000,000, report 16,384, paths 65,536, manifest 4,096
   bytes); an over-cap member is a present-but-invalid package and
   HOLDs even with a resume head.
+
+## Pre-push review (staged → publish)
+
+There is no pre-push exception. An implement/fix-review run never
+pushes: postflight validates the package, applies the patch on the
+disposable runner, and posts a STAGED comment on the target naming
+`patch-sha256`, `tree`, `source-run-id`, and the changed paths. The
+local staged head SHA is not evidence (publish recreates the commit,
+so its SHA differs); evidence binds the patch hash and tree.
+
+The orchestrator then:
+
+1. Downloads the staged run's package artifact
+   (`claude-delegation-<source-run-id>`) through the GitHub API.
+2. Has a reviewer who did not implement the change review the full
+   patch in a fresh context. Anthropic-family review never counts:
+   the implementer is Claude.
+3. Posts an unedited owner comment on the same target with one
+   `<!-- pre-push-review:v1 -->` block of single-token fields:
+   `reviewer-model`, `reviewer-family`, `review-verdict:
+   approval-equivalent`, `review-request-id`, `review-patch-sha256`,
+   `review-tree`, `blockers: none`. Model/family tokens use the same
+   allowlist as Ready evidence below.
+4. Issues a `mode: publish` packet whose
+   `pre_push_review_attestation` binds every evidence comment:
+
+```text
+owner-or-orchestrator-attribution-declaration:not-mechanical-proof;comment:<id>:<family>:<patch-sha256>:<tree>:<review-request-id>
+```
+
+Publish downloads the staged package (never this run's), recomputes
+patch hash and tree, revalidates the evidence and attestation, runs
+the full gitleaks scan (pinned v8.30.1 release, checksum-verified)
+over the exact recreated range, and only then pushes and creates or
+updates the Draft PR and dispatches CI. A gitleaks download or
+checksum failure HOLDs; publish never falls back to the narrow
+deterministic scan alone. If the staged artifact has expired
+(retention 1 day), rerun the implement/fix-review packet to stage a
+fresh patch and review that instead.
+
+Edit-job credential boundary: the checkout persists no credentials
+and Claude's token is read-only for contents, but the pinned Claude
+Code Action may configure git auth from that token while it runs.
+The boundary is the token's read-only permissions plus the separate
+write jobs, not the absence of credentials during the Action run.
 
 ## Evidence and attestation
 
@@ -197,13 +261,57 @@ owner must confirm the repository's protection settings are
 compatible (or accept that merge stays blocked until a head-attached
 check passes); Ready is not proof that protection will allow merge,
 and the final gate must recheck mergeability and protection state.
+Accordingly the Ready gate does not HOLD on `mergeable_state`
+`blocked`, `behind`, or `draft` by themselves: measured on PR #497,
+a Draft PR whose CI had succeeded still reported `blocked`, because
+the value only aggregates protection requirements the gate verifies
+through its own evidence (merge parents, CI proof, review
+evidence, paths), and `behind` only states the branch position
+while the gate verifies the merge result against current master
+directly. The concrete defect states `dirty` and `unknown` do HOLD.
 
-The pre-push secret scan matches high-confidence patterns only.
-Generic passwords and unknown token formats can pass it; full
-gitleaks runs in dispatched CI after the Draft push, so a missed
-secret can reach the public branch before CI fails. API-call count,
-duration, interventions, and token savings must be measured in real
-runs before any gate revalidation is simplified.
+CI proof at Ready is either of two: (a) a normal `pull_request` CI
+run on the exact head — the only proof whose `ci-required` check
+attaches to the head and can satisfy the master ruleset — or (b)
+the master-dispatched CI with its ci-context annotation. Per GitHub
+documentation, a PR created by a workflow using `GITHUB_TOKEN` does
+not start its `pull_request` runs automatically: the run is created
+awaiting approval and an owner must approve it before it starts.
+That approval is a counted intervention, as is a manual dispatch.
+The gate binds a head run to this PR by its `pull_requests` entry,
+branch, and exact head, and requires the run's `ci-required` job to
+have succeeded on the head SHA. The author/committer strings in the
+delegation commit range are a consistency filter, not proof of
+origin (they are forgeable); origin binding is postflight's lease
+push plus the exact head recorded in the PR-body metadata and
+review evidence.
+
+Dispatched CI cache isolation: a `workflow_dispatch` run of
+`ci.yaml` executes the PR merge tree under the master ref, so its
+actions/cache scope would be master's. Restore-only was considered
+and rejected: the cache runtime token remains usable by code the
+job executes after the restore step, so a save path would remain.
+`ci.yaml` therefore skips the aqua cache entirely for dispatch runs
+(no restore, no save) and downloads the tools fresh; only
+pull_request/push runs on reviewed code read or write the shared
+cache. The secret scan runs in the separate `secrets-scan` job,
+which executes no repository code (checkout, inline range
+derivation mirroring `scripts/ci-gitleaks-range.sh`, and a pinned
+checksum-verified gitleaks binary only); the `checks` job that
+executes merge-tree code neither runs the scan nor, on dispatch,
+saves any cache. `ci-required` depends on checks, router, and
+secrets-scan. Dispatch context derivation (in `ci.yaml` and in
+postflight's dispatch matching) takes the current base from the
+master ref, never from the PR object's `base.sha`, which can lag
+the ref after master moves.
+
+The staging/package secret scans match high-confidence patterns only.
+Generic passwords and unknown token formats can pass them.
+Publish therefore runs the full gitleaks scan over the exact range
+before any push, and dispatched CI repeats the full scan after the
+push. API-call count, duration, interventions, and token savings
+must be measured in real runs before any gate revalidation is
+simplified.
 
 If GitHub has not yet computed the PR `merge_commit_sha` when
 postflight checks for an existing dispatch, a completed success
@@ -265,8 +373,11 @@ counted against the path/size limits.
   unchanged head; then rerun the ready packet. Head unchanged means
   existing exact-head review evidence still applies. Do not use a
   fix-review packet for this: it would run an edit and change the
-  head. Manual `ci.yaml` dispatch remains possible but counts as an
-  orchestrator intervention.
+  head. Never merge master into the delegation branch to catch up:
+  the merge commit and non-delegation commits break the delegation
+  commit range and the Ready gate rejects them. Manual `ci.yaml`
+  dispatch remains possible but counts as an orchestrator
+  intervention.
 - Closed PR or closed target Issue: resume/create never resurrects
   them. Retire the old branch (owner deletes/renames it) and start a
   new delegation, or get a user decision.

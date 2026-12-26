@@ -145,6 +145,31 @@ class FakeApi:
                                "committer": {"name": self.resume_author,
                                              "email": "claude-delegation[bot]@users.noreply.github.com"},
                                "tree": {"sha": "e" * 40}}}
+        if endpoint.endswith("/issues/comments/7"):
+            return {
+                "user": {"login": "the9ball"},
+                "created_at": "2026-12-26T01:00:00Z",
+                "updated_at": "2026-12-26T01:00:00Z",
+                "issue_url": "https://api.github.com/repos/the9ball/.dotfiles/issues/488",
+                "body": ("<!-- pre-push-review:v1 -->\nreviewer-model: muse\n"
+                         "reviewer-family: meta\n"
+                         "review-verdict: approval-equivalent\n"
+                         "review-request-id: pre-1\n"
+                         f"review-patch-sha256: {'f' * 64}\n"
+                         f"review-tree: {'e' * 40}\n"
+                         "blockers: none\n<!-- /pre-push-review -->"),
+            }
+        if "event=pull_request" in endpoint and "/actions/workflows/ci.yaml/runs" in endpoint:
+            return {"workflow_runs": [{
+                "id": 40, "head_sha": HEAD,
+                "head_branch": "claude/issue-488-review-seats",
+                "status": "completed", "conclusion": "success",
+                "pull_requests": [{"number": 500}],
+            }]}
+        if "/actions/runs/40/jobs" in endpoint:
+            return {"jobs": [{"id": 41, "name": "ci-required", "head_sha": HEAD,
+                              "status": "completed", "conclusion": "success",
+                              "check_run_url": "https://api.github.com/repos/the9ball/.dotfiles/check-runs/41"}]}
         if endpoint.endswith("/issues/488"):
             return {"state": "open"}
         if endpoint.endswith("/pulls/500"):
@@ -291,7 +316,13 @@ class PacketTests(unittest.TestCase):
         api.branch_exists = True
         pr = delegation.validate_ready(packet, api, 500, True)
         self.assertTrue(pr["draft"])
+        # blocked/behind are protection/position aggregates the gate
+        # verifies through its own evidence; dirty is a real defect.
+        api.pr["mergeable_state"] = "blocked"
+        delegation.validate_ready(packet, api, 500, True)
         api.pr["mergeable_state"] = "behind"
+        delegation.validate_ready(packet, api, 500, True)
+        api.pr["mergeable_state"] = "dirty"
         with self.assertRaises(delegation.GateError):
             delegation.validate_ready(packet, api, 500, True)
 
@@ -333,10 +364,20 @@ class PacketTests(unittest.TestCase):
         self.assertEqual(delegation.MODEL_FAMILIES["dot"], delegation.MODEL_FAMILIES["codex"])
         self.assertEqual(delegation.MODEL_FAMILIES["claude"], delegation.MODEL_FAMILIES["claude-code"])
 
-    def test_ready_rejects_old_base_and_rename_source(self):
+    def test_ready_ignores_stale_base_sha_but_requires_current_merge_parents(self):
         packet = delegation.parse_packet(packet_body("ready"))
         api = FakeApi(); api.branch_exists = True
+        # A lagging PR-object base.sha is not itself a defect: the
+        # gate takes current master from the ref and verifies the
+        # merge commit GitHub computed against it.
         api.pr["base"]["sha"] = "d" * 40
+        delegation.validate_ready(packet, api, 500, True)
+        original = api.get
+        def get(endpoint):
+            if endpoint.endswith("/commits/" + "c" * 40):
+                return {"parents": [{"sha": "d" * 40}, {"sha": HEAD}]}
+            return original(endpoint)
+        api.get = get
         with self.assertRaises(delegation.GateError):
             delegation.validate_ready(packet, api, 500, True)
 
@@ -506,8 +547,10 @@ class RereviewRegressionTests(unittest.TestCase):
                          "message": f"base_sha={'d' * 40} head_sha={HEAD} merge_sha={'c' * 40} pr_number=500"}]
             return original(endpoint)
         api.get = get
-        with self.assertRaises(delegation.GateError):
-            delegation.validate_ready(packet, api, 500, True)
+        with mock.patch.object(
+                delegation, "head_ci_succeeded", return_value=False):
+            with self.assertRaises(delegation.GateError):
+                delegation.validate_ready(packet, api, 500, True)
 
     def test_report_recovery_after_artifact_expiry(self):
         report = delegation.report_from_pr_body(FakeApi().pr["body"])
@@ -853,8 +896,12 @@ class HoldFix3Tests(unittest.TestCase):
                         job["head_sha"] = HEAD
             return result
         api.get = get
-        with self.assertRaises(delegation.GateError):
-            delegation.validate_ready(packet, api, 500, True)
+        # Isolate the dispatched-CI proof: the head-CI proof would
+        # otherwise satisfy Ready through FakeApi's pull_request run.
+        with mock.patch.object(
+                delegation, "head_ci_succeeded", return_value=False):
+            with self.assertRaises(delegation.GateError):
+                delegation.validate_ready(packet, api, 500, True)
 
     def test_latest_completed_dispatch_failure_overrides_older_success(self):
         api = FakeApi()
@@ -1675,8 +1722,8 @@ class WorkflowPinTests(unittest.TestCase):
         self.assertIn('"--ref", "master"', script)
         self.assertIn("run-name:", self.ci)
         self.assertIn("CI dispatch PR #", self.ci)
-        self.assertEqual(self.ci.count('[[ "$GITHUB_REF_NAME" == master ]]'), 2)
-        self.assertEqual(self.ci.count("for attempt in 1 2 3 4 5 6 7 8 9 10 11 12"), 2)
+        self.assertEqual(self.ci.count('[[ "$GITHUB_REF_NAME" == master ]]'), 3)
+        self.assertEqual(self.ci.count("for attempt in 1 2 3 4 5 6 7 8 9 10 11 12"), 3)
         runbook = (ROOT / "docs/claude-delegation-runbook.md").read_text(encoding="utf-8")
         for marker in ("review_attestation", "stage1-result", "mutation-result",
                        "canonical postflight DONE", "Artifact expiry",
@@ -1718,6 +1765,172 @@ class WorkflowPinTests(unittest.TestCase):
                         postflight.index("ensure_ci_dispatch("))
         self.assertIn("applied_tree != tree_sha", postflight)
         self.assertIn("Anthropic review does not count", script)
+
+
+class HoldFix8Tests(unittest.TestCase):
+    def test_closing_reference_all_github_forms(self):
+        body = (
+            "Closes #488\nFixes: #12\nfixed the9ball/.dotfiles#34\n"
+            "Resolves other/repo#56\nresolve #78\nClosed: #90\n"
+        )
+        numbers, foreign = delegation.closing_references(
+            body, "the9ball/.dotfiles")
+        self.assertEqual(numbers, {"488", "12", "34", "78", "90"})
+        self.assertTrue(foreign)
+        self.assertEqual(delegation.closes_numbers("Fixes: #12"), {"12"})
+        # An existing PR body closing another repo's issue HOLDs.
+        packet = delegation.parse_packet(packet_body("fix-review"))
+        api = FakeApi()
+        api.pr["body"] += "\nFixes other/repo#1\n"
+        with self.assertRaises(delegation.GateError):
+            delegation.validate_existing_pr(packet, api, api.pr, HEAD)
+        # The generated commit message is held to the same rule.
+        with self.assertRaises(delegation.GateError):
+            delegation.parse_packet(packet_body(commit_message="Fixes #999"))
+        with self.assertRaises(delegation.GateError):
+            delegation.parse_packet(
+                packet_body(commit_message="Closes other/repo#488"))
+        packet = delegation.parse_packet(
+            packet_body(commit_message="docs: test delegation, closes #488"))
+        self.assertEqual(packet["closes_issue_number"], "488")
+
+    def test_metadata_only_counts_inside_html_block(self):
+        packet = delegation.parse_packet(packet_body())
+        prose_only = (
+            "delegation-id: test-delegation-1\n"
+            "branch: claude/issue-488-review-seats\n"
+            f"head: {HEAD}\ncloses-issue: 488\n"
+            "title: docs: test delegation\n"
+        )
+        self.assertFalse(delegation.metadata_matches(prose_only, packet, HEAD))
+        api = FakeApi()
+        self.assertTrue(
+            delegation.metadata_matches(api.pr["body"], packet, HEAD))
+
+    def test_publish_packet_shape(self):
+        attestation = (
+            "owner-or-orchestrator-attribution-declaration:not-mechanical-proof;"
+            f"comment:7:meta:{'f' * 64}:{'e' * 40}:pre-1")
+        packet = delegation.parse_packet(packet_body(
+            "publish", target_type="issue", target_number="488",
+            report_to="issue:488", expected_head="none",
+            source_run_id="12345",
+            pre_push_review_evidence="comment:7",
+            pre_push_review_attestation=attestation))
+        self.assertEqual(packet["mode"], "publish")
+        with self.assertRaises(delegation.GateError):
+            delegation.parse_packet(packet_body(
+                "publish", target_type="issue", target_number="488",
+                report_to="issue:488", expected_head="none",
+                pre_push_review_evidence="comment:7",
+                pre_push_review_attestation=attestation))
+        with self.assertRaises(delegation.GateError):
+            delegation.parse_packet(packet_body(source_run_id="12345"))
+        # Publish of an issue target requires a not-yet-existing branch.
+        api = FakeApi()
+        state = delegation.validate_remote(packet, api, 488, False)
+        self.assertEqual(state["checkout_sha"], BASE)
+        api.branch_exists = True
+        with self.assertRaises(delegation.GateError):
+            delegation.validate_remote(packet, api, 488, False)
+
+    def test_pre_push_review_evidence_binding(self):
+        attestation = (
+            "owner-or-orchestrator-attribution-declaration:not-mechanical-proof;"
+            f"comment:7:meta:{'f' * 64}:{'e' * 40}:pre-1")
+        packet = delegation.parse_packet(packet_body(
+            "publish", target_type="issue", target_number="488",
+            report_to="issue:488", expected_head="none",
+            source_run_id="12345",
+            pre_push_review_evidence="comment:7",
+            pre_push_review_attestation=attestation))
+        api = FakeApi()
+        families = delegation.parse_pre_push_review_evidence(
+            packet, api, 488, "f" * 64, "e" * 40)
+        self.assertEqual(families, {"meta"})
+        with self.assertRaises(delegation.GateError):
+            delegation.parse_pre_push_review_evidence(
+                packet, api, 488, "0" * 64, "e" * 40)
+        with self.assertRaises(delegation.GateError):
+            delegation.parse_pre_push_review_evidence(
+                packet, api, 488, "f" * 64, "0" * 40)
+
+    def test_head_ci_proof_alone_suffices(self):
+        packet = delegation.parse_packet(packet_body("ready"))
+        api = FakeApi()
+        api.branch_exists = True
+        self.assertTrue(
+            delegation.head_ci_succeeded(api, 500, HEAD,
+                                         "claude/issue-488-review-seats"))
+        with mock.patch.object(
+                delegation, "dispatched_ci_succeeded", return_value=False):
+            pr = delegation.validate_ready(packet, api, 500, True)
+            self.assertTrue(pr["draft"])
+        with mock.patch.object(
+                delegation, "dispatched_ci_succeeded", return_value=False), \
+                mock.patch.object(
+                    delegation, "head_ci_succeeded", return_value=False):
+            with self.assertRaises(delegation.GateError):
+                delegation.validate_ready(packet, api, 500, True)
+
+    def test_restore_agent_config_resets_to_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            subprocess.run(["git", "init", "-q"], cwd=workspace, check=True)
+            subprocess.run(["git", "config", "user.email", "t@example.com"],
+                           cwd=workspace, check=True)
+            subprocess.run(["git", "config", "user.name", "t"],
+                           cwd=workspace, check=True)
+            (workspace / "AGENTS.md").write_text("checkout\n", encoding="utf-8")
+            (workspace / "docs").mkdir()
+            (workspace / "docs" / "a.md").write_text("a\n", encoding="utf-8")
+            subprocess.run(["git", "add", "-A"], cwd=workspace, check=True)
+            subprocess.run(["git", "commit", "-qm", "init"],
+                           cwd=workspace, check=True)
+            # Simulate the Action restoring base-branch config and
+            # Claude leaving an untracked .claude directory.
+            (workspace / "AGENTS.md").write_text("restored\n", encoding="utf-8")
+            (workspace / ".claude").mkdir()
+            (workspace / ".claude" / "settings.json").write_text(
+                "{}\n", encoding="utf-8")
+            (workspace / "docs" / "a.md").write_text("b\n", encoding="utf-8")
+            delegation.restore_agent_config(workspace)
+            self.assertEqual(
+                (workspace / "AGENTS.md").read_text(encoding="utf-8"),
+                "checkout\n")
+            self.assertFalse((workspace / ".claude").exists())
+            self.assertEqual(
+                (workspace / "docs" / "a.md").read_text(encoding="utf-8"),
+                "b\n")
+        for path in ("AGENTS.md", "CLAUDE.md", ".claude/settings.json",
+                     ".mcp.json", ".claude/agents/x.md"):
+            self.assertTrue(delegation.is_forbidden_path(path), path)
+
+    def test_workflow_pins_for_review_fixes(self):
+        claude = (ROOT / ".github/workflows/claude.yml").read_text(encoding="utf-8")
+        ci = (ROOT / ".github/workflows/ci.yaml").read_text(encoding="utf-8")
+        postflight = claude.split("  claude-implement-postflight:\n", 1)[1].split(
+            "\n  claude-implement-ready:", 1)[0]
+        ready = claude.split("  claude-implement-ready:\n", 1)[1].split(
+            "\n  claude-implement-failure-notify:", 1)[0]
+        self.assertIn("checks: read", postflight)
+        self.assertIn("checks: read", ready)
+        self.assertIn("outputs.mode != 'publish'", claude)
+        self.assertIn("outputs.mode == 'publish'", postflight)
+        self.assertIn("first_line", claude)
+        # Secret scan is its own job that executes no repository code,
+        # and ci-required depends on it.
+        self.assertIn("name: secrets-scan", ci)
+        self.assertIn("needs: [checks, router, secrets]", ci)
+        self.assertNotIn("bash scripts/ci-gitleaks-range.sh", ci)
+        self.assertIn("551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb", ci)
+        # Dispatch derives its base from the master ref, not base.sha.
+        self.assertEqual(ci.count("git/ref/heads/master"), 3)
+        self.assertNotIn("jq --raw-output '.base.sha'", ci)
+        # Dispatched runs never touch the shared aqua cache.
+        cache_step = ci.split("- name: Restore aqua cache", 1)[1].split(
+            "- name:", 1)[0]
+        self.assertIn("if: github.event_name != 'workflow_dispatch'", cache_step)
 
 
 if __name__ == "__main__":
