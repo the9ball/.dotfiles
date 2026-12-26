@@ -1,18 +1,41 @@
 name: CI
+run-name: "${{ github.event_name == 'workflow_dispatch' && format('CI dispatch PR #{0} head {1}', inputs.pr_number, inputs.expected_head) || 'CI' }}"
 
 on:
   pull_request:
     branches: [master]
   push:
     branches: [master]
+  # Lets deterministic delegation postflight run CI for an exact PR/head:
+  # pushes and PRs made with GITHUB_TOKEN do not start workflow runs, but
+  # workflow_dispatch always does. Dispatch must target master so the
+  # workflow definition comes from master, never from the PR branch.
+  # The base is derived from the PR and its merge commit below; dispatch
+  # inputs never supply a scan base.
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number to validate
+        required: true
+        type: string
+      expected_head:
+        description: Full expected PR head SHA
+        required: true
+        type: string
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
   # Share Phase 0's checks and scan the event's commit range on a disposable runner.
   checks:
     name: syntax-and-secrets
+    outputs:
+      base_sha: ${{ steps.context.outputs.base_sha }}
+      head_sha: ${{ steps.context.outputs.head_sha }}
+      merge_sha: ${{ steps.context.outputs.merge_sha }}
+      pr_number: ${{ steps.context.outputs.pr_number }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -25,12 +48,75 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # For workflow_dispatch, prove the PR/head/ref and check out the PR
+      # merge result, not just the branch. The scan base comes from the PR
+      # base and merge-base derivation in ci-gitleaks-range.sh.
+      - name: Resolve CI context
+        id: context
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+          EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EVENT_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+            {
+              echo "comparison_base=$EVENT_BASE_SHA"
+              echo "scan_head=$EVENT_HEAD_SHA"
+              echo "merge_sha=${{ github.event_name == 'pull_request' && github.sha || '' }}"
+              echo "winget_before=$EVENT_BEFORE_SHA"
+              echo "winget_sha=$GITHUB_SHA"
+              echo "base_sha=$EVENT_BASE_SHA"
+              echo "head_sha=$EVENT_HEAD_SHA"
+              echo "pr_number=${{ github.event.pull_request.number }}"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]
+          [[ "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]]
+          pr_json=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")
+          [[ "$GITHUB_REF_NAME" == master ]]
+          jq --exit-status --arg repo "$GITHUB_REPOSITORY" --arg head "$EXPECTED_HEAD" '
+            .state == "open" and .base.ref == "master" and
+            .base.repo.full_name == $repo and
+            .head.repo.full_name == $repo and .head.sha == $head
+          ' <<< "$pr_json" > /dev/null
+          base_sha=$(jq --raw-output '.base.sha' <<< "$pr_json")
+          [[ "$GITHUB_SHA" == "$base_sha" ]]
+          for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            if git fetch --no-tags origin "pull/$PR_NUMBER/merge" &&                [[ $(git show --no-patch --format=%P FETCH_HEAD) == "$base_sha $EXPECTED_HEAD" ]]; then
+              break
+            fi
+            if [[ $attempt == 12 ]]; then
+              echo 'PR merge commit for the expected head is unavailable.' >&2
+              exit 1
+            fi
+            sleep 5
+          done
+          merge_sha=$(git rev-parse FETCH_HEAD)
+          git checkout --quiet --detach "$merge_sha"
+          merge_base=$(git merge-base "$base_sha" "$EXPECTED_HEAD")
+          {
+            echo "comparison_base=$base_sha"
+            echo "scan_head=$EXPECTED_HEAD"
+            echo "merge_sha=$merge_sha"
+            echo "winget_before=$merge_base"
+            echo "winget_sha=$merge_sha"
+            echo "base_sha=$base_sha"
+            echo "head_sha=$EXPECTED_HEAD"
+            echo "pr_number=$PR_NUMBER"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Check pinned winget versions when the manifest changes
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          BEFORE_SHA: ${{ github.event.before }}
-        run: bash scripts/winget-versions.sh check-if-changed "$GITHUB_EVENT_NAME" "$BEFORE_SHA" "$GITHUB_SHA"
+          BEFORE_SHA: ${{ steps.context.outputs.winget_before }}
+          WINGET_SHA: ${{ steps.context.outputs.winget_sha }}
+        run: bash scripts/winget-versions.sh check-if-changed "$GITHUB_EVENT_NAME" "$BEFORE_SHA" "$WINGET_SHA"
 
       # Reuse aqua and the CI tools so a GitHub Releases outage does not fail
       # CI. The key changes with the aqua version or any package definition.
@@ -118,13 +204,13 @@ jobs:
         if: ${{ !cancelled() && steps.install-tools.outcome == 'success' }}
         shell: bash
         env:
-          COMPARISON_BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && github.event.before || '' }}
-          SCAN_HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.event_name == 'push' && github.sha || '' }}
-          PR_MERGE_SHA: ${{ github.event_name == 'pull_request' && github.sha || '' }}
+          COMPARISON_BASE_SHA: ${{ github.event_name == 'push' && github.event.before || steps.context.outputs.comparison_base }}
+          SCAN_HEAD_SHA: ${{ github.event_name == 'push' && github.sha || steps.context.outputs.scan_head }}
+          PR_MERGE_SHA: ${{ steps.context.outputs.merge_sha }}
         run: |
           commit_range=$(bash scripts/ci-gitleaks-range.sh "$GITHUB_EVENT_NAME" "$COMPARISON_BASE_SHA" "$SCAN_HEAD_SHA" "$PR_MERGE_SHA")
           gitleaks git --redact --log-opts="--diff-merges=first-parent $commit_range"
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == pull_request || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             gitleaks git --redact --log-opts="--diff-merges=first-parent --max-count=1 $PR_MERGE_SHA"
           fi
 
@@ -137,6 +223,36 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check out PR merge result for dispatched CI
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+        run: |
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]
+          [[ "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]]
+          pr_json=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")
+          [[ "$GITHUB_REF_NAME" == master ]]
+          jq --exit-status --arg repo "$GITHUB_REPOSITORY" --arg head "$EXPECTED_HEAD" '
+            .state == "open" and .base.ref == "master" and
+            .base.repo.full_name == $repo and
+            .head.repo.full_name == $repo and .head.sha == $head
+          ' <<< "$pr_json" > /dev/null
+          base_sha=$(jq --raw-output '.base.sha' <<< "$pr_json")
+          [[ "$GITHUB_SHA" == "$base_sha" ]]
+          for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            if git fetch --no-tags origin "pull/$PR_NUMBER/merge" &&                [[ $(git show --no-patch --format=%P FETCH_HEAD) == "$base_sha $EXPECTED_HEAD" ]]; then
+              break
+            fi
+            if [[ $attempt == 12 ]]; then
+              echo 'PR merge commit for the expected head is unavailable.' >&2
+              exit 1
+            fi
+            sleep 5
+          done
+          git checkout --quiet --detach FETCH_HEAD
       - name: Install .NET 10
         uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
@@ -204,6 +320,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
+      - name: Record exact CI context
+        if: github.event_name == 'workflow_dispatch' && needs.checks.result == 'success' && needs.router.result == 'success'
+        shell: bash
+        env:
+          BASE_SHA: ${{ needs.checks.outputs.base_sha }}
+          HEAD_SHA: ${{ needs.checks.outputs.head_sha }}
+          MERGE_SHA: ${{ needs.checks.outputs.merge_sha }}
+          PR_NUMBER: ${{ needs.checks.outputs.pr_number }}
+        run: |
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$MERGE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]
+          echo "::notice title=ci-context::base_sha=$BASE_SHA head_sha=$HEAD_SHA merge_sha=$MERGE_SHA pr_number=$PR_NUMBER"
       # Require at least one dependency; skipped and cancelled results must fail.
       - name: Require successful checks
         shell: bash
