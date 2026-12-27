@@ -1319,10 +1319,13 @@ class InstructionTests(unittest.TestCase):
             "record the result, reason and reviewed full head SHA in the operation record and an authorized comment on that PR",
             "it grants no Ready restoration, branch or PR body edit, merge, auto-merge, close or other operation",
             "Only the submitter may restore Ready under the applicable authorization after all required review evidence is CLEAR for the current head and the ordinary Ready conditions hold",
+            'The designation of a designated Ready-transition actor follows "PR review order" in `execution-lifecycle-gate`.',
+            "That designation grants no authorization for the Ready transition; the transition requires the designated actor's own applicable authorization under this subsection",
+            "Where a designated Ready-transition actor is designated under \"PR review order\" in `execution-lifecycle-gate`, that actor performs the restoration instead of the submitter; this grant never authorizes the reviewer to restore Ready.",
         ):
             self.assertIn(clause, creation)
         cases = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/external-operation-authorization/tests/standing-authorization.md")
-        for case in ("Reviewer safety Draft transition", "Reviewer Draft finding and actor controls", "Reviewer Draft target and participation controls", "Reviewer Draft authority and readback controls"):
+        for case in ("Reviewer safety Draft transition", "Reviewer Draft finding and actor controls", "Reviewer Draft target and participation controls", "Reviewer Draft authority and readback controls", "Designated Ready-transition actor without authorization"):
             self.assertIn(f"| {case} |", cases)
 
     def test_pull_request_operation_timing_and_policy_references(self) -> None:
@@ -1425,7 +1428,27 @@ class InstructionTests(unittest.TestCase):
         ):
             self.assertIn(clause, limited)
         transitions = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/execution-lifecycle-gate/tests/review-transitions.md")
-        for case in ("Reviewer already returned PR to Draft", "Submitter adopted non-HOLD correction", "Post-Ready limited correction", "Unchanged-head minor deferral", "Cumulative limited correction", "Limited correction identities and coverage", "Limited correction merge safeguards", "Limited correction pending or rejected", "Governing candidate exclusion"):
+        for clause in (
+            "Where a designated Ready-transition actor is designated under [Ready transition for externally delegated pull requests](#ready-transition-for-externally-delegated-pull-requests) below, that actor performs this transition instead of the submitter.",
+            "a designated Ready-transition actor designated under [Ready transition for externally delegated pull requests](#ready-transition-for-externally-delegated-pull-requests) below performs the restoration instead of the submitter; the reviewer never restores Ready.",
+            "that actor performs the renewed Ready transition for the new head.",
+            "The designated Ready-transition actor is a role distinct from the submitter. Only the Ready transition itself is reassigned",
+            "It transfers no authorization, delegation, final-gate or merge authority.",
+            "A role that only reviews does not become the designated Ready-transition actor automatically.",
+            "The recipient's declaration is material for the assignment decision only; it is not evidence of authorization for any actual operation.",
+            "If the recipient's authorization ceiling is verified to end at Draft creation, the ordering party is the designated Ready-transition actor by default.",
+            "If the ceiling is unknown or ambiguous, do not apply the default; hold the Ready transition and ask the owner.",
+            "the actor verifies by reference to the existing requirements that the full ready check under this section and Completion conditions holds for the current exact head",
+            "the required checks for the current head must be complete and successful at the time of the transition; identity with the recorded CI text is not required.",
+            "The designation itself grants no authorization for the Ready transition.",
+            "the designation does not by itself produce a Ready transition.",
+            "it is not retroactive authorization for an existing delegation.",
+            "A redesignation by the recipient itself is void.",
+            "the reviewer that issued the `HOLD` never restores Ready.",
+            "this designation does not make it an eligible independent merge executor for that PR.",
+        ):
+            self.assertIn(clause, order)
+        for case in ("Reviewer already returned PR to Draft", "Submitter adopted non-HOLD correction", "Externally delegated Ready transition", "Externally delegated Ready verification", "Designated actor limits and unknown ceiling", "Externally delegated Ready restoration and gates", "Post-Ready limited correction", "Unchanged-head minor deferral", "Cumulative limited correction", "Limited correction identities and coverage", "Limited correction merge safeguards", "Limited correction pending or rejected", "Governing candidate exclusion"):
             self.assertIn(f"| {case} |", transitions)
         orchestration = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/codex-orchestration/SKILL.md")
         self.assertIn("Use the eligible Post-Ready limited rereview route for review scope only", orchestration)
