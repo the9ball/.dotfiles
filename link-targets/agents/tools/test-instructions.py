@@ -1517,6 +1517,15 @@ class InstructionTests(unittest.TestCase):
             "joint rollback scope", "every required reviewer can cover the entire comparison and dependency boundaries",
             "one PR at a time", "that actor's own authorization", "supplies neither the downstream PR's designation",
             "unmerged upstream PR closing", "upstream rewrite that changes a dependency premise", "no batch decision",
+            "retarget the PR to the verified current default branch if needed, before pushing the synchronization",
+            "confirm that required CI runs on that head",
+            "a base change alone does not start it and it does not run while the PR base is an upstream branch",
+            "keep the PR Draft until required CI has run on that head",
+            "it does not run while a downstream PR's base is an upstream branch",
+            "expected CI runs for a stacked PR are counted from the retarget",
+            "synchronization pushed after any such retarget", "recompute and pin the same comparison fields",
+            "Hold on unknown or mismatched comparison identity",
+            "A HOLD, failed required check", "stops the affected PR and dependent descendants",
         ):
             self.assertIn(rule, stacked)
         common = VALIDATOR.read_source(root, "autonomous-agents/custom-instructions.md")
@@ -1524,6 +1533,11 @@ class InstructionTests(unittest.TestCase):
         transitions = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/execution-lifecycle-gate/tests/review-transitions.md")
         for case in ("Wrong or unknown PR comparison base", "Independent or stacked PR", "Stacked PR resynchronization", "Combined PR review bound", "Multiple PR Ready and final-gate decision"):
             self.assertIn(f"| {case} |", transitions)
+        for fixture_rule in (
+            "Retarget to the verified current default branch if needed before pushing the synchronization",
+            "then push the synchronization and confirm required CI on that head",
+        ):
+            self.assertIn(fixture_rule, transitions)
 
     def test_pr_review_order_handoffs(self) -> None:
         """Pin the appointment and the submitter's post-ready responsibilities."""
