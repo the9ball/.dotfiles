@@ -1738,16 +1738,23 @@ def ci_context_matches(api, run, pr_number, head_sha, current_base):
 
 
 def head_ci_succeeded(api, pr_number, head_sha, head_ref):
-    """True if a pull_request CI run proved the exact PR head.
+    """True if the latest completed pull_request CI run proved the head.
 
     Only a normal pull_request-event run of ci.yaml attaches its
     ci-required check to the head SHA, which is what the repository
-    ruleset requires. The run must name this PR (pull_requests),
-    this branch, and the exact head, be completed with success, and
-    its ci-required job must have succeeded on the head SHA. Runs
+    ruleset requires. This is one of the two CI proofs the Ready
+    gate requires; the master-bound dispatched proof is the other,
+    and neither substitutes for the other. The runs list is newest
+    first; the verdict comes from the latest completed run bound
+    to this PR (pull_requests), this branch, and the exact head,
+    mirroring dispatched_ci_succeeded: a newer completed failure
+    overrides an older success, and a newer still-in-progress run
+    does not block, because it revalidates the identical head. The
+    deciding run must be completed with success, and its
+    ci-required job must have succeeded on the head SHA. Runs
     GitHub created for a GITHUB_TOKEN-created PR sit awaiting
-    approval until an owner approves them; until then this returns
-    False and the dispatched-CI proof remains the fallback.
+    approval until an owner approves them; until one completes
+    successfully this returns False.
     """
     runs = api.get_list(
         f"repos/{api.repo}/actions/workflows/ci.yaml/runs"
@@ -1758,11 +1765,13 @@ def head_ci_succeeded(api, pr_number, head_sha, head_ref):
             continue
         if run.get("head_branch") != head_ref:
             continue
-        if run.get("status") != "completed" or run.get("conclusion") != "success":
-            continue
         if not any(item.get("number") == pr_number
                    for item in run.get("pull_requests", [])):
             continue
+        if run.get("status") != "completed":
+            continue
+        if run.get("conclusion") != "success":
+            return False
         jobs = api.get_list(
             f"repos/{api.repo}/actions/runs/{run['id']}/jobs", key="jobs")
         required = [
@@ -1772,8 +1781,7 @@ def head_ci_succeeded(api, pr_number, head_sha, head_ref):
             and item.get("status") == "completed"
             and item.get("conclusion") == "success"
         ]
-        if len(required) == 1:
-            return True
+        return len(required) == 1
     return False
 
 
@@ -1988,6 +1996,17 @@ GITLEAKS_VERSION = "8.30.1"
 GITLEAKS_LINUX_X64_SHA256 = (
     "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
 )
+# Gate-written gitleaks config for the pre-publication scans. It
+# only extends the built-in default rules, so a .gitleaks.toml
+# planted in (or discovered from) the scanned tree is never picked
+# up; together with --ignore-gitleaks-allow, scanned content cannot
+# opt itself out of the scan that gates its own publication.
+TRUSTED_GITLEAKS_CONFIG = (
+    'title = "claude-delegation trusted gitleaks config"\n'
+    "\n"
+    "[extend]\n"
+    "useDefault = true\n"
+)
 
 
 def parse_pre_push_block(body: str) -> dict[str, str]:
@@ -2124,13 +2143,25 @@ def _pinned_gitleaks_binary(tmp: str) -> Path:
     return binary
 
 
+def _trusted_gitleaks_flags(tmp: str) -> list[str]:
+    """Write the gate-owned gitleaks config into ``tmp``; return scan flags.
+
+    Both pre-publication scans pass these flags so the config in
+    force is the gate's own (default rules only) and inline
+    ``gitleaks:allow`` markers in the scanned content are ignored.
+    """
+    config = Path(tmp) / "trusted-gitleaks.toml"
+    config.write_text(TRUSTED_GITLEAKS_CONFIG, encoding="utf-8")
+    return ["--config", str(config), "--ignore-gitleaks-allow"]
+
+
 def run_full_gitleaks(workspace: Path, range_base: str) -> None:
     """Full gitleaks scan of the exact range, before any push."""
     import tempfile
     with tempfile.TemporaryDirectory(prefix="claude-delegation-gitleaks-") as tmp:
         binary = _pinned_gitleaks_binary(tmp)
         result = subprocess.run(
-            [str(binary), "git", "--redact",
+            [str(binary), "git", "--redact", *_trusted_gitleaks_flags(tmp),
              f"--log-opts=--diff-merges=first-parent {range_base}..HEAD"],
             cwd=workspace, check=False, capture_output=True, text=True,
         )
@@ -2152,7 +2183,8 @@ def run_package_gitleaks(package_dir: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="claude-delegation-gitleaks-") as tmp:
         binary = _pinned_gitleaks_binary(tmp)
         result = subprocess.run(
-            [str(binary), "dir", "--redact", str(package_dir)],
+            [str(binary), "dir", "--redact", *_trusted_gitleaks_flags(tmp),
+             str(package_dir)],
             check=False, capture_output=True, text=True,
         )
         if result.returncode != 0:

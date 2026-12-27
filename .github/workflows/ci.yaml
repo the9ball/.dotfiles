@@ -32,7 +32,15 @@ jobs:
   # Share Phase 0's checks on a disposable runner. The secret scan is
   # a separate job (secrets-scan) that executes no repository code.
   checks:
-    name: syntax-and-secrets
+    name: syntax-and-instructions
+    # This job executes merge-tree code, and a workflow_dispatch run
+    # executes it under the master ref, where the cache scope is
+    # master's and the default cache access for the trigger is
+    # write. cache-mode is enforced server-side on the job token, so
+    # read makes a save from executed code impossible for every
+    # trigger; the push-only cache-seed job below is the sole writer
+    # of the shared aqua cache.
+    cache-mode: read
     outputs:
       base_sha: ${{ steps.context.outputs.base_sha }}
       head_sha: ${{ steps.context.outputs.head_sha }}
@@ -139,8 +147,12 @@ jobs:
       # cache scope is master's. Restoring is harmless, but a save
       # from that run could carry poisoned tool files into later
       # master/PR CI. Dispatched runs therefore skip the cache
-      # entirely (no restore, no save) and download the tools fresh;
-      # only pull_request/push runs on reviewed code use the cache.
+      # entirely (no restore, no save) and download the tools fresh.
+      # Skipping the step alone would not close the save path: the
+      # job token's cache access is a server-side grant, so this job
+      # also declares cache-mode: read above, and executed code
+      # cannot write a cache entry directly either. Only the
+      # push-only cache-seed job below ever writes the shared cache.
       - name: Restore aqua cache
         if: github.event_name != 'workflow_dispatch'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -228,6 +240,66 @@ jobs:
       # repository code; dispatched runs also skip the aqua cache
       # entirely (see the cache step above).
 
+  # Sole writer of the shared aqua cache. The checks job is
+  # cache-mode: read for every trigger, so the cache is seeded only
+  # here, from code that was just pushed to master (reviewed code),
+  # under the same key the checks job restores with. A cache hit
+  # means the key is unchanged and there is nothing to save.
+  cache-seed:
+    name: aqua-cache-seed
+    if: github.event_name == 'push'
+    cache-mode: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BOOTSTRAP_AQUA_VERSION: v2.65.2
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Save aqua cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/aquaproj-aqua
+          key: aqua-ci-${{ runner.os }}-${{ runner.arch }}-${{ env.BOOTSTRAP_AQUA_VERSION }}-${{ hashFiles('aqua.yaml', 'aqua-registry.yaml') }}
+
+      - name: Install aqua
+        id: install-aqua
+        continue-on-error: true
+        uses: aquaproj/aqua-installer@611554c6f0137ba41c8dd15aca8bee82504ea461 # v4.1.1
+        with:
+          aqua_version: ${{ env.BOOTSTRAP_AQUA_VERSION }}
+          enable_aqua_install: 'false'
+          skip_install_aqua: 'true'
+          github_token: ''
+
+      - name: Retry installing aqua
+        if: ${{ steps.install-aqua.outcome == 'failure' }}
+        uses: aquaproj/aqua-installer@611554c6f0137ba41c8dd15aca8bee82504ea461 # v4.1.1
+        with:
+          aqua_version: ${{ env.BOOTSTRAP_AQUA_VERSION }}
+          enable_aqua_install: 'false'
+          skip_install_aqua: 'true'
+          github_token: ''
+
+      # Same reviewed-digest policy check as the checks job.
+      - name: Verify and allow aqua policy
+        shell: bash
+        run: |
+          if ! sha256sum aqua-policy.yaml | cmp -s - chezmoi/.aqua-policy.sha256; then
+            echo 'aqua-policy.yaml does not match the reviewed record in chezmoi/.aqua-policy.sha256.' >&2
+            exit 1
+          fi
+          aqua policy allow aqua-policy.yaml
+
+      - name: Install CI tools
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: aqua install --tags ci || aqua install --tags ci
+
   # Secret scan on a runner that never executes repository code: it
   # only checks out the tree, resolves the same CI context, and runs
   # a pinned, checksum-verified gitleaks binary over the commit range
@@ -236,6 +308,9 @@ jobs:
   # because it is itself merge-tree code).
   secrets:
     name: secrets-scan
+    # This job never uses the dependency cache; deny it outright so
+    # no job token in this workflow holds unused cache access.
+    cache-mode: none
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -353,6 +428,9 @@ jobs:
 
   router:
     name: docker-router-regression
+    # Executes merge-tree code on dispatch like the checks job but
+    # never uses the dependency cache; deny cache access outright.
+    cache-mode: none
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
@@ -463,6 +541,7 @@ jobs:
   # Keep a stable required check; every dependency must explicitly succeed.
   required:
     name: ci-required
+    cache-mode: none
     if: ${{ always() }}
     needs: [checks, router, secrets]
     runs-on: ubuntu-24.04

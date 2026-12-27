@@ -225,7 +225,7 @@ class FakeApi:
             # Real API shape for master-dispatched CI: the run and its
             # jobs/check-runs carry the master SHA, not the PR head.
             return {"jobs": [
-                {"id": 31, "name": "syntax-and-secrets", "head_sha": BASE,
+                {"id": 31, "name": "syntax-and-instructions", "head_sha": BASE,
                  "status": "completed", "conclusion": "success",
                  "check_run_url": "https://api.github.com/repos/the9ball/.dotfiles/check-runs/31"},
                 {"id": 30, "name": "ci-required", "head_sha": BASE,
@@ -2079,6 +2079,107 @@ class HoldFix9Tests(unittest.TestCase):
                 (workspace / ".claude" / "settings.json").exists())
             self.assertFalse(
                 (workspace / ".claude" / "settings.local.json").exists())
+
+
+class HoldFix10Tests(unittest.TestCase):
+    def head_run(self, run_id, status, conclusion=None):
+        """Build one fake pull_request CI run bound to PR 500 and HEAD."""
+        run = {
+            "id": run_id, "head_sha": HEAD,
+            "head_branch": "claude/issue-488-review-seats",
+            "status": status,
+            "pull_requests": [{"number": 500}],
+        }
+        if conclusion is not None:
+            run["conclusion"] = conclusion
+        return run
+
+    def head_api(self, runs, jobs_by_run):
+        """FakeApi whose pull_request CI history is the given runs."""
+        api = FakeApi()
+        original = api.get
+
+        def get(endpoint):
+            if "event=pull_request" in endpoint and "/runs" in endpoint:
+                return {"workflow_runs": runs}
+            for run_id, jobs in jobs_by_run.items():
+                if f"/actions/runs/{run_id}/jobs" in endpoint:
+                    return {"jobs": jobs}
+            return original(endpoint)
+
+        api.get = get
+        return api
+
+    def test_latest_completed_head_ci_failure_overrides_older_success(self):
+        api = self.head_api(
+            [self.head_run(42, "completed", "failure"),
+             self.head_run(40, "completed", "success")],
+            {40: [{"id": 41, "name": "ci-required", "head_sha": HEAD,
+                   "status": "completed", "conclusion": "success"}]})
+        self.assertFalse(delegation.head_ci_succeeded(
+            api, 500, HEAD, "claude/issue-488-review-seats"))
+
+    def test_newer_in_progress_head_ci_run_does_not_block(self):
+        api = self.head_api(
+            [self.head_run(43, "in_progress"),
+             self.head_run(40, "completed", "success")],
+            {40: [{"id": 41, "name": "ci-required", "head_sha": HEAD,
+                   "status": "completed", "conclusion": "success"}]})
+        self.assertTrue(delegation.head_ci_succeeded(
+            api, 500, HEAD, "claude/issue-488-review-seats"))
+
+    def test_latest_head_ci_success_still_requires_ci_required_job(self):
+        api = self.head_api(
+            [self.head_run(44, "completed", "success"),
+             self.head_run(40, "completed", "success")],
+            {44: [{"id": 45, "name": "ci-required", "head_sha": HEAD,
+                   "status": "completed", "conclusion": "failure"}],
+             40: [{"id": 41, "name": "ci-required", "head_sha": HEAD,
+                   "status": "completed", "conclusion": "success"}]})
+        self.assertFalse(delegation.head_ci_succeeded(
+            api, 500, HEAD, "claude/issue-488-review-seats"))
+
+    def test_pre_publication_scans_use_trusted_gitleaks_config(self):
+        calls = []
+
+        def fake_run(args, **kwargs):
+            config = Path(args[args.index("--config") + 1])
+            calls.append((args, config.read_text(encoding="utf-8")))
+            return subprocess.CompletedProcess(args, 0)
+
+        with mock.patch.object(
+                delegation, "_pinned_gitleaks_binary",
+                return_value=Path("/tmp/gitleaks")):
+            with mock.patch.object(delegation.subprocess, "run", fake_run):
+                with tempfile.TemporaryDirectory() as tmp:
+                    delegation.run_package_gitleaks(Path(tmp))
+                    delegation.run_full_gitleaks(Path(tmp), BASE)
+        self.assertEqual(len(calls), 2)
+        for args, config_text in calls:
+            self.assertIn("--ignore-gitleaks-allow", args)
+            self.assertIn("useDefault = true", config_text)
+
+    def test_workflow_pins_for_cache_mode_and_job_name(self):
+        ci = (ROOT / ".github/workflows/ci.yaml").read_text(encoding="utf-8")
+        names = ("checks", "cache-seed", "secrets", "router", "required")
+        ordered = sorted(
+            ((name, ci.index(f"\n  {name}:")) for name in names),
+            key=lambda item: item[1])
+        sections = {}
+        for position, (name, start) in enumerate(ordered):
+            end = (ordered[position + 1][1]
+                   if position + 1 < len(ordered) else len(ci))
+            sections[name] = ci[start:end]
+        self.assertIn("cache-mode: read", sections["checks"])
+        self.assertIn("if: github.event_name == 'push'", sections["cache-seed"])
+        self.assertIn("cache-mode: write", sections["cache-seed"])
+        # The seed writes under the same key the checks job restores.
+        self.assertEqual(ci.count("key: aqua-ci-"), 2)
+        for job in ("secrets", "router", "required"):
+            self.assertIn("cache-mode: none", sections[job], job)
+        # The checks job no longer advertises the split-off scan.
+        self.assertIn("name: syntax-and-instructions", ci)
+        self.assertNotIn("syntax-and-secrets", ci)
 
 
 if __name__ == "__main__":

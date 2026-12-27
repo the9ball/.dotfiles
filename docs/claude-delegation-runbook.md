@@ -302,19 +302,24 @@ review evidence.
 
 Dispatched CI cache isolation: a `workflow_dispatch` run of
 `ci.yaml` executes the PR merge tree under the master ref, so its
-actions/cache scope would be master's. Restore-only was considered
-and rejected: the cache runtime token remains usable by code the
-job executes after the restore step, so a save path would remain.
-`ci.yaml` therefore skips the aqua cache entirely for dispatch runs
-(no restore, no save) and downloads the tools fresh; only
-pull_request/push runs on reviewed code read or write the shared
-cache. The secret scan runs in the separate `secrets-scan` job,
-which executes no repository code (checkout, inline range
-derivation mirroring `scripts/ci-gitleaks-range.sh`, and a pinned
-checksum-verified gitleaks binary only); the `checks` job that
-executes merge-tree code neither runs the scan nor, on dispatch,
-saves any cache. `ci-required` depends on checks, router, and
-secrets-scan. Dispatch context derivation (in `ci.yaml` and in
+actions/cache scope would be master's, and the default cache
+access for that trigger is write. Skipping the cache step alone
+would not close the save path: the job token's cache access is a
+server-side grant that code executed by the job could use
+directly. The `checks` job therefore declares `cache-mode: read`
+(enforced server-side on its token) for every trigger, and
+additionally skips the cache step on dispatch runs (no restore,
+no save; the tools are downloaded fresh). The jobs that never
+use the cache (`secrets-scan`, `docker-router-regression`,
+`ci-required`) declare `cache-mode: none`. The shared aqua cache
+has exactly one writer: the `aqua-cache-seed` job, which runs
+only on push to master — reviewed code — and populates the same
+key the `checks` job restores with. The secret scan runs in the
+separate `secrets-scan` job, which executes no repository code
+(checkout, inline range derivation mirroring
+`scripts/ci-gitleaks-range.sh`, and a pinned checksum-verified
+gitleaks binary only). `ci-required` depends on checks, router,
+and secrets-scan. Dispatch context derivation (in `ci.yaml` and in
 postflight's dispatch matching) takes the current base from the
 master ref, never from the PR object's `base.sha`, which can lag
 the ref after master moves.
@@ -328,7 +333,11 @@ be recalled by stopping publish, and the publish range scan never
 sees `report.md` because it is not part of any commit. Publish
 additionally runs the full gitleaks scan over the exact range
 before any push, and dispatched CI repeats the full scan after the
-push. Package provenance is verified, not assumed: postflight
+push. Both gate scans run with a gate-written config that only
+extends the built-in default rules, plus
+`--ignore-gitleaks-allow`, so a config planted in the scanned
+tree and inline allow markers in the scanned content cannot
+suppress findings. Package provenance is verified, not assumed: postflight
 checks that the source run named by the packet (or the current run)
 is a `claude.yml` run on the `issue_comment` event before it trusts
 any artifact attached to it, in addition to the artifact name,
