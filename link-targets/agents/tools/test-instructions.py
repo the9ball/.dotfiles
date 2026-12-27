@@ -1450,6 +1450,7 @@ class InstructionTests(unittest.TestCase):
             "Record the ordering party's delegated scope and the recipient's own authorization ceiling separately in the delegation record",
             "After transitioning, read back the PR state and head.",
             "If any verified item does not hold or has changed, do not mark ready",
+            "the recipient creates the PR as Draft even if a repository default would otherwise create it ready; the designated Ready-transition actor performs the Ready transition.",
         ):
             self.assertIn(clause, order)
         for case in ("Reviewer already returned PR to Draft", "Submitter adopted non-HOLD correction", "Externally delegated Ready transition", "Externally delegated creation under a Ready default", "Externally delegated Ready verification", "Designated actor limits and unknown ceiling", "Externally delegated Ready restoration and gates", "Post-Ready limited correction", "Unchanged-head minor deferral", "Cumulative limited correction", "Limited correction identities and coverage", "Limited correction merge safeguards", "Limited correction pending or rejected", "Governing candidate exclusion"):
