@@ -35,6 +35,11 @@
 - `independent_detailed_review_backend: model-diverse` を、このリポジトリの通常の独立詳細レビューに適用する。`execution-lifecycle-gate` の「Repository opt-in for the independent detailed reviewer」に従い、Advisor の最終評価に加え、実装担当から独立し、互いに異なることを確認できるモデルによるレビューを別々に行う。既存の権限と公開範囲で利用できるなら、異なるサービスを優先する。
 - この指定自体は、他の規定が個別に要求する Codex のレビューや Worker の役割、検証、CI、ユーザー承認、Ready 化やマージの条件を変更しない。Ready 化の条件が変わるのは、下記の別途宣言する `cross_model_ready_route` に従う場合に限る。この指定を導入・変更する候補自身のレビューには、変更前の規定を適用する。
 
+## 計画・結果レビューの担当
+
+- `plan_result_review_backend: model-diverse` を、このリポジトリの計画・結果レビューに適用する。対象リポジトリがある作業の通常の計画レビュー席と、リポジトリ変更を伴わない作業の結果レビュー席に限り、`execution-lifecycle-gate` の「Repository opt-in for plan and result reviewers」に従い、共通定義と「Advisor と異なるモデル」の条件を満たす独立レビュアーで満たせる。既存の権限と公開範囲で利用できるなら、異なるサービスを優先する。
+- この指定自体は、独立詳細レビューの担当、他の規定が個別に要求する Codex のレビューや Worker の役割、spot / slice、Ready 化・マージの条件を変更しない。この指定を導入・変更する候補自身のレビューには、変更前の規定を適用する。
+
 ## 別系統モデルレビューによる Ready 化
 
 - `cross_model_ready_route: enabled` を指定する。実装に参加していない別系統モデル（同系統の版・ティア違いは別系統として数えない。例: Muse＋Dot、Claude＋Codex は数えられるが、同系統の Codex＋Dot は2つと数えない）の独立詳細レビューが同一の exact head で2つ以上そろい、すべて承認相当で未解消ブロッカーがない場合に限り、`execution-lifecycle-gate` の「Cross-model ready route」に従って ready check のレビュー証拠を満たせる。数える各レビューは Advisor 最終評価に相当するカバレッジを持ち、それ自体が Advisor 証拠を満たすため、適格候補では別途の Advisor 最終評価を stage 2 前・Ready 前・最終ゲートで要求しない。stage 1・stage 2、必須CI、ミューテーションテスト証拠、Ready 遷移の認可など、レビュー以外の条件は従来どおり必要である。

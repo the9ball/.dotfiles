@@ -78,6 +78,17 @@ EXTERNAL_OPERATION_RULES = {
         "The submitting side must not merge, enable auto-merge, or enqueue or schedule a merge for that PR by default.",
         "An AI merge executor must hold its own current user delegation and explicit or conditional authorization covering the specific PR and operation.",
         "a model family different from every AI on the submitting side, using actual runtime or service evidence.",
+        "treat the submitting side as verified for the family comparison above when all of the following hold",
+        "the platform record shows that the pull request was created by that bot account, not by a user-named account",
+        "carries a declaration of every AI that participated, including delegates",
+        "no declared AI is of the same model family as the merge executor",
+        "the declaration is consistent with the other available evidence, such as commit records and conversation records",
+        "which is likewise mandatory for Issue creation through that route",
+        "The agent-dedicated Apps covered by this route are `the9ball-muse-agent` and `the9ball-dot-agent`",
+        "a declaration without the App creation record remains a self-report and is insufficient",
+        "This treatment is not an exemption from role separation; it settles only which AIs are on the submitting side.",
+        "Bot authorship is a record of the creation route: it is not evidence of which AI wrote the content, and it does not prove family independence.",
+        "it guards against mix-ups in merge execution, not against malicious forgery",
         "Handoff and reviewer status do not grant authorization.",
         "Only a direct explicit user instruction naming the specific PR, operation, and submitting-side executor",
         "The exception removes no other authorization, verification or gate requirement.",
@@ -1299,6 +1310,20 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("PR-creation and initial-state grants and cross-model ready route declarations in the target repository's agent instruction file (checked against that repository's remote default branch)", guide)
         self.assertIn('plan approval (plan identity and section) for PR creation under "Pull request creation and state"', guide)
         self.assertIn('For the limited PR-creation grant from current-session plan approval, see "Pull request creation and state".', guide)
+        for clause in (
+            "the same accountable reviewer that issued an unresolved `HOLD` with an established gate-blocking finding in the applicable review (not optional findings alone or provisional screening)",
+            "current delegated task scope and role restrictions, including parent authorization where required",
+            "Verify that only the user participates as a human in the repository and PR",
+            "PR is open and Ready and its full current head SHA equals the reviewed head SHA",
+            "the user has instructed that it stay Ready, do not change it",
+            "record the result, reason and reviewed full head SHA in the operation record and an authorized comment on that PR",
+            "it grants no Ready restoration, branch or PR body edit, merge, auto-merge, close or other operation",
+            "Only the submitter may restore Ready under the applicable authorization after all required review evidence is CLEAR for the current head and the ordinary Ready conditions hold",
+        ):
+            self.assertIn(clause, creation)
+        cases = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/external-operation-authorization/tests/standing-authorization.md")
+        for case in ("Reviewer safety Draft transition", "Reviewer Draft finding and actor controls", "Reviewer Draft target and participation controls", "Reviewer Draft authority and readback controls"):
+            self.assertIn(f"| {case} |", cases)
 
     def test_pull_request_operation_timing_and_policy_references(self) -> None:
         """Pin lifecycle timing and the repository and ChatGPT policy references."""
@@ -1361,7 +1386,16 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("If the notification grant is required and missing, keep the PR Draft until the grant is obtained.", order)
         self.assertIn("After ready, conduct selected user review (`effective_user_review=REQUIRED`) on the actual ready PR head. In three-layer and two-layer operation, the Orchestrator conducts its final review of that head after ready.", order)
         self.assertIn("or a decision outside scope, to the user before ready.", order)
-        self.assertIn("If corrections are needed after ready, including when the user rejects the candidate, the submitter returns the PR to Draft under the applicable authorization before pushing a new head, including the narrow [Post-Ready limited rereview](#post-ready-limited-rereview) route below.", order)
+        for clause in (
+            'the reviewer safety Draft transition under "Pull request creation and state" in `external-operation-authorization`',
+            "The reviewer does not clear that HOLD, withdraw other reviews or restore Ready by this action.",
+            "If corrections are needed after ready, including when the user rejects the candidate or the submitter decides to address a non-HOLD review (CLEAR, approval-equivalent or optional findings), the submitter verifies by current remote evidence that the PR is Draft before starting correction work.",
+            "If it is already Draft (including after a reviewer safety Draft transition), do not repeat the transition.",
+            "Optional findings not adopted for correction do not require a transition. This submitter procedure grants no additional reviewer authority.",
+            "If the Draft state cannot be verified, a necessary transition is unauthorized, or the user instructs the PR to stay Ready, hold the correction work and resolve the applicable stop before starting",
+            "Reverify by current remote evidence that the PR is Draft immediately before pushing a new head",
+        ):
+            self.assertIn(clause, order)
         self.assertIn("If returning the PR to Draft is unauthorized, stop before pushing and ask for authorization.", order)
         self.assertIn("Repeat correction, planned builds and tests with all stage-1 cases, detailed review (limited scope only under the eligible Post-Ready limited rereview route), and the needed stage-2 cases.", order)
         self.assertIn("Repeat the ready check and the applicable post-ready reviews for the new head.", order)
@@ -1391,7 +1425,7 @@ class InstructionTests(unittest.TestCase):
         ):
             self.assertIn(clause, limited)
         transitions = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/execution-lifecycle-gate/tests/review-transitions.md")
-        for case in ("Post-Ready limited correction", "Unchanged-head minor deferral", "Cumulative limited correction", "Limited correction identities and coverage", "Limited correction merge safeguards", "Limited correction pending or rejected", "Governing candidate exclusion"):
+        for case in ("Reviewer already returned PR to Draft", "Submitter adopted non-HOLD correction", "Post-Ready limited correction", "Unchanged-head minor deferral", "Cumulative limited correction", "Limited correction identities and coverage", "Limited correction merge safeguards", "Limited correction pending or rejected", "Governing candidate exclusion"):
             self.assertIn(f"| {case} |", transitions)
         orchestration = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/codex-orchestration/SKILL.md")
         self.assertIn("Use the eligible Post-Ready limited rereview route for review scope only", orchestration)
@@ -1399,6 +1433,12 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("Never treat the prior ready check, user acceptance or final gate as current", orchestration)
         repository = VALIDATOR.read_source(root, "AGENTS.md")
         self.assertIn("同 Skill の限定再レビュー適格条件を満たす狭い修正", repository)
+        self.assertIn("`plan_result_review_backend: model-diverse` を、このリポジトリの計画・結果レビューに適用する", repository)
+        for case in ("Plan/result selector fills only its seats", "Plan/result selector absent or unverifiable", "Self-declared reviewer identity", "Qualified alternative when Codex is unavailable", "Early Draft deferred seats with selectors", "Result review without a target repository"):
+            self.assertIn(f"| {case} |", transitions)
+        standing = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/external-operation-authorization/tests/standing-authorization.md")
+        for case in ("Candidate-only plan/result selector", "Verified plan/result selector grants no operation authority"):
+            self.assertIn(f"| {case} |", standing)
         guide = VALIDATOR.read_source(root, "web-agents/chatgpt/guides/orchestrator.md")
         self.assertIn("The user's rejection requires full ordinary rereview", guide)
         self.assertIn("append corrections as new commits and record autosquash as `SKIPPED` with that reason, and recommend squash at merge, unless explicitly instructed otherwise.", order)
@@ -1875,7 +1915,31 @@ class InstructionTests(unittest.TestCase):
             'Seek any needed user decision under "Approved scope and duplicate approval".',
             lifecycle,
         )
+        self.assertIn("### Qualified independent review", lifecycle)
+        for clause in (
+            "supported only by the reviewer's self-description does not count",
+            "did not participate in the implementation",
+            "began in a fresh context",
+            "The target is fixed",
+            "range actually read",
+            "and for the other reviewer under the shared `AGENTS.md` \"User-requested reviews\"",
+            "a reviewer named by a separate contract or by the user to fill such a seat",
+            "an independent Advisor review must begin in a fresh read-only context",
+            "Other Advisor assessment modes keep their own independence and evidence requirements",
+            "Work without a target repository is outside this selector",
+            "This selector applies only to tasks that begin after the change introducing or altering this declaration merges",
+            "Work already in progress at that merge, including an open pull request, completes its reviews and readiness determination under the rules previously in effect for it",
+            "Plan and result reviews default to independent Advisor and Codex reviews. Where a target repository has a verified `plan_result_review_backend: model-diverse` declaration, the plan or result seat may instead be filled by a qualified independent reviewer under [Repository opt-in for plan and result reviewers](#repository-opt-in-for-plan-and-result-reviewers).",
+        ):
+            self.assertIn(clause, lifecycle)
+        self.assertIn("different model family than its own", kernel)
+        self.assertIn("If the user named the reviewer explicitly, do not substitute", kernel)
+        self.assertIn("state in the result that a substitute was used and why", kernel)
+        self.assertIn("The other review counts under this section only when the evidence and record conditions of \"Qualified independent review\"", kernel)
+        self.assertIn("This section is not a review gate", kernel)
+        self.assertIn("for a missing login, the applicable invocation Skill governs the launch", kernel)
         planning = texts[f"{VALIDATOR.SKILLS}/implementation-planning/SKILL.md"]
+        self.assertIn("where the target repository has a verified plan/result selector, the plan seat may instead be filled by a qualified independent reviewer under `execution-lifecycle-gate`'s Review contract", planning)
         self.assertIn('When plan approval is omitted under `execution-lifecycle-gate` "Approved scope and duplicate approval", the task delegation authorizes the later reviews.', planning)
         self.assertIn('Do not list an item whose only approval need is design approval that the approved scope covers under `execution-lifecycle-gate` "Approved scope and duplicate approval". Keep operations that need permission unless an existing operation authorization covers them.', planning)
         orchestrator = VALIDATOR.read_source(root, "web-agents/chatgpt/guides/orchestrator.md")
@@ -1894,7 +1958,7 @@ class InstructionTests(unittest.TestCase):
             "Editing a tracked file that directly controls runtime permissions, such as a host permission settings file, counts as changing settings.",
             'Design approval does not supply it, and a candidate rule authorizes nothing under `external-operation-authorization` "Policy provenance".',
             'Approved scope does not supply the file-change approvals required by the shared `AGENTS.md` "Scope confirmation before file changes" for files outside the project, pre-session untracked files, or files with uncommitted changes not added in the session, unless the user\'s approval expressly lists those paths and meets that section\'s requirements.',
-            "Review gates, including plan review, Advisor and Codex reviews, the selected user review, and the gate verdict, stay in force.",
+            "Review gates, including plan review, Advisor reviews and the independent reviews required by the applicable review contract, the selected user review, and the gate verdict, stay in force.",
             'This rule does not relax explicit-instruction requirements for operations, including the exceptions under "Standing task authorization", modifications of reviewed records, and modifications after formal adoption or release.',
             "Always run the plan review. Request plan approval only when the plan needs an additional user decision: design beyond the approved scope or of unclear coverage, an unresolved premise decision, a `REQUIRES_USER_DECISION` or `BLOCKED` plan-review result, a finding ineligible for deferral, a lighter plan or result review, a plan specification that sets `user_review` or `review_level` below its applicable default when neither an explicit user instruction nor a goal contract sets that review setting, or an appointment, worktree, or operation that existing approvals, delegation, and authorizations do not cover.",
             "Otherwise omit plan approval, record in the ledger the approved scope, delegation, and authorizations that cover the plan, and share the plan as a progress record.",
