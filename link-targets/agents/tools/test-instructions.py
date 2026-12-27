@@ -1502,6 +1502,29 @@ class InstructionTests(unittest.TestCase):
         self.assertIn('Apply "PR review order" and the separate external authorization for PR operations.', one_shot)
         self.assertIn("After gate PASS (or, for a PR completion state, after the ready check under \"PR review order\" holds), working-branch push within standing task authorization is the only completion-state operation permitted by this continuation; in this continuation, push waits for that point despite step 13. Stop before PR creation, including an early Draft PR, before marking ready, and before any other completion-state operation.", one_shot)
 
+    def test_stacked_and_multiple_pull_requests(self) -> None:
+        """Pin stacked PR comparison, dependency and per-PR gate boundaries."""
+        root = VALIDATOR.instruction_root(SCRIPT)
+        lifecycle = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/execution-lifecycle-gate/SKILL.md")
+        stacked = lifecycle.split("\n##### Stacked and multiple pull requests\n", 1)[1].split("\n##### Cross-model ready route\n", 1)[0]
+        for rule in (
+            "Default to independent PRs", "Editing the same file or hunk alone does not establish a dependency",
+            "specific reason each alternative is infeasible or rejected", "each PR body's current-status section",
+            "sum of synchronization work, required CI and each required review seat",
+            "keep a downstream PR Draft", "design feedback only", "does not waive any planning, spot, slice, detailed or outgoing review",
+            "actual PR base ref/SHA", "complete unfiltered merge-base-to-head comparison", "Every full-diff detailed review seat reads this same comparison",
+            "Tree equality alone is insufficient", "only where already applicable", "Do not extend [Post-Ready limited rereview]",
+            "joint rollback scope", "every required reviewer can cover the entire comparison and dependency boundaries",
+            "one PR at a time", "that actor's own authorization", "supplies neither the downstream PR's designation",
+            "unmerged upstream PR closing", "upstream rewrite that changes a dependency premise", "no batch decision",
+        ):
+            self.assertIn(rule, stacked)
+        common = VALIDATOR.read_source(root, "autonomous-agents/custom-instructions.md")
+        self.assertIn("#stacked-and-multiple-pull-requests", common)
+        transitions = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/execution-lifecycle-gate/tests/review-transitions.md")
+        for case in ("Wrong or unknown PR comparison base", "Independent or stacked PR", "Stacked PR resynchronization", "Combined PR review bound", "Multiple PR Ready and final-gate decision"):
+            self.assertIn(f"| {case} |", transitions)
+
     def test_pr_review_order_handoffs(self) -> None:
         """Pin the appointment and the submitter's post-ready responsibilities."""
         root = VALIDATOR.instruction_root(SCRIPT)
