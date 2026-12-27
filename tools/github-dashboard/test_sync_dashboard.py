@@ -185,6 +185,19 @@ class ParseReadyTest(unittest.TestCase):
         state, _ = sd.parse_ready(body, HEAD_A, "成功")
         self.assertEqual(state, "review_wait")
 
+    def test_auxiliary_review_is_not_a_seat(self):
+        # A Gemini sub-review is explicitly not a seat in this
+        # operation; pairing it with either required seat must
+        # not satisfy the two-seat rule.
+        for other in ("Muse 独立レビュー", "Dot 独立レビュー"):
+            body = ("## レビュー記録\n"
+                    f"- 対象 head: `{HEAD_A}`\n"
+                    f"- {other}: CLEAR\n"
+                    "- Gemini サブレビュー: CLEAR\n"
+                    "- ready check: 成立\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", other)
+
     def test_clear_toha_ienai_vetoes(self):
         body = ("## レビュー記録\n"
                 f"- 対象 head: `{HEAD_A}`\n"

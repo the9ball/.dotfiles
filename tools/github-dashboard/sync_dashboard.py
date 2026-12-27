@@ -69,7 +69,9 @@ several review rounds for different heads side by side):
   check: 成立", "Ready判定: PASS", "Ready check satisfied",
   "Ready check: PASS", or a prose "ready check ... 成立"
   sentence), "CLEAR" verdicts from at least two distinct review
-  seats (only recognised reviewers count as seats; two CLEARs
+  seats (the seats are the two required lineages, Claude and
+  Dot; auxiliary reviews that the operation does not count as
+  seats, such as a Gemini sub-review, never count; two CLEARs
   attributed to the same seat count once; Codex and Dot are one
   seat, being the same model lineage; a "両席" line counts as
   two), no "未成立", no negated CLEAR, and
@@ -374,15 +376,17 @@ TARGET_HEAD_RE = re.compile(r"対象[^\n]{0,12}head|head\s*[:：]", re.I)
 SHA_TOKEN_RE = re.compile(r"(?<![0-9a-f])([0-9a-f]{7,40})(?![0-9a-f])")
 
 # Seat attribution for CLEAR verdicts: the seat is named by the
-# label before the verdict on the same line. Only recognised
-# reviewers count as seats; a line whose label names no known
-# reviewer is not a seat at all (fail-closed). Codex and Dot are
-# the same model lineage, so they map to one seat and can never
-# satisfy the two-seat rule together. Labels mentioning Claude
-# (including the compound product name, which contains "Claude")
-# are one seat.
+# label before the verdict on the same line. The seats are the
+# two required review lineages only: Claude and Dot. Any other
+# label — an unknown reviewer, or an auxiliary review that the
+# operation explicitly does not count as a seat (e.g. a Gemini
+# sub-review) — is not a seat at all (fail-closed). Codex and
+# Dot are the same model lineage, so they map to one seat and
+# can never satisfy the two-seat rule together. Labels
+# mentioning Claude (including the compound product name, which
+# contains "Claude") are one seat.
 SEAT_KEYWORDS = (("dot", "dot"), ("codex", "dot"), ("Muse", "claude"),
-                 ("gemini", "gemini"), ("claude", "claude"))
+                 ("claude", "claude"))
 # A line counts as both seats only when it states that both
 # seats are done ("両席とも", "両席:" as the line's label, ...).
 # Single-seat or partial phrasings ("第2席", "2席目", "両席のうち
