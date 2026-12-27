@@ -246,38 +246,52 @@ revalidates the identical merge result, so waiting would only
 re-prove the same context. A newer completed failure, by contrast,
 overrides an older success. If the in-progress run later fails, the
 final gate must treat the Ready PR as not CI-proven and recheck the
-latest CI before merge. The ci-context annotation, merge-commit parents, changed paths, the
+latest CI before merge. The ci-context annotation, changed paths, the
 full delegation commit range (author/committer and parent chain),
 evidence, and PR body are all revalidated at Ready. If revalidation
 of an already-Ready PR fails, the gate returns it to Draft and
 reports HOLD.
 
+GitHub's own merge commit (`merge_commit_sha`) is not part of the
+proof: GitHub does not
+recompute `refs/pull/<N>/merge` when master moves, so its parents
+can stay pinned to an old master indefinitely. Dispatched CI
+therefore constructs the merge of [current master ref, exact head]
+locally at run time and records the resulting merge tree in the
+ci-context annotation. Master movement is recovered by a fresh
+redispatch, never by merging master into the delegation branch.
+
 Branch-protection prerequisite: this gate does not configure or
 verify GitHub branch protection/rulesets. Dispatched CI attaches its
 `ci-required` check-run to the master SHA, not the PR head, so a
-server-side required-status-check rule keyed to the PR head may not
-be satisfied by the dispatched run. Before relying on Ready, the
-owner must confirm the repository's protection settings are
-compatible (or accept that merge stays blocked until a head-attached
-check passes); Ready is not proof that protection will allow merge,
-and the final gate must recheck mergeability and protection state.
+server-side required-status-check rule keyed to the PR head is not
+satisfied by the dispatched run; that is why proof (a) below is
+mandatory rather than an alternative. Ready is not proof that
+protection will allow merge, and the final gate must recheck
+mergeability and protection state.
 Accordingly the Ready gate does not HOLD on `mergeable_state`
 `blocked`, `behind`, or `draft` by themselves: measured on PR #497,
 a Draft PR whose CI had succeeded still reported `blocked`, because
 the value only aggregates protection requirements the gate verifies
-through its own evidence (merge parents, CI proof, review
+through its own evidence (both CI proofs, review
 evidence, paths), and `behind` only states the branch position
 while the gate verifies the merge result against current master
 directly. The concrete defect states `dirty` and `unknown` do HOLD.
 
-CI proof at Ready is either of two: (a) a normal `pull_request` CI
+CI proof at Ready requires both: (a) a normal `pull_request` CI
 run on the exact head — the only proof whose `ci-required` check
-attaches to the head and can satisfy the master ruleset — or (b)
-the master-dispatched CI with its ci-context annotation. Per GitHub
-documentation, a PR created by a workflow using `GITHUB_TOKEN` does
-not start its `pull_request` runs automatically: the run is created
-awaiting approval and an owner must approve it before it starts.
-That approval is a counted intervention, as is a manual dispatch.
+attaches to the head and can satisfy the master ruleset — and (b)
+the master-dispatched CI with its ci-context annotation, which
+binds the master ref at dispatch time, the exact head, the PR, and
+the locally constructed merge tree. Proof (a) alone says nothing
+about which master the head was validated against, so a success
+earned against an old master cannot carry Ready after master
+moves; proof (b) alone cannot satisfy a head-keyed ruleset. Per
+GitHub documentation, a PR created by a workflow using
+`GITHUB_TOKEN` does not start its `pull_request` runs
+automatically: the run is created awaiting approval and an owner
+must approve it before it starts. That approval is a counted
+intervention, as is a manual dispatch.
 The gate binds a head run to this PR by its `pull_requests` entry,
 branch, and exact head, and requires the run's `ci-required` job to
 have succeeded on the head SHA. The author/committer strings in the
@@ -305,20 +319,22 @@ postflight's dispatch matching) takes the current base from the
 master ref, never from the PR object's `base.sha`, which can lag
 the ref after master moves.
 
-The staging/package secret scans match high-confidence patterns only.
-Generic passwords and unknown token formats can pass them.
-Publish therefore runs the full gitleaks scan over the exact range
+The staging/package deterministic scans match high-confidence patterns only.
+Generic passwords and unknown token formats can pass
+them, so the edit job also runs the full pinned gitleaks scan over
+the whole package directory before the artifact is uploaded: the
+repository is public, a secret that reached the artifact could not
+be recalled by stopping publish, and the publish range scan never
+sees `report.md` because it is not part of any commit. Publish
+additionally runs the full gitleaks scan over the exact range
 before any push, and dispatched CI repeats the full scan after the
-push. API-call count, duration, interventions, and token savings
-must be measured in real runs before any gate revalidation is
-simplified.
-
-If GitHub has not yet computed the PR `merge_commit_sha` when
-postflight checks for an existing dispatch, a completed success
-cannot be context-matched and postflight dispatches a duplicate CI
-run for the same head. That is wasted CI, not a correctness hole
-(`ci.yaml` derives the merge itself); measure the duplicate-dispatch
-rate in real runs before adding merge-sha polling.
+push. Package provenance is verified, not assumed: postflight
+checks that the source run named by the packet (or the current run)
+is a `claude.yml` run on the `issue_comment` event before it trusts
+any artifact attached to it, in addition to the artifact name,
+digest, and manifest checks. API-call count, duration,
+interventions, and token savings must be measured in real runs
+before any gate revalidation is simplified.
 
 An invalid Ready packet (malformed, expired, wrong head/evidence
 shape) fails in preflight and changes nothing: in particular it does

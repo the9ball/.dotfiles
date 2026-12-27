@@ -10,8 +10,9 @@ on:
   # pushes and PRs made with GITHUB_TOKEN do not start workflow runs, but
   # workflow_dispatch always does. Dispatch must target master so the
   # workflow definition comes from master, never from the PR branch.
-  # The base is derived from the PR and its merge commit below; dispatch
-  # inputs never supply a scan base.
+  # The base is derived from the master ref below and the merge result
+  # is constructed locally from [base, expected head]; dispatch inputs
+  # never supply a scan base.
   workflow_dispatch:
     inputs:
       pr_number:
@@ -36,6 +37,7 @@ jobs:
       base_sha: ${{ steps.context.outputs.base_sha }}
       head_sha: ${{ steps.context.outputs.head_sha }}
       merge_sha: ${{ steps.context.outputs.merge_sha }}
+      merge_tree_sha: ${{ steps.context.outputs.merge_tree_sha }}
       pr_number: ${{ steps.context.outputs.pr_number }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -49,9 +51,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # For workflow_dispatch, prove the PR/head/ref and check out the PR
-      # merge result, not just the branch. The scan base comes from the PR
-      # base and merge-base derivation in ci-gitleaks-range.sh.
+      # For workflow_dispatch, prove the PR/head/ref and check out the
+      # locally constructed merge result, not just the branch. The scan
+      # base comes from the PR base and merge-base derivation in
+      # ci-gitleaks-range.sh.
       - name: Resolve CI context
         id: context
         shell: bash
@@ -86,28 +89,34 @@ jobs:
             .head.repo.full_name == $repo and .head.sha == $head
           ' <<< "$pr_json" > /dev/null
           # Derive the base from the master ref, not the PR object's
-          # base.sha, which can lag the ref. The merge commit GitHub
-          # computed must be exactly [current master, expected head];
-          # the retry loop below enforces that.
+          # base.sha, which can lag the ref. Construct the merge of
+          # [current master, expected head] locally instead of using
+          # refs/pull/<N>/merge: GitHub does not recompute that ref
+          # when master moves, so its parents can stay pinned to an
+          # old master indefinitely and no later run could ever
+          # validate the current merge result. The merge is a
+          # deterministic function of the two bound commits; a
+          # conflict fails the job, exactly like an unmergeable PR.
           base_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq '.object.sha')
           [[ "$base_sha" =~ ^[0-9a-f]{40}$ ]]
-          for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
-            if git fetch --no-tags origin "pull/$PR_NUMBER/merge" &&                [[ $(git show --no-patch --format=%P FETCH_HEAD) == "$base_sha $EXPECTED_HEAD" ]]; then
-              break
-            fi
-            if [[ $attempt == 12 ]]; then
-              echo 'PR merge commit for the expected head is unavailable.' >&2
-              exit 1
-            fi
-            sleep 5
-          done
-          merge_sha=$(git rev-parse FETCH_HEAD)
-          git checkout --quiet --detach "$merge_sha"
+          git fetch --no-tags origin "pull/$PR_NUMBER/head"
+          [[ "$(git rev-parse FETCH_HEAD)" == "$EXPECTED_HEAD" ]]
+          git checkout --quiet --detach "$base_sha"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git merge --no-ff --no-edit "$EXPECTED_HEAD" > "$RUNNER_TEMP/merge.log" 2>&1; then
+            cat "$RUNNER_TEMP/merge.log" >&2
+            echo 'The expected head does not merge cleanly into the current master.' >&2
+            exit 1
+          fi
+          merge_sha=$(git rev-parse HEAD)
+          merge_tree_sha=$(git rev-parse "$merge_sha^{tree}")
           merge_base=$(git merge-base "$base_sha" "$EXPECTED_HEAD")
           {
             echo "comparison_base=$base_sha"
             echo "scan_head=$EXPECTED_HEAD"
             echo "merge_sha=$merge_sha"
+            echo "merge_tree_sha=$merge_tree_sha"
             echo "winget_before=$merge_base"
             echo "winget_sha=$merge_sha"
             echo "base_sha=$base_sha"
@@ -264,20 +273,23 @@ jobs:
             .head.repo.full_name == $repo and .head.sha == $head
           ' <<< "$pr_json" > /dev/null
           # Base from the master ref, not the PR object's base.sha.
+          # Construct the merge locally (same reasoning as the checks
+          # job): refs/pull/<N>/merge is not recomputed when master
+          # moves, so the hosted merge commit cannot prove the
+          # current merge result.
           base_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq '.object.sha')
           [[ "$base_sha" =~ ^[0-9a-f]{40}$ ]]
-          for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
-            if git fetch --no-tags origin "pull/$PR_NUMBER/merge" &&                [[ $(git show --no-patch --format=%P FETCH_HEAD) == "$base_sha $EXPECTED_HEAD" ]]; then
-              break
-            fi
-            if [[ $attempt == 12 ]]; then
-              echo 'PR merge commit for the expected head is unavailable.' >&2
-              exit 1
-            fi
-            sleep 5
-          done
-          merge_sha=$(git rev-parse FETCH_HEAD)
-          git checkout --quiet --detach "$merge_sha"
+          git fetch --no-tags origin "pull/$PR_NUMBER/head"
+          [[ "$(git rev-parse FETCH_HEAD)" == "$EXPECTED_HEAD" ]]
+          git checkout --quiet --detach "$base_sha"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git merge --no-ff --no-edit "$EXPECTED_HEAD" > "$RUNNER_TEMP/merge.log" 2>&1; then
+            cat "$RUNNER_TEMP/merge.log" >&2
+            echo 'The expected head does not merge cleanly into the current master.' >&2
+            exit 1
+          fi
+          merge_sha=$(git rev-parse HEAD)
           {
             echo "comparison_base=$base_sha"
             echo "scan_head=$EXPECTED_HEAD"
@@ -366,22 +378,29 @@ jobs:
             .head.repo.full_name == $repo and .head.sha == $head
           ' <<< "$pr_json" > /dev/null
           # Derive the base from the master ref, not the PR object's
-          # base.sha, which can lag the ref. The merge commit GitHub
-          # computed must be exactly [current master, expected head];
-          # the retry loop below enforces that.
+          # base.sha, which can lag the ref. Construct the merge of
+          # [current master, expected head] locally (same reasoning
+          # as the checks job): refs/pull/<N>/merge is not recomputed
+          # when master moves. This job's checkout is shallow, so
+          # unshallow both histories before merging.
           base_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq '.object.sha')
           [[ "$base_sha" =~ ^[0-9a-f]{40}$ ]]
-          for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
-            if git fetch --no-tags origin "pull/$PR_NUMBER/merge" &&                [[ $(git show --no-patch --format=%P FETCH_HEAD) == "$base_sha $EXPECTED_HEAD" ]]; then
-              break
-            fi
-            if [[ $attempt == 12 ]]; then
-              echo 'PR merge commit for the expected head is unavailable.' >&2
-              exit 1
-            fi
-            sleep 5
-          done
-          git checkout --quiet --detach FETCH_HEAD
+          fetch_opts=(--no-tags)
+          if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
+            fetch_opts+=(--unshallow)
+          fi
+          git fetch "${fetch_opts[@]}" origin master
+          git fetch --no-tags origin "pull/$PR_NUMBER/head"
+          [[ "$(git rev-parse FETCH_HEAD)" == "$EXPECTED_HEAD" ]]
+          git checkout --quiet --detach "$base_sha"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git merge --no-ff --no-edit "$EXPECTED_HEAD" > "$RUNNER_TEMP/merge.log" 2>&1; then
+            cat "$RUNNER_TEMP/merge.log" >&2
+            echo 'The expected head does not merge cleanly into the current master.' >&2
+            exit 1
+          fi
+          git checkout --quiet --detach HEAD
       - name: Install .NET 10
         uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
@@ -455,14 +474,14 @@ jobs:
         env:
           BASE_SHA: ${{ needs.checks.outputs.base_sha }}
           HEAD_SHA: ${{ needs.checks.outputs.head_sha }}
-          MERGE_SHA: ${{ needs.checks.outputs.merge_sha }}
+          MERGE_TREE_SHA: ${{ needs.checks.outputs.merge_tree_sha }}
           PR_NUMBER: ${{ needs.checks.outputs.pr_number }}
         run: |
           [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$MERGE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$MERGE_TREE_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]
-          echo "::notice title=ci-context::base_sha=$BASE_SHA head_sha=$HEAD_SHA merge_sha=$MERGE_SHA pr_number=$PR_NUMBER"
+          echo "::notice title=ci-context::base_sha=$BASE_SHA head_sha=$HEAD_SHA merge_tree_sha=$MERGE_TREE_SHA pr_number=$PR_NUMBER"
       # Require at least one dependency; skipped and cancelled results must fail.
       - name: Require successful checks
         shell: bash

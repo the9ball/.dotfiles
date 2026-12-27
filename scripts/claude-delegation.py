@@ -41,11 +41,14 @@ issue/PR text is untrusted context, not the work specification.
 
 Secret-scan boundary: the package/staging scans match high-confidence
 patterns (plus the workflow token). Generic passwords and unknown
-token formats can pass them, so publish additionally runs the full
-gitleaks scan (pinned release, checksum-verified) over the exact
-commit range before any push; dispatched CI repeats the full scan
-after the push. A gitleaks download or checksum failure is a HOLD,
-never a silent skip.
+token formats can pass them, so the edit job additionally runs the
+full gitleaks scan (pinned release, checksum-verified) over the
+whole package directory before the artifact is uploaded: the
+repository is public, so a secret that reached the artifact could
+not be recalled by stopping publish later. Publish again runs the
+full scan over the exact commit range before any push, and
+dispatched CI repeats the full scan after the push. A gitleaks
+download or checksum failure is a HOLD, never a silent skip.
 """
 
 from __future__ import annotations
@@ -71,6 +74,13 @@ ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,127}$")
 BRANCH_RE = re.compile(r"^claude/issue-([0-9]+)-[a-z0-9][a-z0-9-]{0,80}$")
 FORBIDDEN_PATHS = (
     ".github/workflows/",
+    # Other .github control surfaces: CODEOWNERS steers review
+    # routing, composite/local actions under .github/actions/ are
+    # executed by workflows, and dependabot.yml steers dependency
+    # automation. None is a delegation-editable implementation path.
+    ".github/CODEOWNERS",
+    ".github/actions/",
+    ".github/dependabot.yml",
     ".git/",
     ".trusted-master/",
     "scripts/claude-delegation.py",
@@ -704,10 +714,23 @@ def reject_closed_pr_for_branch(api: GhApi, branch: str) -> None:
 # resolved, with an optional colon and an optional owner/repo
 # qualifier (e.g. "Fixes: the9ball/.dotfiles#123"). Anything narrower
 # lets an unapproved reference slip into a PR body or a generated
-# commit message and close an issue at merge time.
+# commit message and close an issue at merge time. Two further
+# forms are detected fail-closed even though GitHub's documented
+# closing syntax is only the # form: a keyword followed by a full
+# issue URL ("Fixes https://github.com/o/r/issues/123"), and a
+# keyword wrapped in markdown emphasis ("**Fixes** #123"). Whether
+# or not GitHub would act on those spellings, an owner packet or PR
+# body containing them is expressing a close intent this gate has
+# not authorized, so they are counted (or flagged foreign) exactly
+# like the # form instead of passing silently.
 CLOSING_REF_RE = re.compile(
-    r"(?i)\b(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)"
-    r"\s*:?\s+(?:([A-Za-z0-9][A-Za-z0-9_.-]*)/([A-Za-z0-9_.-]+))?#([0-9]+)"
+    r"(?i)[*_]{0,2}(?<![A-Za-z0-9])(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)"
+    r"[*_]{0,2}\s*:?\s+(?:([A-Za-z0-9][A-Za-z0-9_.-]*)/([A-Za-z0-9_.-]+))?#([0-9]+)"
+)
+CLOSING_URL_RE = re.compile(
+    r"(?i)[*_]{0,2}(?<![A-Za-z0-9])(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)"
+    r"[*_]{0,2}\s*:?\s+https?://github\.com/"
+    r"([A-Za-z0-9][A-Za-z0-9_.-]*)/([A-Za-z0-9_.-]+)/issues/([0-9]+)"
 )
 
 
@@ -719,13 +742,14 @@ def closing_references(text: str, repo: str | None = None):
     """
     numbers: set[str] = set()
     foreign = False
-    for match in CLOSING_REF_RE.finditer(text or ""):
-        if match.group(1):
-            qualified = f"{match.group(1)}/{match.group(2)}"
-            if repo is not None and qualified.lower() != repo.lower():
-                foreign = True
-                continue
-        numbers.add(match.group(3))
+    for pattern in (CLOSING_REF_RE, CLOSING_URL_RE):
+        for match in pattern.finditer(text or ""):
+            if match.group(1):
+                qualified = f"{match.group(1)}/{match.group(2)}"
+                if repo is not None and qualified.lower() != repo.lower():
+                    foreign = True
+                    continue
+            numbers.add(match.group(3))
     return numbers, foreign
 
 
@@ -1356,8 +1380,10 @@ def secret_scan(labelled_texts) -> None:
     """Deterministic high-confidence secret scan; never echo a match.
 
     High-confidence patterns only: generic passwords and unknown token
-    formats are not detected here. Full gitleaks runs in dispatched CI
-    after the Draft push (see module docstring residual boundary).
+    formats are not detected here. This narrow scan never stands
+    alone: the full pinned gitleaks scan runs over the package before
+    upload and over the publish range before any push, and dispatched
+    CI repeats it (see module docstring secret-scan boundary).
     """
     token = os.environ.get("GH_TOKEN", "")
     for label, text in labelled_texts:
@@ -1431,7 +1457,13 @@ def restore_agent_config(workspace: Path) -> None:
     that restoration differs from HEAD, and a bare `git add -A`
     would stage the reversion as if Claude had edited those files.
     Reset each path to HEAD (or remove it when HEAD does not have
-    it) before anything is staged.
+    it) before anything is staged. Untracked residue the Action
+    creates under these paths (e.g. .claude/settings.local.json) is
+    removed as well: `git checkout` does not touch untracked files,
+    and leaving them would let `git add -A` stage them as if Claude
+    had authored them, or HOLD the package on paths nobody edited.
+    These paths are forbidden for delegation edits, so nothing under
+    them is ever a legitimate part of the patch.
     """
     import shutil
     for rel in RESTORE_CONFIG_PATHS:
@@ -1446,6 +1478,7 @@ def restore_agent_config(workspace: Path) -> None:
             shutil.rmtree(target)
         elif target.exists() or target.is_symlink():
             target.unlink()
+        run(["git", "clean", "-fdx", "--", rel], cwd=workspace)
 
 
 def command_package(args) -> None:
@@ -1487,6 +1520,14 @@ def command_package(args) -> None:
     print(json.dumps({"paths": paths}, ensure_ascii=False))
 
 def download_package(api: GhApi, run_id: str, artifact_name: str, output_dir: Path) -> None:
+    # The run ID alone does not prove provenance: confirm the run is
+    # actually a claude.yml delegation run (issue_comment trigger)
+    # before trusting any artifact attached to it. Artifact names are
+    # unique per run but chosen by whoever started that run.
+    source_run = api.get(f"repos/{api.repo}/actions/runs/{run_id}")
+    if (source_run.get("path") != ".github/workflows/claude.yml"
+            or source_run.get("event") != "issue_comment"):
+        fail("delegation package source run is not a claude.yml delegation run")
     artifacts = api.get_list(
         f"repos/{api.repo}/actions/runs/{run_id}/artifacts", key="artifacts"
     )
@@ -1636,15 +1677,26 @@ def dispatched_ci_runs(api, pr_number, head_sha, current_base):
             break
     return candidates
 
-def ci_context_matches(api, run, pr_number, head_sha, current_base, current_merge):
+def ci_context_matches(api, run, pr_number, head_sha, current_base):
     """Check this run's ci-required job and its ci-context annotation.
 
     The job is fetched through the run ID, so a ci-required check from
     another PR's dispatch against the same master SHA cannot satisfy
     this PR. The job/check-run head_sha is the master SHA the workflow
     was dispatched from, not the PR head.
+
+    The annotation binds base (the master ref at dispatch time), the
+    exact PR head, the PR number, and the merge tree the dispatched
+    CI constructed locally from exactly those two commits. The gate
+    cannot recompute a merge tree through the API, and it does not
+    need to: the tree is a deterministic function of the bound base
+    and head, produced by trusted master-side CI code that re-derived
+    both from the API at run time. Binding base/head/PR plus a
+    well-formed tree is the proof; the tree value itself is recorded
+    so the final gate can compare it with the tree GitHub actually
+    merges.
     """
-    if not current_base or not current_merge or not run.get("id"):
+    if not current_base or not run.get("id"):
         return False
     jobs = api.get_list(
         f"repos/{api.repo}/actions/runs/{run['id']}/jobs", key="jobs")
@@ -1668,10 +1720,6 @@ def ci_context_matches(api, run, pr_number, head_sha, current_base, current_merg
         return False
     annotations = api.get_list(
         f"repos/{api.repo}/check-runs/{check_run_id}/annotations")
-    expected = {
-        "base_sha": current_base, "head_sha": head_sha,
-        "merge_sha": current_merge, "pr_number": str(pr_number),
-    }
     for annotation in annotations:
         if annotation.get("title") != "ci-context":
             continue
@@ -1680,7 +1728,11 @@ def ci_context_matches(api, run, pr_number, head_sha, current_base, current_merg
             for item in (annotation.get("message") or "").split()
             if "=" in item
         )
-        if fields == expected:
+        if (set(fields) == {"base_sha", "head_sha", "merge_tree_sha", "pr_number"}
+                and fields["base_sha"] == current_base
+                and fields["head_sha"] == head_sha
+                and fields["pr_number"] == str(pr_number)
+                and SHA_RE.fullmatch(fields["merge_tree_sha"])):
             return True
     return False
 
@@ -1725,7 +1777,7 @@ def head_ci_succeeded(api, pr_number, head_sha, head_ref):
     return False
 
 
-def dispatched_ci_succeeded(api, pr_number, head_sha, current_base, current_merge, runs=None):
+def dispatched_ci_succeeded(api, pr_number, head_sha, current_base, runs=None):
     """True only if the latest completed dispatch for this context passed.
 
     An older success does not override a newer completed failure for
@@ -1744,11 +1796,11 @@ def dispatched_ci_succeeded(api, pr_number, head_sha, current_base, current_merg
         if run.get("conclusion") != "success":
             return False
         return ci_context_matches(
-            api, run, pr_number, head_sha, current_base, current_merge)
+            api, run, pr_number, head_sha, current_base)
     return False
 
 
-def ensure_ci_dispatch(api, packet, pr_number, head_sha, current_base="", current_merge=""):
+def ensure_ci_dispatch(api, packet, pr_number, head_sha, current_base=""):
     # Dispatch the workflow definition from master, never from the PR
     # branch: a branch-side ci.yaml must not define its own validation.
     # The run-name binds the run to this PR/head because dispatch inputs
@@ -1759,16 +1811,12 @@ def ensure_ci_dispatch(api, packet, pr_number, head_sha, current_base="", curren
            for item in runs):
         return "already dispatched"
     if dispatched_ci_succeeded(
-            api, pr_number, head_sha, current_base, current_merge, runs):
+            api, pr_number, head_sha, current_base, runs):
         return "already dispatched"
     # A successful run against an older master merge result does not
     # satisfy the current PR context. Dispatch again for the same head;
-    # ci.yaml derives and records the current base/merge itself.
-    # Known waste, not a correctness hole: when GitHub has not yet
-    # computed merge_commit_sha (current_merge == ""), a completed
-    # success cannot be context-matched, so this redispatches a
-    # duplicate run for the same head. Measure the duplicate-dispatch
-    # rate in real runs before adding merge-sha polling here.
+    # ci.yaml derives the current base from the master ref and
+    # constructs the merge result locally at run time.
     dispatch = subprocess.run(
         ["gh", "workflow", "run", "ci.yaml", "--ref", "master",
          "-f", f"pr_number={pr_number}", "-f", f"expected_head={head_sha}"],
@@ -2037,44 +2085,50 @@ def parse_pre_push_review_evidence(packet, api, trigger_number,
     return families
 
 
-def run_full_gitleaks(workspace: Path, range_base: str) -> None:
-    """Full gitleaks scan of the exact range, before any push.
+def _pinned_gitleaks_binary(tmp: str) -> Path:
+    """Download the pinned gitleaks release into ``tmp`` and verify it.
 
     The binary is the pinned upstream release, checksum-verified
-    before execution. Any download, checksum, platform, or scan
-    failure is a HOLD: publish never falls back to the narrow
+    before execution. Any download, checksum, platform, or archive
+    failure is a HOLD: no scan ever falls back to the narrow
     deterministic scan alone.
     """
     if sys.platform != "linux" or os.uname().machine not in {"x86_64", "amd64"}:
-        fail("pre-push gitleaks scan requires a linux x86_64 runner")
+        fail("full gitleaks scan requires a linux x86_64 runner")
     import tarfile
-    import tempfile
     import urllib.request
     asset = f"gitleaks_{GITLEAKS_VERSION}_linux_x64.tar.gz"
     url = (f"https://github.com/gitleaks/gitleaks/releases/download/"
            f"v{GITLEAKS_VERSION}/{asset}")
+    tarball = Path(tmp) / asset
+    try:
+        with urllib.request.urlopen(url, timeout=120) as response:
+            tarball.write_bytes(response.read())
+    except Exception:
+        fail("gitleaks download failed")
+    if hashlib.sha256(tarball.read_bytes()).hexdigest() != GITLEAKS_LINUX_X64_SHA256:
+        fail("gitleaks checksum mismatch")
+    try:
+        with tarfile.open(tarball, "r:gz") as archive:
+            member = archive.getmember("gitleaks")
+            extracted = archive.extractfile(member)
+            if extracted is None:
+                fail("gitleaks binary missing from release tarball")
+            binary = Path(tmp) / "gitleaks"
+            binary.write_bytes(extracted.read())
+    except GateError:
+        raise
+    except Exception:
+        fail("gitleaks release tarball is unreadable")
+    binary.chmod(0o755)
+    return binary
+
+
+def run_full_gitleaks(workspace: Path, range_base: str) -> None:
+    """Full gitleaks scan of the exact range, before any push."""
+    import tempfile
     with tempfile.TemporaryDirectory(prefix="claude-delegation-gitleaks-") as tmp:
-        tarball = Path(tmp) / asset
-        try:
-            with urllib.request.urlopen(url, timeout=120) as response:
-                tarball.write_bytes(response.read())
-        except Exception:
-            fail("pre-push gitleaks download failed")
-        if hashlib.sha256(tarball.read_bytes()).hexdigest() != GITLEAKS_LINUX_X64_SHA256:
-            fail("pre-push gitleaks checksum mismatch")
-        try:
-            with tarfile.open(tarball, "r:gz") as archive:
-                member = archive.getmember("gitleaks")
-                extracted = archive.extractfile(member)
-                if extracted is None:
-                    fail("pre-push gitleaks binary missing from release tarball")
-                binary = Path(tmp) / "gitleaks"
-                binary.write_bytes(extracted.read())
-        except GateError:
-            raise
-        except Exception:
-            fail("pre-push gitleaks release tarball is unreadable")
-        binary.chmod(0o755)
+        binary = _pinned_gitleaks_binary(tmp)
         result = subprocess.run(
             [str(binary), "git", "--redact",
              f"--log-opts=--diff-merges=first-parent {range_base}..HEAD"],
@@ -2082,6 +2136,35 @@ def run_full_gitleaks(workspace: Path, range_base: str) -> None:
         )
         if result.returncode != 0:
             fail("pre-push full gitleaks scan failed for the publish range")
+
+
+def run_package_gitleaks(package_dir: Path) -> None:
+    """Full gitleaks scan of the package directory, before upload.
+
+    The artifact is downloadable from a public repository, so the
+    narrow deterministic scan at package time is not enough: token
+    formats it does not know (e.g. GitLab or SendGrid tokens, which
+    the pinned gitleaks does catch) must stop the package here,
+    before anything is uploaded. The publish range scan cannot cover
+    this: it scans commits, and report.md never becomes part of one.
+    """
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="claude-delegation-gitleaks-") as tmp:
+        binary = _pinned_gitleaks_binary(tmp)
+        result = subprocess.run(
+            [str(binary), "dir", "--redact", str(package_dir)],
+            check=False, capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            fail("full gitleaks scan failed for the delegation package")
+
+
+def command_scan_package(args) -> None:
+    package_dir = Path(args.package_dir).resolve()
+    if not package_dir.is_dir():
+        fail("delegation package directory does not exist")
+    run_package_gitleaks(package_dir)
+    print(json.dumps({"scanned": str(package_dir)}))
 
 
 def command_publish(args, packet, trigger_number, trigger_is_pr) -> None:
@@ -2200,7 +2283,6 @@ def finish_postflight(api, packet, trigger_number, head_sha, pr_body,
     ci_state = ensure_ci_dispatch(
         api, packet, pr_number, head_sha,
         current_master.get("object", {}).get("sha", ""),
-        fresh_pr.get("merge_commit_sha") or "",
     )
     post_postflight_done(
         api, packet, trigger_number, pr_number, fresh_pr["html_url"],
@@ -2402,16 +2484,17 @@ def validate_ready(packet, api, trigger_number, trigger_is_pr):
     # moved master unrecoverable (merging master into the branch —
     # the old advice — breaks the delegation commit range). Instead
     # master_sha always comes from the master ref (validate_remote),
-    # and the merge result is verified against it below through the
-    # merge commit GitHub computes for [current master, exact head].
+    # and the merge result against it is verified below through the
+    # dispatched-CI proof, whose merge is constructed locally from
+    # [current master, exact head] at run time.
     if pr.get("mergeable") is not True:
         fail("pull request is not mergeable")
     # mergeable_state discrimination, measured on PR #497: a Draft PR
     # whose normal CI run had already succeeded still reported
     # "blocked", because "blocked" only aggregates branch-protection
     # requirements (required head checks, required reviews) that this
-    # gate verifies itself through other evidence: merge parents,
-    # CI proof, review evidence, and changed paths are all rechecked
+    # gate verifies itself through other evidence: both CI proofs,
+    # review evidence, and changed paths are all rechecked
     # below. "behind" likewise only states the branch position; the
     # merge result against current master is verified directly, and
     # redispatch-ci refreshes it without touching the branch.
@@ -2422,15 +2505,14 @@ def validate_ready(packet, api, trigger_number, trigger_is_pr):
     # Ready here does not prove GitHub will accept a merge.
     if pr.get("mergeable_state") in {"dirty", "unknown"}:
         fail(f"pull request mergeable_state is {pr.get('mergeable_state')}")
-    merge_sha = pr.get("merge_commit_sha")
-    if not merge_sha:
-        fail("pull request merge commit is unavailable")
-    merge_commit = commit_info(api, merge_sha)
-    if [item["sha"] for item in merge_commit.get("parents", [])] != [master_sha, head_sha]:
-        fail("PR merge commit parents are not current master and exact head; "
-             "redispatch CI from current master (mode: redispatch-ci) so a "
-             "fresh merge result is computed, then rerun ready — do not "
-             "merge master into the delegation branch")
+    # GitHub's own merge commit (merge_commit_sha) is deliberately not
+    # consulted: GitHub does not recompute refs/pull/<N>/merge when
+    # master moves, so its parents can stay pinned to an old master
+    # indefinitely, which made Ready (and redispatch recovery, which
+    # relied on the same hosted commit in CI) unrecoverable after any
+    # master movement. The merge result is instead proven by the
+    # dispatched CI below, which constructs the merge of the current
+    # master ref and the exact head locally at run time.
     body = pr.get("body") or ""
     if not metadata_matches(body, packet, head_sha):
         fail("PR body delegation metadata does not match packet/head")
@@ -2441,39 +2523,47 @@ def validate_ready(packet, api, trigger_number, trigger_is_pr):
     validate_delegation_commit_range(packet, api, master_sha, head_sha)
     parse_review_evidence(packet, api, trigger_number, head_sha)
 
-    # Two CI proofs are accepted; either one suffices.
+    # Both CI proofs are required; each covers what the other cannot.
     #
     # (a) Head-attached pull_request CI: the repository ruleset
     # requires ci-required success on the PR head, and only a normal
-    # pull_request run attaches its checks to the head. Per GitHub's
-    # documentation, a PR created by a workflow using GITHUB_TOKEN
-    # does not start its pull_request runs automatically: the run is
-    # created awaiting approval, and an owner must approve it (a
-    # counted intervention, like a manual dispatch). Once approved
-    # and successful, head_ci_succeeded binds the run to this PR,
-    # branch, and exact head and requires its ci-required job to
-    # have succeeded on the head SHA. This is also the only proof
-    # that can clear a ruleset "blocked" state.
+    # pull_request run attaches its checks to the head. Dispatched CI
+    # alone can therefore never satisfy the ruleset, so it cannot be
+    # the sole proof. Per GitHub's documentation, a PR created by a
+    # workflow using GITHUB_TOKEN does not start its pull_request
+    # runs automatically: the run is created awaiting approval, and
+    # an owner must approve it (a counted intervention, like a manual
+    # dispatch). Once approved and successful, head_ci_succeeded
+    # binds the run to this PR, branch, and exact head and requires
+    # its ci-required job to have succeeded on the head SHA.
     #
-    # (b) Master-dispatched CI: its run and ci-required check-run are
-    # attached to the master SHA, not the PR head. The run is bound
-    # to this PR/head by run-name and to current master by head_sha;
-    # its ci-required job (fetched by run ID) and ci-context
-    # annotation prove the exact base/head/merge/PR validated. This
-    # prevents an old CI success against an older master merge
-    # result, or another PR's dispatch on the same master SHA, from
-    # satisfying Ready. It does not satisfy a head-keyed ruleset by
-    # itself; the final gate must recheck protection state.
-    if not (head_ci_succeeded(api, trigger_number, head_sha, packet["branch"])
-            or dispatched_ci_succeeded(
-                api, trigger_number, head_sha, master_sha, merge_sha)):
-        fail("no accepted CI proof for the exact head: either approve "
+    # (b) Master-dispatched CI: proof (a) says nothing about which
+    # master the head was validated against, so on its own it would
+    # let a success earned against an old master carry Ready after
+    # master moved. The dispatched run's ci-required job (fetched by
+    # run ID) and ci-context annotation bind the master ref at
+    # dispatch time, the exact head, the PR, and the merge tree the
+    # run constructed locally from exactly those two commits. A
+    # success against an older master, or another PR's dispatch on
+    # the same master SHA, cannot satisfy this. When master has moved
+    # since the last dispatch, reissue a redispatch-ci packet (mode:
+    # redispatch-ci, same expected_head, fresh request_id): it
+    # redispatches from the current master without editing, and the
+    # branch is never merged with master.
+    if not head_ci_succeeded(api, trigger_number, head_sha, packet["branch"]):
+        fail("no head-attached CI proof for the exact head: approve "
              "the pull_request CI run GitHub created for this "
              "GITHUB_TOKEN-created PR (owner approval is required "
-             "before it starts) and let it succeed on the head, or "
-             "reissue a redispatch-ci packet (mode: redispatch-ci, "
-             "same expected_head, fresh request_id) to redispatch CI "
-             "from current master without editing, then rerun ready")
+             "before it starts) and let its ci-required job succeed "
+             "on the head, then rerun ready")
+    if not dispatched_ci_succeeded(
+            api, trigger_number, head_sha, master_sha):
+        fail("no dispatched CI proof bound to the current master "
+             "merge result: reissue a redispatch-ci packet (mode: "
+             "redispatch-ci, same expected_head, fresh request_id) "
+             "to redispatch CI from current master without editing, "
+             "then rerun ready — do not merge master into the "
+             "delegation branch")
     return pr
 
 
@@ -2526,7 +2616,7 @@ def command_ready_gate(_args) -> None:
         validate_ready(packet, api, trigger_number, trigger_is_pr)
         set_ready(api, trigger_number, True)
     # Full post-transition revalidation: master, CI, evidence, paths,
-    # body, and merge parents may have changed during the transition.
+    # and body may have changed during the transition.
     # The final gate must recheck Ready state/head before merge.
     try:
         pr = validate_ready(packet, api, trigger_number, trigger_is_pr)
@@ -2562,8 +2652,9 @@ def command_ready_gate(_args) -> None:
     if not any(marker in (c.get("body") or "") for c in comments):
         post_comment(api, trigger_number,
             f"{marker}\n\n- head: `{packet['expected_head']}`\n"
-            "- Verified exact head/current master base/merge parents, required "
-            "dispatched CI run, changed paths including rename sources, PR body, "
+            "- Verified exact head, both CI proofs (head-attached ci-required "
+            "success and the dispatched run bound to the current master "
+            "merge tree), changed paths including rename sources, PR body, "
             "and review evidence consistency.\n"
             "- Attribution boundary: Anthropic review was not counted; "
             "Meta plus another non-Anthropic family were required, and "
@@ -2584,6 +2675,8 @@ def main() -> int:
     package = subparsers.add_parser("package")
     package.add_argument("--workspace", required=True)
     package.add_argument("--output-dir", required=True)
+    scan_package = subparsers.add_parser("scan-package")
+    scan_package.add_argument("--package-dir", required=True)
     postflight = subparsers.add_parser("postflight")
     postflight.add_argument("--workspace", required=True)
     postflight.add_argument("--package-dir", required=True)
@@ -2595,6 +2688,7 @@ def main() -> int:
             "preflight": command_preflight,
             "wrapper": command_wrapper,
             "package": command_package,
+            "scan-package": command_scan_package,
             "postflight": command_postflight,
             "ready-gate": command_ready_gate,
         }[args.command](args)

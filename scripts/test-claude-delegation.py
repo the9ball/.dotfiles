@@ -242,7 +242,7 @@ class FakeApi:
             }]}
         if "/check-runs/30/annotations" in endpoint:
             return [{"title": "ci-context",
-                     "message": f"base_sha={BASE} head_sha={HEAD} merge_sha={'c' * 40} pr_number=500"}]
+                     "message": f"base_sha={BASE} head_sha={HEAD} merge_tree_sha={'c' * 40} pr_number=500"}]
         if "/actions/workflows/ci.yaml/runs" in endpoint:
             return {
                 "workflow_runs": [
@@ -364,22 +364,19 @@ class PacketTests(unittest.TestCase):
         self.assertEqual(delegation.MODEL_FAMILIES["dot"], delegation.MODEL_FAMILIES["codex"])
         self.assertEqual(delegation.MODEL_FAMILIES["claude"], delegation.MODEL_FAMILIES["claude-code"])
 
-    def test_ready_ignores_stale_base_sha_but_requires_current_merge_parents(self):
+    def test_ready_ignores_stale_pr_object_fields(self):
         packet = delegation.parse_packet(packet_body("ready"))
         api = FakeApi(); api.branch_exists = True
-        # A lagging PR-object base.sha is not itself a defect: the
-        # gate takes current master from the ref and verifies the
-        # merge commit GitHub computed against it.
+        # Neither a lagging PR-object base.sha nor GitHub's hosted
+        # merge commit is part of the proof: the gate takes current
+        # master from the ref, and the merge result is proven by the
+        # dispatched CI bound to that ref. GitHub does not recompute
+        # refs/pull/<N>/merge when master moves, so a stale or even
+        # missing merge_commit_sha must not block Ready.
         api.pr["base"]["sha"] = "d" * 40
         delegation.validate_ready(packet, api, 500, True)
-        original = api.get
-        def get(endpoint):
-            if endpoint.endswith("/commits/" + "c" * 40):
-                return {"parents": [{"sha": "d" * 40}, {"sha": HEAD}]}
-            return original(endpoint)
-        api.get = get
-        with self.assertRaises(delegation.GateError):
-            delegation.validate_ready(packet, api, 500, True)
+        api.pr["merge_commit_sha"] = None
+        delegation.validate_ready(packet, api, 500, True)
 
 
 class RegressionTests(unittest.TestCase):
@@ -403,6 +400,8 @@ class RegressionTests(unittest.TestCase):
             for name, content in files.items():
                 archive.writestr(name, content)
         api = mock.Mock(repo="the9ball/.dotfiles")
+        api.get.return_value = {
+            "path": ".github/workflows/claude.yml", "event": "issue_comment"}
         api.get_list.return_value = [{
             "id": 1, "name": "pkg", "expired": False,
             "workflow_run": {"id": 99},
@@ -544,7 +543,7 @@ class RereviewRegressionTests(unittest.TestCase):
         def get(endpoint):
             if "/check-runs/30/annotations" in endpoint:
                 return [{"title": "ci-context",
-                         "message": f"base_sha={'d' * 40} head_sha={HEAD} merge_sha={'c' * 40} pr_number=500"}]
+                         "message": f"base_sha={'d' * 40} head_sha={HEAD} merge_tree_sha={'c' * 40} pr_number=500"}]
             return original(endpoint)
         api.get = get
         with mock.patch.object(
@@ -635,11 +634,11 @@ class HoldFixTests(unittest.TestCase):
         completed = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         with mock.patch.object(delegation.subprocess, "run", return_value=completed) as run:
             self.assertEqual(
-                delegation.ensure_ci_dispatch(api, packet, 500, HEAD, BASE, "c" * 40),
+                delegation.ensure_ci_dispatch(api, packet, 500, HEAD, BASE),
                 "already dispatched")
             run.assert_not_called()
             self.assertEqual(
-                delegation.ensure_ci_dispatch(api, packet, 500, HEAD, "d" * 40, "f" * 40),
+                delegation.ensure_ci_dispatch(api, packet, 500, HEAD, "d" * 40),
                 "dispatched")
             run.assert_called_once()
             self.assertIn("--ref", run.call_args.args[0])
@@ -844,7 +843,8 @@ class HoldFix3Tests(unittest.TestCase):
         api = FakeApi(); api.branch_exists = True
         original = api.get
         def get(endpoint):
-            if "/actions/workflows/ci.yaml/runs" in endpoint:
+            if ("/actions/workflows/ci.yaml/runs" in endpoint
+                    and "event=workflow_dispatch" in endpoint):
                 return {"workflow_runs": [
                     {"id": 21, "path": ".github/workflows/ci.yaml",
                      "event": "workflow_dispatch",
@@ -868,7 +868,7 @@ class HoldFix3Tests(unittest.TestCase):
                                   "check_run_url": "https://api.github.com/repos/the9ball/.dotfiles/check-runs/40"}]}
             if "/check-runs/40/annotations" in endpoint:
                 return [{"title": "ci-context",
-                         "message": f"base_sha={BASE} head_sha={'d' * 40} merge_sha={'f' * 40} pr_number=501"}]
+                         "message": f"base_sha={BASE} head_sha={'d' * 40} merge_tree_sha={'f' * 40} pr_number=501"}]
             return original(endpoint)
         api.get = get
         delegation.validate_ready(packet, api, 500, True)
@@ -927,7 +927,7 @@ class HoldFix3Tests(unittest.TestCase):
             return original(endpoint)
         api.get = get
         self.assertFalse(delegation.dispatched_ci_succeeded(
-            api, 500, HEAD, BASE, "c" * 40))
+            api, 500, HEAD, BASE))
 
     def test_package_unavailable_only_for_missing_or_expired(self):
         for artifacts in (
@@ -936,12 +936,17 @@ class HoldFix3Tests(unittest.TestCase):
               "workflow_run": {"id": 99}}],
         ):
             api = mock.Mock(repo="the9ball/.dotfiles")
+            api.get.return_value = {
+                "path": ".github/workflows/claude.yml",
+                "event": "issue_comment"}
             api.get_list.return_value = artifacts
             with tempfile.TemporaryDirectory() as tmp:
                 with self.assertRaises(delegation.PackageUnavailableError):
                     delegation.download_package(api, "99", "pkg", Path(tmp))
         # Present but belonging to another run: plain HOLD.
         api = mock.Mock(repo="the9ball/.dotfiles")
+        api.get.return_value = {
+            "path": ".github/workflows/claude.yml", "event": "issue_comment"}
         api.get_list.return_value = [{"id": 1, "name": "pkg",
                                       "expired": False,
                                       "workflow_run": {"id": 100}}]
@@ -1047,7 +1052,7 @@ class HoldFix4Tests(unittest.TestCase):
         self.assertEqual([run["id"] for run in runs], [20])
         self.assertEqual(fetched, [1])
         self.assertTrue(delegation.dispatched_ci_succeeded(
-            api, 500, HEAD, BASE, "c" * 40, runs))
+            api, 500, HEAD, BASE, runs))
 
     def test_ci_history_finds_match_on_later_page(self):
         # A newer in-progress match on page 1 does not stop the scan;
@@ -1073,14 +1078,14 @@ class HoldFix4Tests(unittest.TestCase):
         self.assertEqual(fetched, list(range(
             1, delegation.MAX_DISPATCHED_CI_PAGES + 1)))
         self.assertFalse(delegation.dispatched_ci_succeeded(
-            api, 500, HEAD, BASE, "c" * 40, []))
+            api, 500, HEAD, BASE, []))
         packet = delegation.parse_packet(packet_body("fix-review"))
         completed = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         api2, _fetched2 = self._paged_api(pages)
         with mock.patch.object(delegation.subprocess, "run",
                                return_value=completed) as run:
             self.assertEqual(delegation.ensure_ci_dispatch(
-                api2, packet, 500, HEAD, BASE, "c" * 40), "dispatched")
+                api2, packet, 500, HEAD, BASE), "dispatched")
             run.assert_called_once()
 
     def test_evidence_blockers_field_is_mandatory(self):
@@ -1145,6 +1150,9 @@ class HoldFix5Tests(unittest.TestCase):
                 for member, content in files.items():
                     archive.writestr(member, content)
             api = mock.Mock(repo="the9ball/.dotfiles")
+            api.get.return_value = {
+                "path": ".github/workflows/claude.yml",
+                "event": "issue_comment"}
             api.get_list.return_value = [{
                 "id": 1, "name": "pkg", "expired": False,
                 "workflow_run": {"id": 99},
@@ -1579,7 +1587,7 @@ class WorkflowPinTests(unittest.TestCase):
         for marker in ("prefix is reserved", "resume=true",
                        "Packet reissue", "Re-run all jobs",
                        "Re-run failed jobs only", "edit job (60-minute",
-                       "merge_commit_sha", "duplicate-dispatch",
+                       "merge_commit_sha", "locally constructed merge tree",
                        "invalid Ready packet", "not Ready-reviewed",
                        "tracked unstaged changes only", "16,384"):
             self.assertIn(marker, runbook)
@@ -1723,7 +1731,12 @@ class WorkflowPinTests(unittest.TestCase):
         self.assertIn("run-name:", self.ci)
         self.assertIn("CI dispatch PR #", self.ci)
         self.assertEqual(self.ci.count('[[ "$GITHUB_REF_NAME" == master ]]'), 3)
-        self.assertEqual(self.ci.count("for attempt in 1 2 3 4 5 6 7 8 9 10 11 12"), 3)
+        # The merge result is constructed locally in all three jobs:
+        # GitHub does not recompute refs/pull/<N>/merge when master
+        # moves, so no job may fetch or wait for the hosted ref.
+        self.assertEqual(self.ci.count("git merge --no-ff --no-edit"), 3)
+        self.assertNotIn('pull/$PR_NUMBER/merge"', self.ci)
+        self.assertNotIn("for attempt in", self.ci)
         runbook = (ROOT / "docs/claude-delegation-runbook.md").read_text(encoding="utf-8")
         for marker in ("review_attestation", "stage1-result", "mutation-result",
                        "canonical postflight DONE", "Artifact expiry",
@@ -1743,10 +1756,11 @@ class WorkflowPinTests(unittest.TestCase):
         self.assertNotIn("inputs.base_sha", self.ci)
         self.assertIn("pr_number:", self.ci)
         self.assertIn("expected_head:", self.ci)
-        self.assertIn('git checkout --quiet --detach "$merge_sha"', self.ci)
+        self.assertEqual(self.ci.count("merge_sha=$(git rev-parse HEAD)"), 2)
+        self.assertIn("merge_tree_sha=$merge_tree_sha", self.ci)
         self.assertIn("winget_before=$merge_base", self.ci)
         self.assertIn("title=ci-context", self.ci)
-        self.assertIn("base_sha=$BASE_SHA head_sha=$HEAD_SHA merge_sha=$MERGE_SHA pr_number=$PR_NUMBER", self.ci)
+        self.assertIn("base_sha=$BASE_SHA head_sha=$HEAD_SHA merge_tree_sha=$MERGE_TREE_SHA pr_number=$PR_NUMBER", self.ci)
         self.assertIn("trusted_sha", self.claude)
         self.assertIn("needs.claude-implement-preflight.outputs.trusted_sha", self.claude)
         self.assertNotIn("claude-delegation-ready-", self.claude)
@@ -1855,21 +1869,26 @@ class HoldFix8Tests(unittest.TestCase):
             delegation.parse_pre_push_review_evidence(
                 packet, api, 488, "f" * 64, "0" * 40)
 
-    def test_head_ci_proof_alone_suffices(self):
+    def test_both_ci_proofs_are_required(self):
         packet = delegation.parse_packet(packet_body("ready"))
         api = FakeApi()
         api.branch_exists = True
         self.assertTrue(
             delegation.head_ci_succeeded(api, 500, HEAD,
                                          "claude/issue-488-review-seats"))
+        # Both proofs present (FakeApi defaults): Ready validates.
+        pr = delegation.validate_ready(packet, api, 500, True)
+        self.assertTrue(pr["draft"])
+        # Head proof alone is not enough: it does not bind the master
+        # the head was validated against.
         with mock.patch.object(
                 delegation, "dispatched_ci_succeeded", return_value=False):
-            pr = delegation.validate_ready(packet, api, 500, True)
-            self.assertTrue(pr["draft"])
+            with self.assertRaises(delegation.GateError):
+                delegation.validate_ready(packet, api, 500, True)
+        # Dispatched proof alone is not enough: its check-run attaches
+        # to the master SHA and cannot satisfy the head-keyed ruleset.
         with mock.patch.object(
-                delegation, "dispatched_ci_succeeded", return_value=False), \
-                mock.patch.object(
-                    delegation, "head_ci_succeeded", return_value=False):
+                delegation, "head_ci_succeeded", return_value=False):
             with self.assertRaises(delegation.GateError):
                 delegation.validate_ready(packet, api, 500, True)
 
@@ -1917,6 +1936,20 @@ class HoldFix8Tests(unittest.TestCase):
         self.assertIn("checks: read", ready)
         self.assertIn("outputs.mode != 'publish'", claude)
         self.assertIn("outputs.mode == 'publish'", postflight)
+        # The failure notifier's unexpected-edit-skip clause must
+        # exclude publish: the edit job is always skipped there, so
+        # without the exclusion a successful publish would still
+        # post a HOLD notice.
+        notify = claude.split("  claude-implement-failure-notify:\n", 1)[1]
+        self.assertIn(
+            "needs.claude-implement-preflight.outputs.mode != 'publish' &&\n"
+            "        needs.claude-implement-preflight.outputs.resume != 'true' &&\n"
+            "        needs.claude-implement.result == 'skipped'",
+            notify)
+        # The full package scan runs before the artifact upload.
+        self.assertIn("scan-package", claude)
+        self.assertLess(claude.index("scan-package"),
+                        claude.index("- name: Upload delegation package"))
         self.assertIn("first_line", claude)
         # Secret scan is its own job that executes no repository code,
         # and ci-required depends on it.
@@ -1931,6 +1964,121 @@ class HoldFix8Tests(unittest.TestCase):
         cache_step = ci.split("- name: Restore aqua cache", 1)[1].split(
             "- name:", 1)[0]
         self.assertIn("if: github.event_name != 'workflow_dispatch'", cache_step)
+
+
+class HoldFix9Tests(unittest.TestCase):
+    def test_github_control_paths_forbidden(self):
+        for path in (".github/CODEOWNERS", ".github/actions/build/action.yml",
+                     ".github/dependabot.yml", ".github/CODEOWNERS "):
+            self.assertTrue(delegation.is_forbidden_path(path), path)
+            self.assertFalse(delegation.path_allowed(path, ["*"]), path)
+
+    def test_closing_reference_url_and_emphasis_forms(self):
+        # Fail-closed: GitHub's documented closing syntax is the #
+        # form, but a keyword plus a full issue URL or an emphasized
+        # keyword expresses the same unauthorized close intent.
+        numbers, foreign = delegation.closing_references(
+            "Fixes https://github.com/the9ball/.dotfiles/issues/488",
+            "the9ball/.dotfiles")
+        self.assertEqual(numbers, {"488"})
+        self.assertFalse(foreign)
+        numbers, foreign = delegation.closing_references(
+            "Closes https://github.com/other/repo/issues/7",
+            "the9ball/.dotfiles")
+        self.assertEqual(numbers, set())
+        self.assertTrue(foreign)
+        numbers, _foreign = delegation.closing_references(
+            "**Fixes** #12 and __resolves__ #13", "the9ball/.dotfiles")
+        self.assertEqual(numbers, {"12", "13"})
+        # No keyword, no reference: a bare URL or an unrelated word
+        # containing a keyword substring must not match.
+        numbers, foreign = delegation.closing_references(
+            "See https://github.com/the9ball/.dotfiles/issues/488; "
+            "the enclosed #5 is unrelated", "the9ball/.dotfiles")
+        self.assertEqual(numbers, set())
+        self.assertFalse(foreign)
+        with self.assertRaises(delegation.GateError):
+            delegation.parse_packet(packet_body(
+                commit_message="Fixes https://github.com/the9ball/.dotfiles/issues/999"))
+
+    def test_ci_context_requires_wellformed_merge_tree(self):
+        api = FakeApi()
+        run = {"id": 20}
+        original = api.get
+        def with_message(message):
+            def get(endpoint):
+                if "/check-runs/30/annotations" in endpoint:
+                    return [{"title": "ci-context", "message": message}]
+                return original(endpoint)
+            return get
+        api.get = with_message(
+            f"base_sha={BASE} head_sha={HEAD} merge_tree_sha={'c' * 40} pr_number=500")
+        self.assertTrue(delegation.ci_context_matches(api, run, 500, HEAD, BASE))
+        # Legacy annotation naming GitHub's hosted merge commit: the
+        # field set no longer matches, so the proof fails closed.
+        api.get = with_message(
+            f"base_sha={BASE} head_sha={HEAD} merge_sha={'c' * 40} pr_number=500")
+        self.assertFalse(delegation.ci_context_matches(api, run, 500, HEAD, BASE))
+        # A malformed tree value cannot satisfy the binding.
+        api.get = with_message(
+            f"base_sha={BASE} head_sha={HEAD} merge_tree_sha=not-a-sha pr_number=500")
+        self.assertFalse(delegation.ci_context_matches(api, run, 500, HEAD, BASE))
+
+    def test_secrets_scan_inline_range_matches_shared_script(self):
+        # The secrets-scan job must not execute merge-tree code, so
+        # it cannot call scripts/ci-gitleaks-range.sh; its inline
+        # range derivation is a deliberate duplicate. Pin the shared
+        # fail-closed invariants so a one-sided change to either
+        # implementation fails here instead of drifting silently.
+        inline = (ROOT / ".github/workflows/ci.yaml").read_text(encoding="utf-8")
+        shared = (ROOT / "scripts/ci-gitleaks-range.sh").read_text(encoding="utf-8")
+        for invariant in (
+            "git rev-parse --is-shallow-repository",
+            "git merge-base --is-ancestor",
+            "git merge-base --all",
+            "The PR scan range must not be empty.",
+            "git rev-list",
+        ):
+            self.assertIn(invariant, inline, invariant)
+            self.assertIn(invariant, shared, invariant)
+        self.assertIn("--diff-merges=first-parent", inline)
+
+    def test_download_package_rejects_non_delegation_run(self):
+        api = mock.Mock(repo="the9ball/.dotfiles")
+        api.get.return_value = {
+            "path": ".github/workflows/ci.yaml", "event": "workflow_dispatch"}
+        api.get_list.return_value = [{
+            "id": 1, "name": "pkg", "expired": False,
+            "workflow_run": {"id": 99}}]
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(delegation.GateError) as caught:
+                delegation.download_package(api, "99", "pkg", Path(tmp))
+            self.assertNotIsInstance(
+                caught.exception, delegation.PackageUnavailableError)
+
+    def test_restore_agent_config_removes_untracked_residue(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            subprocess.run(["git", "init", "-q"], cwd=workspace, check=True)
+            subprocess.run(["git", "config", "user.email", "t@example.com"],
+                           cwd=workspace, check=True)
+            subprocess.run(["git", "config", "user.name", "t"],
+                           cwd=workspace, check=True)
+            (workspace / ".claude").mkdir()
+            (workspace / ".claude" / "settings.json").write_text(
+                "{}\n", encoding="utf-8")
+            subprocess.run(["git", "add", "-A"], cwd=workspace, check=True)
+            subprocess.run(["git", "commit", "-qm", "init"],
+                           cwd=workspace, check=True)
+            # Untracked residue the Action leaves next to tracked
+            # config: packaging must not stage it.
+            (workspace / ".claude" / "settings.local.json").write_text(
+                "{}\n", encoding="utf-8")
+            delegation.restore_agent_config(workspace)
+            self.assertTrue(
+                (workspace / ".claude" / "settings.json").exists())
+            self.assertFalse(
+                (workspace / ".claude" / "settings.local.json").exists())
 
 
 if __name__ == "__main__":
