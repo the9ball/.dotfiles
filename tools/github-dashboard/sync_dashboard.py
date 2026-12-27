@@ -20,6 +20,19 @@ passed in through arguments or environment variables:
   --gh-api PATH        GitHub API helper script (env GH_DASHBOARD_GH_API)
   --watch-json PATH    watch ledger JSON (env GH_DASHBOARD_WATCH_JSON)
   --ledger-md PATH     delegation ledger Markdown (env GH_DASHBOARD_LEDGER_MD)
+  --ledger-repo REPO   repository the delegation ledger covers
+                       (env GH_DASHBOARD_LEDGER_REPO;
+                        default: the9ball/.dotfiles). Ledger entries
+                       are keyed by bare number, so they are applied
+                       to this repository only; other repositories
+                       never receive ledger task_id / implementer
+                       assignments for same-numbered issues/PRs.
+  --required-checks S  required CI check names per repository
+                       (env GH_DASHBOARD_REQUIRED_CHECKS), in the
+                       form "owner/repo=name1,name2;owner2/repo2=...".
+                       For a listed repository, CI is undecidable
+                       (None) unless every named check is present
+                       among the head's check-runs.
   --titles-json PATH   chat_id -> chat title JSON
                        (env GH_DASHBOARD_TITLES_JSON;
                         default: chat_titles.json next to the snapshot)
@@ -55,11 +68,19 @@ several review rounds for different heads side by side):
   results, no "未成立", and no unresolved HOLD verdict. (Scenario
   labels such as "〜時HOLD" / "懸念HOLD" in tabletop descriptions
   are not verdicts and do not veto.)
+- Planned or pending wording is not a result: a satisfied
+  statement followed by 予定/見込み does not count, a "CLEAR"
+  followed by 待ち/予定/見込み/予 does not count as a seat, and a
+  HOLD verdict is recognised with a 、/。/待ち continuation as
+  well ("HOLD、修正待ち" vetoes).
 - CI is never read from the body. It comes from the API helper's
   read-only `checks` command (check-runs of the current head SHA):
   CI success only when every run is completed with conclusion
   "success". No check-runs at all means CI unknown, which fails
-  closed to review_wait.
+  closed to review_wait. When required check names are configured
+  for the repository (--required-checks), a head whose check-runs
+  do not include all of them is likewise CI unknown: one unrelated
+  successful run must not stand in for the required jobs.
 """
 import argparse, json, os, re, subprocess, sys, tempfile
 from datetime import datetime, timedelta, timezone
@@ -80,6 +101,8 @@ STALE_DAYS = {"review_wait": 14, "ready_gate": 14,
 GH_API = None
 WATCH_JSON = None
 LEDGER_MD = None
+LEDGER_REPO = "the9ball/.dotfiles"
+REQUIRED_CHECKS = {}
 TITLES_JSON = None
 SNAPSHOT = None
 REPOS = list(DEFAULT_REPOS)
@@ -106,6 +129,15 @@ def configure(argv=None):
                    help="snapshot JSON to write (default: ./snapshot.json)")
     p.add_argument("--repos", default=os.environ.get("GH_DASHBOARD_REPOS"),
                    help="comma-separated target repositories")
+    p.add_argument("--ledger-repo",
+                   default=os.environ.get("GH_DASHBOARD_LEDGER_REPO",
+                                          "the9ball/.dotfiles"),
+                   help="repository the delegation ledger covers; its "
+                        "entries are applied to this repository only")
+    p.add_argument("--required-checks",
+                   default=os.environ.get("GH_DASHBOARD_REQUIRED_CHECKS"),
+                   help="required CI checks per repository, as "
+                        "\"owner/repo=name1,name2;owner2/repo2=name3\"")
     a = p.parse_args(argv)
     missing = [name for name, value in
                (("--gh-api", a.gh_api), ("--watch-json", a.watch_json),
@@ -113,20 +145,27 @@ def configure(argv=None):
     if missing:
         raise RuntimeError("missing required configuration: "
                            + ", ".join(missing))
-    global GH_API, WATCH_JSON, LEDGER_MD, TITLES_JSON, SNAPSHOT, REPOS
+    global GH_API, WATCH_JSON, LEDGER_MD, LEDGER_REPO, REQUIRED_CHECKS
+    global TITLES_JSON, SNAPSHOT, REPOS
     GH_API = a.gh_api
     WATCH_JSON = a.watch_json
     LEDGER_MD = a.ledger_md
+    LEDGER_REPO = a.ledger_repo
     SNAPSHOT = a.snapshot
     TITLES_JSON = a.titles_json or os.path.join(
         os.path.dirname(os.path.abspath(a.snapshot)), "chat_titles.json")
-    if a.repos:
-        # A value with no valid repository name (e.g. "," or " ")
-        # falls back to the defaults instead of targeting nothing:
-        # an empty target set would rewrite the snapshot with zero
-        # cards.
-        REPOS = [r.strip() for r in a.repos.split(",") if r.strip()] \
-            or list(DEFAULT_REPOS)
+    # A value with no valid repository name (e.g. "," or " ") falls
+    # back to the defaults instead of targeting nothing: an empty
+    # target set would rewrite the snapshot with zero cards.
+    parsed = [r.strip() for r in a.repos.split(",") if r.strip()] \
+        if a.repos else []
+    REPOS = parsed or list(DEFAULT_REPOS)
+    REQUIRED_CHECKS = {}
+    for entry in (a.required_checks or "").split(";"):
+        repo, sep, names = entry.partition("=")
+        if sep and repo.strip():
+            REQUIRED_CHECKS[repo.strip()] = {
+                n.strip() for n in names.split(",") if n.strip()}
 
 
 def gh(*args):
@@ -257,7 +296,13 @@ def ci_status(repo, head_sha):
     if key in _checks_cache:
         return _checks_cache[key]
     runs = gh("checks", repo, head_sha)["check_runs"]
-    if not runs:
+    required = REQUIRED_CHECKS.get(repo) or set()
+    if required and not required.issubset(
+            {r.get("name") for r in runs}):
+        # A required job has not reported for this head: whatever
+        # else succeeded cannot stand in for it, so CI is unknown.
+        result = None
+    elif not runs:
         result = None
     elif all(r.get("status") == "completed"
              and r.get("conclusion") == "success" for r in runs):
@@ -271,28 +316,35 @@ def ci_status(repo, head_sha):
 
 
 # A HOLD verdict as recorded for a review seat ("Muse HOLD P2x4",
-# "HOLD（...）", "結果はHOLDでした"). Scenario labels in tabletop
-# descriptions ("変更時HOLD", "懸念HOLD", "不成立時HOLD") are compound
-# nouns ending in HOLD, not verdicts, and must not veto: PR #502's
-# region only mentions HOLD in that descriptive form.
+# "HOLD（...）", "結果はHOLDでした", "HOLD、修正待ち"). Scenario
+# labels in tabletop descriptions ("変更時HOLD", "懸念HOLD",
+# "不成立時HOLD") are compound nouns ending in HOLD, not verdicts,
+# and must not veto: PR #502's region only mentions HOLD in that
+# descriptive form.
 HOLD_VERDICT_RE = re.compile(
     r"(?:^|[\s:：・、。(（はが])HOLD\s*"
-    r"(?:[（(]|P\d|×|でした|です|相当|のみ|—|-|$)", re.M)
+    r"(?:[（(]|P\d|×|でした|です|相当|のみ|、|。|待ち|—|-|$)", re.M)
 
 
 def has_unresolved_hold(region):
     return bool(HOLD_VERDICT_RE.search(region))
 
 
+# A satisfied statement must be a result, not a plan: 成立/PASS
+# immediately followed by 予定/見込み ("成立予定") does not count.
 SATISFIED_RES = [
-    re.compile(r"Ready check[:：]?\s*成立"),
-    re.compile(r"Ready判定[:：]?\s*PASS"),
+    re.compile(r"Ready check[:：]?\s*成立(?![予見])"),
+    re.compile(r"Ready判定[:：]?\s*PASS(?![予見])"),
     re.compile(r"[Rr]eady check satisfied"),
-    re.compile(r"[Rr]eady check[:：]?\s*PASS"),
+    re.compile(r"[Rr]eady check[:：]?\s*PASS(?![予見])"),
     # Prose form: "ready check: 両席が現行 head で CLEAR し、CI も
     # success のため成立" (statement and 成立 in one sentence).
-    re.compile(r"[Rr]eady check[^\n]{0,80}(?<!未)成立"),
+    re.compile(r"[Rr]eady check[^\n]{0,80}(?<!未)成立(?![予見])"),
 ]
+# A seat result counts only as a verdict: "CLEAR待ち" (waiting for
+# a review) and "CLEAR予定" (planned) mention CLEAR without being
+# one, so a plain substring count overcounts seats.
+CLEAR_VERDICT_RE = re.compile(r"CLEAR(?![待ち予見込])")
 TARGET_HEAD_RE = re.compile(r"対象[^\n]{0,12}head|head\s*[:：]", re.I)
 SHA_TOKEN_RE = re.compile(r"(?<![0-9a-f])([0-9a-f]{7,40})(?![0-9a-f])")
 
@@ -338,7 +390,7 @@ def parse_ready(body, head_sha, ci):
         return "review_wait", "レビュー待ち: ready check未成立（未解消のHOLD表記あり）"
     if not any(r.search(target) for r in SATISFIED_RES):
         return "review_wait", "レビュー待ち: ready check未成立"
-    if target.count("CLEAR") < 2:
+    if len(CLEAR_VERDICT_RE.findall(target)) < 2:
         return "review_wait", "レビュー待ち: ready check未成立（CLEAR席不足）"
     if ci is None:
         return "review_wait", "判定不能: CI不明（現行headのcheck-runsなし）"
@@ -368,6 +420,7 @@ def repo_cards(repo, watch, by_pr, by_issue, titles, now):
 
     issue_by_num = {i["number"]: i for i in issues}
     cards = []
+    drafts = []
 
     # Resolve Issue<->PR relations globally (within this repository)
     # before building cards.
@@ -516,18 +569,8 @@ def repo_cards(repo, watch, by_pr, by_issue, titles, now):
             else:
                 card["waiting_on"] = "unknown"
                 card["waiting_label"] = "実装中（担当不明）"
-        finish_card(card, items, col)
-        # Shared Refs chips (display only). Appended after
-        # finish_card so they cannot affect the representative item:
-        # column, last_updated_at, stale, waiting and the management
-        # chat are all decided by the primary items alone.
-        for n in sorted(shared_refs.get(pr["number"], [])):
-            iss = issue_by_num[n]
-            items.append({"kind": "issue", "number": n,
-                          "title": iss["title"], "url": iss["url"],
-                          "state_label": "open", "link": "refs",
-                          "ci": None, "updated_at": iss["updated_at"],
-                          "_rank": RANK[col], "_shared": True})
+        drafts.append({"card": card, "items": items, "col": col,
+                       "shared": sorted(shared_refs.get(pr["number"], []))})
 
     # Issue-anchored cards for the rest.
     for iss in sorted(issues, key=lambda i: i["number"]):
@@ -548,7 +591,55 @@ def repo_cards(repo, watch, by_pr, by_issue, titles, now):
         else:
             card["waiting_on"] = "unknown"
             card["waiting_label"] = "未着手" if col == "not_started" else "担当不明"
+        drafts.append({"card": card, "items": items, "col": col,
+                       "shared": []})
+
+    # The board's unit is the task: drafts that share a task_id are
+    # merged into one card. Items are combined (deduplicated), and
+    # the title, waiting and ready_detail follow the least
+    # progressed draft, whose column the merged card takes, so one
+    # task never shows as two cards at different stages (nor counts
+    # twice in the summary).
+    finals, by_task = [], {}
+    for d in drafts:
+        task_id = d["card"]["task_id"]
+        if not task_id:
+            finals.append(d)
+            continue
+        base = by_task.get(task_id)
+        if base is None:
+            by_task[task_id] = d
+            finals.append(d)
+            continue
+        have = {(i["kind"], i["number"]) for i in base["items"]}
+        for it in d["items"]:
+            if (it["kind"], it["number"]) not in have:
+                base["items"].append(it)
+                have.add((it["kind"], it["number"]))
+        base["shared"] = sorted(set(base["shared"]) | set(d["shared"]))
+        if RANK[d["col"]] < RANK[base["col"]]:
+            base["col"] = d["col"]
+            base["card"]["title"] = d["card"]["title"]
+            base["card"]["waiting_on"] = d["card"]["waiting_on"]
+            base["card"]["waiting_label"] = d["card"]["waiting_label"]
+            base["card"]["ready_detail"] = d["card"]["ready_detail"]
+    for d in finals:
+        card, items, col = d["card"], d["items"], d["col"]
         finish_card(card, items, col)
+        # Shared Refs chips (display only). Appended after
+        # finish_card so they cannot affect the representative item:
+        # column, last_updated_at, stale, waiting and the management
+        # chat are all decided by the primary items alone.
+        primary = {i["number"] for i in items if i["kind"] == "issue"}
+        for n in d["shared"]:
+            if n in primary:
+                continue
+            iss = issue_by_num[n]
+            items.append({"kind": "issue", "number": n,
+                          "title": iss["title"], "url": iss["url"],
+                          "state_label": "open", "link": "refs",
+                          "ci": None, "updated_at": iss["updated_at"],
+                          "_rank": RANK[col], "_shared": True})
 
     for card in cards:
         # Primary items keep their usual order (PR first, then by
@@ -579,10 +670,17 @@ def main():
 
     # Fetch and build per repository. Any failure raises before the
     # snapshot is touched, so a partial multi-repo snapshot is never
-    # written.
+    # written. The delegation ledger is applied to its own repository
+    # only: its keys are bare numbers, so applying it elsewhere would
+    # misassign task_id and implementer to same-numbered issues/PRs
+    # of other repositories.
     cards = []
     for repo in REPOS:
-        cards.extend(repo_cards(repo, watch, by_pr, by_issue, titles, now))
+        if repo == LEDGER_REPO:
+            cards.extend(repo_cards(repo, watch, by_pr, by_issue,
+                                    titles, now))
+        else:
+            cards.extend(repo_cards(repo, watch, {}, {}, titles, now))
 
     by_repo = {}
     for repo in REPOS:

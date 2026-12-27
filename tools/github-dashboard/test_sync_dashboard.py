@@ -85,6 +85,37 @@ class ParseReadyTest(unittest.TestCase):
             state, _ = sd.parse_ready(body_a(), HEAD_A, ci)
             self.assertEqual(state, "review_wait", f"ci={ci}")
 
+    def test_clear_waiting_is_not_a_seat(self):
+        # "CLEAR待ち" mentions CLEAR without being a seat result;
+        # counting raw substrings would invent the second seat.
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                "- Muse 独立レビュー: CLEAR\n"
+                "- Dot 独立レビュー: 2席目のCLEAR待ち\n"
+                "- ready check: 成立\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_hold_with_comma_continuation_vetoes(self):
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                "- Muse 独立レビュー: CLEAR\n"
+                "- Claude レビュー: CLEAR\n"
+                "- Dot 独立レビュー: HOLD、修正待ち\n"
+                "- ready check: 成立\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_planned_results_do_not_count(self):
+        # 成立予定 / CLEAR予定 are plans, not results.
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                "- Muse 独立レビュー: CLEAR予定\n"
+                "- Dot 独立レビュー: CLEAR予定\n"
+                "- ready check: 成立予定\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
 
 class CiStatusTest(unittest.TestCase):
     def setUp(self):
@@ -113,6 +144,24 @@ class CiStatusTest(unittest.TestCase):
     def test_pending_is_incomplete(self):
         self.runs = [{"status": "in_progress", "conclusion": None}]
         self.assertEqual(sd.ci_status(REPO, HEAD_A), "未完了")
+
+    def test_required_checks_missing_is_unknown(self):
+        saved = sd.REQUIRED_CHECKS
+        sd.REQUIRED_CHECKS = {REPO: {"ci-required", "syntax-and-secrets"}}
+        try:
+            # One unrelated success must not stand in for the
+            # required jobs that have not reported.
+            self.runs = [{"name": "unrelated", "status": "completed",
+                          "conclusion": "success"}]
+            self.assertIsNone(sd.ci_status(REPO, HEAD_A))
+            sd._checks_cache.clear()
+            self.runs = [{"name": n, "status": "completed",
+                          "conclusion": "success"}
+                         for n in ("ci-required", "syntax-and-secrets",
+                                   "extra")]
+            self.assertEqual(sd.ci_status(REPO, HEAD_A), "成功")
+        finally:
+            sd.REQUIRED_CHECKS = saved
 
 
 class ExtractRefsTest(unittest.TestCase):
@@ -358,13 +407,19 @@ class StaleBoundaryTest(unittest.TestCase):
     def setUp(self):
         sd._checks_cache.clear()
         self.orig_gh = sd.gh
+        self.prs = []
+        self.issues = []
 
         def stub(*args):
             if args[0] == "pr-list":
-                return {"status": 200, "pulls": [], "truncated": False}
+                return {"status": 200, "pulls": self.prs,
+                        "truncated": False}
             if args[0] == "issue-list":
                 return {"status": 200, "issues": self.issues,
                         "truncated": False}
+            if args[0] == "checks":
+                return {"status": 200, "check_runs": [
+                    {"status": "completed", "conclusion": "success"}]}
             raise AssertionError(args)
         sd.gh = stub
         # 2026-01-02 00:00 JST == 2026-01-01T15:00:00Z.
@@ -382,6 +437,147 @@ class StaleBoundaryTest(unittest.TestCase):
         self.issues = [make_issue(1, updated="2025-12-02T00:00:00Z")]
         cards = sd.repo_cards(REPO, {}, {}, {}, {}, self.now)
         self.assertTrue(cards[0]["stale"])
+
+    def test_review_wait_threshold_is_14_days(self):
+        # A non-draft PR without a ready-check section is
+        # review_wait, which goes stale past 14 days.
+        self.prs = [make_pr(20, body="",
+                            updated="2025-12-19T00:00:00Z")]
+        cards = sd.repo_cards(REPO, {}, {}, {}, {}, self.now)
+        self.assertEqual(cards[0]["column"], "review_wait")
+        self.assertFalse(cards[0]["stale"])
+        self.prs = [make_pr(20, body="",
+                            updated="2025-12-18T00:00:00Z")]
+        cards = sd.repo_cards(REPO, {}, {}, {}, {}, self.now)
+        self.assertTrue(cards[0]["stale"])
+
+
+class TaskMergeTest(unittest.TestCase):
+    def setUp(self):
+        sd._checks_cache.clear()
+        self.orig_gh = sd.gh
+
+        def stub(*args):
+            if args[0] == "pr-list":
+                return {"status": 200, "pulls": self.prs,
+                        "truncated": False}
+            if args[0] == "issue-list":
+                return {"status": 200, "issues": self.issues,
+                        "truncated": False}
+            if args[0] == "checks":
+                return {"status": 200, "check_runs": [
+                    {"status": "completed", "conclusion": "success"}]}
+            raise AssertionError(args)
+        sd.gh = stub
+        self.now = datetime(2026, 1, 2, tzinfo=sd.JST)
+        self.prs = []
+        self.issues = []
+
+    def tearDown(self):
+        sd.gh = self.orig_gh
+        sd._checks_cache.clear()
+
+    def test_same_task_prs_merge_to_least_progressed(self):
+        led = {"task_id": "TASK-EXAMPLE-1", "implementer": "dot",
+               "impl_label": "Dot"}
+        self.prs = [make_pr(10, draft=True),
+                    make_pr(11, body=body_a())]
+        cards = sd.repo_cards(REPO, {}, {10: led, 11: led}, {}, {},
+                              self.now)
+        self.assertEqual(len(cards), 1)
+        card = cards[0]
+        self.assertEqual(card["task_id"], "TASK-EXAMPLE-1")
+        # The Draft (least progressed) decides the column.
+        self.assertEqual(card["column"], "in_progress")
+        self.assertEqual(
+            {i["number"] for i in card["items"] if i["kind"] == "pr"},
+            {10, 11})
+
+    def test_pr_and_standalone_issue_with_same_task_merge(self):
+        led = {"task_id": "TASK-EXAMPLE-2", "implementer": "claude",
+               "impl_label": "Claude"}
+        self.issues = [make_issue(3)]
+        self.prs = [make_pr(10, draft=True)]
+        cards = sd.repo_cards(REPO, {}, {10: led}, {3: led}, {},
+                              self.now)
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(
+            {(i["kind"], i["number"]) for i in cards[0]["items"]},
+            {("pr", 10), ("issue", 3)})
+
+    def test_different_tasks_stay_separate(self):
+        self.prs = [make_pr(10, draft=True), make_pr(11, draft=True)]
+        cards = sd.repo_cards(
+            REPO, {},
+            {10: {"task_id": "TASK-A", "implementer": None,
+                  "impl_label": None},
+             11: {"task_id": "TASK-B", "implementer": None,
+                  "impl_label": None}},
+            {}, {}, self.now)
+        self.assertEqual(len(cards), 2)
+
+
+class LedgerScopeTest(unittest.TestCase):
+    """The delegation ledger applies to its own repository only."""
+
+    def setUp(self):
+        sd._checks_cache.clear()
+        self.orig_gh = sd.gh
+        self.saved = (sd.GH_API, sd.WATCH_JSON, sd.LEDGER_MD,
+                      sd.TITLES_JSON, sd.SNAPSHOT, list(sd.REPOS),
+                      sd.LEDGER_REPO, dict(sd.REQUIRED_CHECKS))
+        self.tmp = tempfile.TemporaryDirectory()
+        base = self.tmp.name
+        self.watch = os.path.join(base, "watch.json")
+        self.ledger = os.path.join(base, "ledger.md")
+        self.snapshot = os.path.join(base, "snapshot.json")
+        with open(self.watch, "w", encoding="utf-8") as f:
+            json.dump({"watches": []}, f)
+        with open(self.ledger, "w", encoding="utf-8") as f:
+            f.write("| #1 | TASK-EXAMPLE-9 | Dot | ユーザー | 進行中 |\n")
+
+        def stub(*args):
+            if args[0] == "pr-list":
+                return {"status": 200, "pulls": [make_pr(1, draft=True)],
+                        "truncated": False}
+            if args[0] == "issue-list":
+                return {"status": 200, "issues": [], "truncated": False}
+            if args[0] == "checks":
+                return {"status": 200, "check_runs": [
+                    {"status": "completed", "conclusion": "success"}]}
+            raise AssertionError(args)
+        sd.gh = stub
+        self.orig_argv = sys.argv
+        sys.argv = ["sync_dashboard.py", "--gh-api", "dummy",
+                    "--watch-json", self.watch,
+                    "--ledger-md", self.ledger,
+                    "--snapshot", self.snapshot,
+                    "--repos", "example/widgets,example/other",
+                    "--ledger-repo", "example/widgets"]
+
+    def tearDown(self):
+        sd.gh = self.orig_gh
+        sys.argv = self.orig_argv
+        (sd.GH_API, sd.WATCH_JSON, sd.LEDGER_MD,
+         sd.TITLES_JSON, sd.SNAPSHOT, repos,
+         sd.LEDGER_REPO, sd.REQUIRED_CHECKS) = self.saved
+        sd.REPOS = repos
+        sd._checks_cache.clear()
+        self.tmp.cleanup()
+
+    def test_same_number_in_other_repo_gets_no_assignment(self):
+        with redirect_stdout(io.StringIO()):
+            sd.main()
+        with open(self.snapshot, encoding="utf-8") as f:
+            data = json.load(f)
+        by_repo = {c["repo"]: c for c in data["cards"]}
+        self.assertEqual(by_repo["example/widgets"]["task_id"],
+                         "TASK-EXAMPLE-9")
+        # PR #1 also exists in example/other, but the ledger row is
+        # for example/widgets: no task/implementer may leak across.
+        self.assertIsNone(by_repo["example/other"]["task_id"])
+        self.assertEqual(by_repo["example/other"]["waiting_on"],
+                         "unknown")
 
 
 if __name__ == "__main__":
