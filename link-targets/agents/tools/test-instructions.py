@@ -1521,6 +1521,7 @@ class InstructionTests(unittest.TestCase):
             "confirm that required CI runs on that head",
             "a base change alone does not start it and it does not run while the PR base is an upstream branch",
             "keep the PR Draft until required CI has run on that head",
+            "Fix the actual comparison anew and obtain the required formal reviews, verification and ready check",
             "it does not run while a downstream PR's base is an upstream branch",
             "expected CI runs for a stacked PR are counted from the retarget",
             "synchronization pushed after any such retarget", "recompute and pin the same comparison fields",
