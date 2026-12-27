@@ -2119,13 +2119,22 @@ class HoldFix10Tests(unittest.TestCase):
         self.assertFalse(delegation.head_ci_succeeded(
             api, 500, HEAD, "claude/issue-488-review-seats"))
 
-    def test_newer_in_progress_head_ci_run_does_not_block(self):
+    def test_newer_in_progress_head_ci_run_blocks(self):
         api = self.head_api(
             [self.head_run(43, "in_progress"),
              self.head_run(40, "completed", "success")],
             {40: [{"id": 41, "name": "ci-required", "head_sha": HEAD,
                    "status": "completed", "conclusion": "success"}]})
-        self.assertTrue(delegation.head_ci_succeeded(
+        self.assertFalse(delegation.head_ci_succeeded(
+            api, 500, HEAD, "claude/issue-488-review-seats"))
+
+    def test_newer_queued_head_ci_run_blocks(self):
+        api = self.head_api(
+            [self.head_run(43, "queued"),
+             self.head_run(40, "completed", "success")],
+            {40: [{"id": 41, "name": "ci-required", "head_sha": HEAD,
+                   "status": "completed", "conclusion": "success"}]})
+        self.assertFalse(delegation.head_ci_succeeded(
             api, 500, HEAD, "claude/issue-488-review-seats"))
 
     def test_latest_head_ci_success_still_requires_ci_required_job(self):

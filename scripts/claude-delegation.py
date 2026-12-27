@@ -1746,13 +1746,18 @@ def head_ci_succeeded(api, pr_number, head_sha, head_ref):
     gate requires; the master-bound dispatched proof is the other,
     and neither substitutes for the other. The runs list is newest
     first; the verdict comes from the latest completed run bound
-    to this PR (pull_requests), this branch, and the exact head,
-    mirroring dispatched_ci_succeeded: a newer completed failure
-    overrides an older success, and a newer still-in-progress run
-    does not block, because it revalidates the identical head. The
-    deciding run must be completed with success, and its
-    ci-required job must have succeeded on the head SHA. Runs
-    GitHub created for a GITHUB_TOKEN-created PR sit awaiting
+    to this PR (pull_requests), this branch, and the exact head.
+    A newer completed failure overrides an older success, and a
+    newer not-yet-completed run blocks: while the latest bound run
+    is still queued or in progress, the head has no settled CI
+    verdict, so an older success is not accepted as the current
+    proof even though it remains in the Actions history as a
+    record. (dispatched_ci_succeeded deliberately differs: its
+    in-progress run revalidates the identical master merge result,
+    while a head run's revalidation is exactly what this proof is
+    waiting on.) The deciding run must be completed with success,
+    and its ci-required job must have succeeded on the head SHA.
+    Runs GitHub created for a GITHUB_TOKEN-created PR sit awaiting
     approval until an owner approves them; until one completes
     successfully this returns False.
     """
@@ -1769,7 +1774,7 @@ def head_ci_succeeded(api, pr_number, head_sha, head_ref):
                    for item in run.get("pull_requests", [])):
             continue
         if run.get("status") != "completed":
-            continue
+            return False
         if run.get("conclusion") != "success":
             return False
         jobs = api.get_list(
