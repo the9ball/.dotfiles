@@ -114,3 +114,10 @@ repos:
         stages: [manual]
         pass_filenames: false
         files: '^(tools/token-meter/|\.pre-commit-config\.yaml$)'
+      - id: pr-watch-tests
+        name: Pull request watch unit tests
+        language: system
+        entry: sh -c 'cd tools/pr-watch && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s . -p "test_*.py"'
+        stages: [manual]
+        pass_filenames: false
+        files: '^(tools/pr-watch/|\.pre-commit-config\.yaml$)'
