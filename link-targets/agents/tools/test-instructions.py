@@ -1399,6 +1399,12 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("Never treat the prior ready check, user acceptance or final gate as current", orchestration)
         repository = VALIDATOR.read_source(root, "AGENTS.md")
         self.assertIn("同 Skill の限定再レビュー適格条件を満たす狭い修正", repository)
+        self.assertIn("`plan_result_review_backend: model-diverse` を、このリポジトリの計画・結果レビューに適用する", repository)
+        for case in ("Plan/result selector fills only its seats", "Plan/result selector absent or unverifiable", "Self-declared reviewer identity", "Qualified alternative when Codex is unavailable", "Early Draft deferred seats with selectors", "Result review without a target repository"):
+            self.assertIn(f"| {case} |", transitions)
+        standing = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/external-operation-authorization/tests/standing-authorization.md")
+        for case in ("Candidate-only plan/result selector", "Verified plan/result selector grants no operation authority"):
+            self.assertIn(f"| {case} |", standing)
         guide = VALIDATOR.read_source(root, "web-agents/chatgpt/guides/orchestrator.md")
         self.assertIn("The user's rejection requires full ordinary rereview", guide)
         self.assertIn("append corrections as new commits and record autosquash as `SKIPPED` with that reason, and recommend squash at merge, unless explicitly instructed otherwise.", order)
@@ -1875,7 +1881,31 @@ class InstructionTests(unittest.TestCase):
             'Seek any needed user decision under "Approved scope and duplicate approval".',
             lifecycle,
         )
+        self.assertIn("### Qualified independent review", lifecycle)
+        for clause in (
+            "supported only by the reviewer's self-description does not count",
+            "did not participate in the implementation",
+            "began in a fresh context",
+            "The target is fixed",
+            "range actually read",
+            "and for the other reviewer under the shared `AGENTS.md` \"User-requested reviews\"",
+            "a reviewer named by a separate contract or by the user to fill such a seat",
+            "an independent Advisor review must begin in a fresh read-only context",
+            "Other Advisor assessment modes keep their own independence and evidence requirements",
+            "Work without a target repository is outside this selector",
+            "This selector applies only to tasks that begin after the change introducing or altering this declaration merges",
+            "Work already in progress at that merge, including an open pull request, completes its reviews and readiness determination under the rules previously in effect for it",
+            "Plan and result reviews default to independent Advisor and Codex reviews. Where a target repository has a verified `plan_result_review_backend: model-diverse` declaration, the plan or result seat may instead be filled by a qualified independent reviewer under [Repository opt-in for plan and result reviewers](#repository-opt-in-for-plan-and-result-reviewers).",
+        ):
+            self.assertIn(clause, lifecycle)
+        self.assertIn("different model family than its own", kernel)
+        self.assertIn("If the user named the reviewer explicitly, do not substitute", kernel)
+        self.assertIn("state in the result that a substitute was used and why", kernel)
+        self.assertIn("The other review counts under this section only when the evidence and record conditions of \"Qualified independent review\"", kernel)
+        self.assertIn("This section is not a review gate", kernel)
+        self.assertIn("for a missing login, the applicable invocation Skill governs the launch", kernel)
         planning = texts[f"{VALIDATOR.SKILLS}/implementation-planning/SKILL.md"]
+        self.assertIn("where the target repository has a verified plan/result selector, the plan seat may instead be filled by a qualified independent reviewer under `execution-lifecycle-gate`'s Review contract", planning)
         self.assertIn('When plan approval is omitted under `execution-lifecycle-gate` "Approved scope and duplicate approval", the task delegation authorizes the later reviews.', planning)
         self.assertIn('Do not list an item whose only approval need is design approval that the approved scope covers under `execution-lifecycle-gate` "Approved scope and duplicate approval". Keep operations that need permission unless an existing operation authorization covers them.', planning)
         orchestrator = VALIDATOR.read_source(root, "web-agents/chatgpt/guides/orchestrator.md")
@@ -1894,7 +1924,7 @@ class InstructionTests(unittest.TestCase):
             "Editing a tracked file that directly controls runtime permissions, such as a host permission settings file, counts as changing settings.",
             'Design approval does not supply it, and a candidate rule authorizes nothing under `external-operation-authorization` "Policy provenance".',
             'Approved scope does not supply the file-change approvals required by the shared `AGENTS.md` "Scope confirmation before file changes" for files outside the project, pre-session untracked files, or files with uncommitted changes not added in the session, unless the user\'s approval expressly lists those paths and meets that section\'s requirements.',
-            "Review gates, including plan review, Advisor and Codex reviews, the selected user review, and the gate verdict, stay in force.",
+            "Review gates, including plan review, Advisor reviews and the independent reviews required by the applicable review contract, the selected user review, and the gate verdict, stay in force.",
             'This rule does not relax explicit-instruction requirements for operations, including the exceptions under "Standing task authorization", modifications of reviewed records, and modifications after formal adoption or release.',
             "Always run the plan review. Request plan approval only when the plan needs an additional user decision: design beyond the approved scope or of unclear coverage, an unresolved premise decision, a `REQUIRES_USER_DECISION` or `BLOCKED` plan-review result, a finding ineligible for deferral, a lighter plan or result review, a plan specification that sets `user_review` or `review_level` below its applicable default when neither an explicit user instruction nor a goal contract sets that review setting, or an appointment, worktree, or operation that existing approvals, delegation, and authorizations do not cover.",
             "Otherwise omit plan approval, record in the ledger the approved scope, delegation, and authorizations that cover the plan, and share the plan as a progress record.",
