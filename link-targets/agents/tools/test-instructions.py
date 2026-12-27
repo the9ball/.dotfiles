@@ -1446,9 +1446,13 @@ class InstructionTests(unittest.TestCase):
             "A redesignation by the recipient itself is void.",
             "the reviewer that issued the `HOLD` never restores Ready.",
             "this designation does not make it an eligible independent merge executor for that PR.",
+            "Record the designation in the delegation record when delegating, and in the PR body when the PR is created, or when delegating if the PR already exists.",
+            "Record the ordering party's delegated scope and the recipient's own authorization ceiling separately in the delegation record",
+            "After transitioning, read back the PR state and head.",
+            "If any verified item does not hold or has changed, do not mark ready",
         ):
             self.assertIn(clause, order)
-        for case in ("Reviewer already returned PR to Draft", "Submitter adopted non-HOLD correction", "Externally delegated Ready transition", "Externally delegated Ready verification", "Designated actor limits and unknown ceiling", "Externally delegated Ready restoration and gates", "Post-Ready limited correction", "Unchanged-head minor deferral", "Cumulative limited correction", "Limited correction identities and coverage", "Limited correction merge safeguards", "Limited correction pending or rejected", "Governing candidate exclusion"):
+        for case in ("Reviewer already returned PR to Draft", "Submitter adopted non-HOLD correction", "Externally delegated Ready transition", "Externally delegated creation under a Ready default", "Externally delegated Ready verification", "Designated actor limits and unknown ceiling", "Externally delegated Ready restoration and gates", "Post-Ready limited correction", "Unchanged-head minor deferral", "Cumulative limited correction", "Limited correction identities and coverage", "Limited correction merge safeguards", "Limited correction pending or rejected", "Governing candidate exclusion"):
             self.assertIn(f"| {case} |", transitions)
         orchestration = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/codex-orchestration/SKILL.md")
         self.assertIn("Use the eligible Post-Ready limited rereview route for review scope only", orchestration)
