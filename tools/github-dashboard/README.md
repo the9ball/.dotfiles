@@ -3,8 +3,8 @@
 対象リポジトリの open な Issue/PR を GitHub API で読み取り、監視台帳（担当チャットへの振り分け）と委任台帳（task_id・実装担当）を結合して、看板スペース表示用の `snapshot.json` を生成するスクリプトです。画面側の設計は [ui-design.md](ui-design.md) を参照してください。
 
 1. 取得: API ヘルパーの読み取り専用コマンド（`pr-list`、`issue-list`、`checks`）で、対象リポジトリの open な Issue/PR と現行 head の check-runs を取得します。
-2. 結合: Issue と PR の関係（Closes / Refs）をリポジトリごとに解決し、task 単位のカードにまとめます（同じ task_id の PR・Issue は1枚にまとめ、列は最も進んでいない構成要素に従います）。監視台帳から管理スレッド（chat_id）を、委任台帳から task_id と実装担当を引きます。委任台帳のキーは番号だけなので、誤割当を避けるため、台帳は `--ledger-repo` のリポジトリにだけ適用します。
-   - CI の判定は、`--required-checks` で必須チェック名を設定したリポジトリでのみ「成功」になり得ます。必須チェックが1つでも欠けていたり、対象 head の check-runs に失敗等が混ざっていたりすれば「成功」にはしません。必須チェック名を設定していないリポジトリでは、無関係なチェックの成功と区別できないため、常に「不明」として扱います（Ready・最終ゲート待ちには進みません）。
+2. 結合: Issue と PR の関係（Closes / Refs）をリポジトリごとに解決し、task 単位のカードにまとめます（同じ task_id の PR・Issue は1枚にまとめ、列は最も進んでいない構成要素に従います）。監視台帳から管理スレッド（chat_id）を、委任台帳から task_id と実装担当を引きます。委任台帳のキーは番号だけなので、誤割当を避けるため、台帳は `--ledger-repo` のリポジトリにだけ適用します。台帳に記録がない PR については、PR 本文の明示の宣言行（`task_id:` と `実装担当:`）を補完として読みます（台帳が正本で優先します）。
+   - CI の判定は、`--required-checks` で必須チェック名を設定したリポジトリでのみ「成功」になり得ます。必須チェックが1つでも欠けていたり、対象 head の check-runs に失敗等が混ざっていたり、check-runs の取得が打ち切られていたりすれば「成功」にはしません。必須でないチェックの skipped / neutral は成功を妨げません（必須チェックの skipped は未完了扱いです）。必須チェック名を設定していないリポジトリでは、無関係なチェックの成功と区別できないため、常に「不明」として扱います（Ready・最終ゲート待ちには進みません）。
 3. 判定: カードの列（未着手／実装中／レビュー待ち／Ready・最終ゲート待ち）は、Draft かどうかと PR 本文の ready check 記録（現行 head を対象とする最新セクションのみを評価）と CI 実測から決めます。判定できない場合は楽観側に倒さずレビュー待ちにします。
 4. 出力: 前回と内容が変わった場合だけ、snapshot を原子的に書き換えます。変化がなければ何もしません。
 
@@ -22,11 +22,11 @@
 | `--gh-api` | `GH_DASHBOARD_GH_API` | API ヘルパーのパス | 必須 |
 | `--watch-json` | `GH_DASHBOARD_WATCH_JSON` | 監視台帳 JSON のパス | 必須 |
 | `--ledger-md` | `GH_DASHBOARD_LEDGER_MD` | 委任台帳 Markdown のパス | 必須 |
-| `--ledger-repo` | `GH_DASHBOARD_LEDGER_REPO` | 委任台帳が対象とするリポジトリ。省略時は `the9ball/.dotfiles` | 任意 |
+| `--ledger-repo` | `GH_DASHBOARD_LEDGER_REPO` | 委任台帳が対象とするリポジトリ | 必須 |
 | `--required-checks` | `GH_DASHBOARD_REQUIRED_CHECKS` | リポジトリごとの必須 CI チェック名。`owner/repo=name1,name2;owner2/repo2=name3` 形式。設定していないリポジトリの CI は常に「不明」になるため、Ready・最終ゲート待ちの判定が要るリポジトリには必須 | 任意 |
 | `--titles-json` | `GH_DASHBOARD_TITLES_JSON` | chat_id → チャット名の JSON。省略時は snapshot と同じ場所の `chat_titles.json` | 任意 |
 | `--snapshot` | `GH_DASHBOARD_SNAPSHOT` | 出力先 snapshot。省略時は `./snapshot.json` | 任意 |
-| `--repos` | `GH_DASHBOARD_REPOS` | 対象リポジトリ（カンマ区切り）。省略時はスクリプト内の `DEFAULT_REPOS` | 任意 |
+| `--repos` | `GH_DASHBOARD_REPOS` | 対象リポジトリ（カンマ区切り）。既定値へリポジトリ名を埋め込まないため必須 | 必須 |
 
 入力ファイルの形式:
 
@@ -41,6 +41,8 @@ python3 tools/github-dashboard/sync_dashboard.py \
   --gh-api /path/to/gh_api.py \
   --watch-json /path/to/github-watch.json \
   --ledger-md /path/to/delegation-ledger.md \
+  --ledger-repo owner/repo \
+  --repos owner/repo,owner/other \
   --snapshot /path/to/snapshot.json
 ```
 

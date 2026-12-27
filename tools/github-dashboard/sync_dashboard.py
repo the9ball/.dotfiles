@@ -21,12 +21,12 @@ passed in through arguments or environment variables:
   --watch-json PATH    watch ledger JSON (env GH_DASHBOARD_WATCH_JSON)
   --ledger-md PATH     delegation ledger Markdown (env GH_DASHBOARD_LEDGER_MD)
   --ledger-repo REPO   repository the delegation ledger covers
-                       (env GH_DASHBOARD_LEDGER_REPO;
-                        default: the9ball/.dotfiles). Ledger entries
-                       are keyed by bare number, so they are applied
-                       to this repository only; other repositories
-                       never receive ledger task_id / implementer
-                       assignments for same-numbered issues/PRs.
+                       (env GH_DASHBOARD_LEDGER_REPO; required).
+                       Ledger entries are keyed by bare number, so
+                       they are applied to this repository only;
+                       other repositories never receive ledger
+                       task_id / implementer assignments for
+                       same-numbered issues/PRs.
   --required-checks S  required CI check names per repository
                        (env GH_DASHBOARD_REQUIRED_CHECKS), in the
                        form "owner/repo=name1,name2;owner2/repo2=...".
@@ -39,7 +39,9 @@ passed in through arguments or environment variables:
   --snapshot PATH      snapshot JSON to write (env GH_DASHBOARD_SNAPSHOT;
                         default: ./snapshot.json)
   --repos a/b,c/d      target repositories (env GH_DASHBOARD_REPOS;
-                        default: DEFAULT_REPOS below)
+                        required). No repository name is baked in
+                        as a default: the targets are runtime
+                        configuration, like the paths above.
 
 The API helper must accept the read-only commands `pr-list`,
 `issue-list` and `checks` and answer with a JSON object whose
@@ -54,35 +56,52 @@ several review rounds for different heads side by side):
   starting with "# HISTORICAL" (older bodies keep superseded records).
 - Evaluation is per section: the current block is split at ATX
   heading lines, and only the latest section that targets the
-  current head is evaluated. A section targets a head when the SHA
-  (a shortened prefix is enough) appears on the section's heading
-  line or on an explicit target-head line ("対象 head: ...").
-  CLEARs and HOLDs recorded in sections for older heads belong to
-  superseded review rounds and are ignored. When no section
-  targets the current head, the check is undecidable and fails
-  closed to review_wait.
-- Inside the target section, only lines that belong to the
-  current head are evidence: a line citing a different head SHA
-  (quoted records of a superseded round) is dropped, except the
-  heading and target-head lines that bind the section.
-  Satisfaction requires all of: a satisfied statement ("Ready
-  check: 成立", "Ready判定: PASS", "Ready check satisfied",
-  "Ready check: PASS", or a prose "ready check ... 成立"
-  sentence), "CLEAR" verdicts from at least two distinct review
-  seats (the seats are the two required lineages, Claude and
-  Dot; auxiliary reviews that the operation does not count as
-  seats, such as a Gemini sub-review, never count; two CLEARs
-  attributed to the same seat count once; Codex and Dot are one
-  seat, being the same model lineage; a "両席" line counts as
-  two), no "未成立", no negated CLEAR, and
-  no unresolved HOLD verdict. (Scenario labels such as "〜時HOLD"
-  / "懸念HOLD" in tabletop descriptions are not verdicts and do
-  not veto.)
-- Planned or pending wording is not a result: a satisfied
-  statement followed by 予定/見込み does not count, a "CLEAR"
-  followed by 待ち/予定/見込み/予 does not count as a seat, and a
-  HOLD verdict is recognised with a 、/。/待ち continuation as
-  well ("HOLD、修正待ち" vetoes).
+  current head is evaluated. A section targets a head when the
+  SHA (a shortened prefix is enough) appears on the section's
+  heading line or on a line that names it as a head ("対象 head:
+  ...", "head `...`", "(head `...`)", "Head: ..."). A token made
+  only of digits is never a SHA: comment numbers and run IDs in
+  review records must not make a line look like another head's
+  record. CLEARs and HOLDs recorded in sections for older heads
+  belong to superseded review rounds and are ignored. When no
+  section targets the current head, the check is undecidable and
+  fails closed to review_wait.
+- Inside the target section, only evidence that belongs to the
+  current head counts. Scoping works on two levels: a record
+  block headed by a line citing a different head SHA takes its
+  indented child lines with it (per-head sub-bullets inside one
+  ready check section), and inside a line, sentence fragments
+  citing a different head SHA are dropped while the rest of the
+  line stays (a line can record the current head's verdicts and
+  quote an older head in a later sentence).
+- The check is satisfied when the scoped section records all of:
+  "CLEAR" verdicts from at least two distinct review seats (the
+  seats are the two required lineages, Claude and Dot; auxiliary
+  reviews that the operation does not count as seats, such as a
+  Gemini sub-review, never count; two CLEARs attributed to the
+  same seat count once; Codex and Dot are one seat, being the
+  same model lineage; a "両席" line counts as two unless the
+  text between the phrase and the verdict limits it to one
+  side), no "未成立" / "不成立" / "成立していない", no negated
+  CLEAR, and no unresolved HOLD verdict. (Scenario labels such
+  as "〜時HOLD" / "懸念HOLD" in tabletop descriptions are not
+  verdicts and do not veto. A HOLD that its own sentence
+  attributes to a superseded head and records as resolved —
+  fixed, or CLEAR on the current head — is not unresolved.)
+  The record of satisfaction is either an explicit statement
+  ("Ready check: 成立", "Ready判定: PASS", "Ready check
+  satisfied", "Ready check: PASS", or a prose "ready check ...
+  成立" sentence) or the complete record itself: both seats'
+  CLEARs plus a CI-success statement for the current head in
+  the same section (the CI verdict itself still comes from the
+  API, never from this text).
+- Planned or pending wording is not a result, with or without a
+  space before it: a satisfied statement followed by 予定/見込み
+  does not count, a "CLEAR" followed by 待ち/予定/見込み/予
+  does not count as a seat, and a HOLD verdict is recognised
+  with a 、/。/待ち continuation as well ("HOLD、修正待ち"
+  vetoes). Markdown emphasis ("**HOLD**") does not hide a
+  verdict.
 - CI is never read from the body. It comes from the API helper's
   read-only `checks` command (check-runs of the current head SHA).
   CI success requires required check names configured for the
@@ -90,19 +109,18 @@ several review rounds for different heads side by side):
   include all of them is CI unknown, and a repository with no
   configured names is always CI unknown, because an unrelated
   successful run cannot be told apart from the repository's own
-  jobs. When CI is certifiable, success additionally requires
-  every run completed with conclusion "success". CI unknown fails
-  closed to review_wait.
+  jobs. A truncated check-runs answer (fewer runs than the
+  reported total) is CI unknown as well. When CI is certifiable,
+  success additionally requires every run to be completed with
+  conclusion "success", except that a non-required run may end
+  "skipped" or "neutral" (a permanently skipped auxiliary job
+  must not block every PR); a required check that is skipped
+  or neutral is not a success and leaves CI incomplete. CI
+  unknown fails closed to review_wait.
 """
 import argparse, json, os, re, subprocess, sys, tempfile
 from datetime import datetime, timedelta, timezone
 
-DEFAULT_REPOS = [
-    "the9ball/.dotfiles",
-    "the9ball/investment-profit-space",
-    "the9ball/DesktopCommanderContainer",
-    "the9ball/github-poster-mcp",
-]
 JST = timezone(timedelta(hours=9))
 RANK = {"not_started": 0, "in_progress": 1, "review_wait": 2, "ready_gate": 3}
 STALE_DAYS = {"review_wait": 14, "ready_gate": 14,
@@ -113,11 +131,11 @@ STALE_DAYS = {"review_wait": 14, "ready_gate": 14,
 GH_API = None
 WATCH_JSON = None
 LEDGER_MD = None
-LEDGER_REPO = "the9ball/.dotfiles"
+LEDGER_REPO = None
 REQUIRED_CHECKS = {}
 TITLES_JSON = None
 SNAPSHOT = None
-REPOS = list(DEFAULT_REPOS)
+REPOS = []
 
 
 def configure(argv=None):
@@ -140,20 +158,28 @@ def configure(argv=None):
                                           "snapshot.json"),
                    help="snapshot JSON to write (default: ./snapshot.json)")
     p.add_argument("--repos", default=os.environ.get("GH_DASHBOARD_REPOS"),
-                   help="comma-separated target repositories")
+                   help="comma-separated target repositories (required)")
     p.add_argument("--ledger-repo",
-                   default=os.environ.get("GH_DASHBOARD_LEDGER_REPO",
-                                          "the9ball/.dotfiles"),
+                   default=os.environ.get("GH_DASHBOARD_LEDGER_REPO"),
                    help="repository the delegation ledger covers; its "
-                        "entries are applied to this repository only")
+                        "entries are applied to this repository only "
+                        "(required)")
     p.add_argument("--required-checks",
                    default=os.environ.get("GH_DASHBOARD_REQUIRED_CHECKS"),
                    help="required CI checks per repository, as "
                         "\"owner/repo=name1,name2;owner2/repo2=name3\"")
     a = p.parse_args(argv)
+    # The target repositories and the ledger's repository are
+    # runtime configuration too: no repository name is baked in
+    # as a default (see tools/README.md), so both are required.
+    parsed_repos = [r.strip() for r in a.repos.split(",") if r.strip()] \
+        if a.repos else []
     missing = [name for name, value in
                (("--gh-api", a.gh_api), ("--watch-json", a.watch_json),
-                ("--ledger-md", a.ledger_md)) if not value]
+                ("--ledger-md", a.ledger_md),
+                ("--ledger-repo", a.ledger_repo)) if not value]
+    if not parsed_repos:
+        missing.append("--repos")
     if missing:
         raise RuntimeError("missing required configuration: "
                            + ", ".join(missing))
@@ -166,12 +192,7 @@ def configure(argv=None):
     SNAPSHOT = a.snapshot
     TITLES_JSON = a.titles_json or os.path.join(
         os.path.dirname(os.path.abspath(a.snapshot)), "chat_titles.json")
-    # A value with no valid repository name (e.g. "," or " ") falls
-    # back to the defaults instead of targeting nothing: an empty
-    # target set would rewrite the snapshot with zero cards.
-    parsed = [r.strip() for r in a.repos.split(",") if r.strip()] \
-        if a.repos else []
-    REPOS = parsed or list(DEFAULT_REPOS)
+    REPOS = parsed_repos
     REQUIRED_CHECKS = {}
     for entry in (a.required_checks or "").split(";"):
         repo, sep, names = entry.partition("=")
@@ -240,6 +261,36 @@ def parse_ledger(text):
     return by_pr, by_issue
 
 
+BODY_TASK_RE = re.compile(
+    r"^\s*-?\s*task_id\s*[:：]\s*`?([A-Za-z][A-Za-z0-9-]*)`?",
+    re.M)
+BODY_IMPL_RE = re.compile(
+    r"^\s*-?\s*(?:実装担当|Implementation)\s*[:：]\s*(.+)$", re.M)
+
+
+def parse_body_assignment(body):
+    """task_id / implementer declared in a PR body itself.
+
+    Issue #503 names the delegation ledger and the PR body as the
+    two sources for assignment. The ledger is authoritative and
+    always wins; this reads only the explicit declaration lines
+    ("task_id: ..." and "実装担当: ..." / "Implementation: ...")
+    as a fallback for PRs the ledger does not cover, so an
+    unrecorded PR with a declared task still joins its task card
+    instead of showing as unassigned.
+    """
+    cur = current_block(body or "")
+    task = None
+    m = BODY_TASK_RE.search(cur)
+    if m:
+        task = m.group(1)
+    code, label = None, None
+    mi = BODY_IMPL_RE.search(cur)
+    if mi:
+        code, label = agent_of(mi.group(1))
+    return {"task_id": task, "implementer": code, "impl_label": label}
+
+
 # The optional "owner/repo" prefix is captured so that a reference to
 # another repository's Issue ("Closes other/repo#12") is not mistaken
 # for a reference inside this repository; extract_refs drops those.
@@ -254,10 +305,25 @@ REFS_RE = re.compile(
     r"\brefs?\b\s*:?\s*(?:([\w.-]+/[\w.-]+))?#(\d+)", re.I)
 
 
+ISSUE_URL_RE = re.compile(
+    r"https://github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/(\d+)")
+GH_REF_RE = re.compile(r"\bGH-(\d+)\b")
+
+
 def extract_refs(regex, body, repo):
-    """Issue numbers referenced in body that belong to repo itself."""
+    """Issue numbers referenced in body that belong to repo itself.
+
+    GitHub also closes an Issue for the URL form ("Closes
+    https://github.com/owner/repo/issues/12") and the "GH-12"
+    shorthand, so both are normalised to the "owner/repo#12" /
+    "#12" forms before matching; the cross-repository filter then
+    applies to the URL form exactly as to the prefix form.
+    """
+    body = ISSUE_URL_RE.sub(
+        lambda m: f"{m.group(1)}#{m.group(2)}", body or "")
+    body = GH_REF_RE.sub(r"#\1", body)
     out = set()
-    for prefix, num in regex.findall(body or ""):
+    for prefix, num in regex.findall(body):
         if prefix and prefix.lower() != repo.lower():
             continue
         out.add(int(num))
@@ -296,26 +362,51 @@ CI_FAIL_CONCLUSIONS = {"failure", "timed_out", "cancelled",
 _checks_cache = {}
 
 
+def _run_ok(run, required):
+    """Whether one check-run is compatible with CI success.
+
+    A completed "success" always is. A non-required run may also
+    end "skipped" or "neutral" (an auxiliary job that is always
+    skipped must not block every PR), but a required check that
+    is skipped or neutral has not passed: it stays incomplete.
+    """
+    if run.get("status") != "completed":
+        return False
+    if run.get("conclusion") == "success":
+        return True
+    return run.get("conclusion") in ("skipped", "neutral") \
+        and run.get("name") not in required
+
+
 def ci_status(repo, head_sha):
     """CI for a head SHA from check-runs (never from body text).
 
     Returns "成功" only when the repository has required check
     names configured (--required-checks), every required name has
-    reported, and every check run is completed with conclusion
-    "success"; "失敗" on a failure-class conclusion; "未完了" when
-    runs exist but are not all completed/successful; None when CI
-    cannot be certified (no required checks configured for the
-    repository, a required check has not reported, or there are no
-    check-runs at all). Without configured names there is no way to
-    tell a repository's own jobs from an unrelated successful run,
-    so an unconfigured repository is unknown, never "成功".
+    reported, and every check run is compatible with success
+    (see _run_ok); "失敗" on a failure-class conclusion; "未完了"
+    when runs exist but are not all completed/successful; None
+    when CI cannot be certified (no required checks configured
+    for the repository, a required check has not reported, the
+    check-runs answer was truncated, or there are no check-runs
+    at all). Without configured names there is no way to tell a
+    repository's own jobs from an unrelated successful run, so an
+    unconfigured repository is unknown, never "成功".
     """
     key = (repo, head_sha)
     if key in _checks_cache:
         return _checks_cache[key]
-    runs = gh("checks", repo, head_sha)["check_runs"]
+    resp = gh("checks", repo, head_sha)
+    runs = resp["check_runs"]
     required = REQUIRED_CHECKS.get(repo) or set()
-    if not required:
+    total = resp.get("total_count")
+    if resp.get("truncated") or (total is not None
+                                  and total != len(runs)):
+        # A truncated answer may hide a failing required job; the
+        # list commands fail the whole run in that case, and CI
+        # must not certify success from a partial list either.
+        result = None
+    elif not required:
         result = None
     elif not required.issubset(
             {r.get("name") for r in runs}):
@@ -324,8 +415,7 @@ def ci_status(repo, head_sha):
         result = None
     elif not runs:
         result = None
-    elif all(r.get("status") == "completed"
-             and r.get("conclusion") == "success" for r in runs):
+    elif all(_run_ok(r, required) for r in runs):
         result = "成功"
     elif any(r.get("conclusion") in CI_FAIL_CONCLUSIONS for r in runs):
         result = "失敗"
@@ -341,39 +431,217 @@ def ci_status(repo, head_sha):
 # "不成立時HOLD") are compound nouns ending in HOLD, not verdicts,
 # and must not veto: PR #502's region only mentions HOLD in that
 # descriptive form.
+# The negated tail of a verdict, shared by the CLEAR, 成立,
+# 解消 and CI guards. It is composed, not enumerated: every
+# verb stem takes the same suffix (_NEG_SUFFIX) — a direct
+# negation ending (_NEG_END), the progressive (て + optional
+# い + ending, so the い-dropped "てない" is covered too) and
+# the ては insertion form, all built from the same endings —
+# and the past stems and the adverb slot are likewise shared,
+# so a form cannot be missing from one stem while present in
+# another. An optional particle (は/とは/と/では/じゃ/で) and
+# an optional adverb (まだ/到底/…) may sit between the verdict
+# word and the tail. Out of scope: periphrastic paraphrases
+# built on a dictionary form ("CLEARし得ることはない",
+# "言い切ることができない") and negations of an inserted
+# arbitrary verb ("CLEARとは断言できない").
+_NEG_END = r"(?:ない|なかった|ありません|ません(?:でした)?|ず|ぬ)"
+_NEG_SUFFIX = (r"(?:" + _NEG_END +
+               r"|て\s*(?:い)?" + _NEG_END +
+               r"|て\s*は\s*(?:い)?" + _NEG_END +
+               r"|そう(?:にも|も|に|では|じゃ|でも|には)"
+               r"(?:ない|なかった|ありません(?:でした)?"
+               r"|ません(?:でした)?|ございません|ず|ぬ"
+               r"|なら(?:ない|なかった|ず|ぬ)"
+               r"|なり(?:ません(?:でした)?))"
+               + r")")
+_NEG_ADV = (r"(?:まだ\s*|到底\s*|とても\s*|未だに?\s*"
+            r"|いまだに?\s*|決して\s*|全く\s*|全然\s*)?")
+_STEM_ALT = (r"し|でき|言え|言い切れ|言い得|され|され得"
+             r"|なされ|なされ得|し\s*得")
+_NEG_STEMS = r"(?:" + _STEM_ALT + r")"
+_NEG_PAST = (r"(?:(?:" + _STEM_ALT + r")た"
+             r"|である|であった|だった)")
+_NEG_SAY = r"(?:言え|言い切れ|言い得)"
+NEG_TAIL = (
+    r"\s*(?:は|とは|と|では|じゃ|で)?\s*(?:までは\s*)?" +
+    _NEG_ADV +
+    r"(?:" + _NEG_STEMS + _NEG_SUFFIX +
+    r"|な(?:い|かった)"
+    r"|ありません"
+    r"|せず"
+    r"|言い(?:難(?:い|かった)|がた(?:い|かった))"
+    r"|し\s*難(?:い|かった)"
+    r"|(?:に\s*)?(?:は\s*)?" + _NEG_ADV +
+    r"至(?:っ(?:て\s*(?:い)?" + _NEG_END +
+    r"|て\s*は\s*(?:い)?" + _NEG_END + r")|[りれら]" +
+    _NEG_SUFFIX + r")"
+    r"|(?:に\s*)?(?:は\s*)?" + _NEG_ADV +
+    r"至る\s*こと\s*(?:が|は)?\s*" + _NEG_ADV +
+    r"でき" + _NEG_SUFFIX +
+    r"|" + _NEG_PAST + r"\s*(?:とは|と)\s*" + _NEG_ADV +
+    _NEG_SAY + _NEG_SUFFIX +
+    r"|に\s*(?:は\s*)?至った\s*(?:とは|と)\s*" + _NEG_ADV +
+    _NEG_SAY + _NEG_SUFFIX +
+    r")")
 HOLD_VERDICT_RE = re.compile(
     r"(?:^|[\s:：・、。(（はが])HOLD\s*"
     r"(?:[（(]|P\d|×|でした|です|相当|のみ|、|。|待ち|—|-|$)", re.M)
+# A HOLD that its own sentence attributes to a superseded head
+# (初版 / 旧 head / 前 head / 前回 / an earlier head) and records
+# as resolved there — fixed (in a completed form only), or
+# superseded by a CLEAR on the current head in the same
+# sentence — is history, not an unresolved verdict on the
+# current head. Both parts are required: the attribution alone
+# (a bare "前回は HOLD でした" with no recorded resolution)
+# still vetoes, fail-closed, and so do pending or negated
+# forms ("前回と同様 HOLD、修正待ち", "HOLD、未解消",
+# "HOLD、修正していない", "HOLD、現行 head でも未対応" are all
+# current, unresolved HOLDs).
+OLD_HEAD_MARKERS = ("初版", "旧 head", "旧head", "前 head", "前head",
+                    "前回", "以前の", "従来の", "earlier head",
+                    "previous head", "old head", "superseded")
+# Completed-form resolution markers only: each pattern refuses
+# the negated, pending and in-progress forms of the same word
+# (未解消 / 未だ解消 / 解消はしていない / 解消していません /
+# 解消しなかった / 解消できていない / 解消する予定 / 修正して
+# いない / 修正しなかった / 修正しかけ / 修正済みじゃありません).
+HOLD_RESOLUTION_RES = [
+    re.compile(r"(?<!未)(?<!未だ)(?<!未だに)(?<!不)解消"
+               r"(?!" + NEG_TAIL + r")"
+               r"(?!\s*する\s*(?:[予見]|つもり))"
+               r"(?!\s*を目指[すしそせ])(?!\s*[予見])"),
+    re.compile(r"修正し(?!\s*て\s*(?:い)?ない)(?!なかった)"
+               r"(?!かけ)(?!ない)"),
+    re.compile(r"修正済み(?!\s*(?:では|じゃ|で)\s*"
+               r"(?:ない|ありません|なかった))"),
+    re.compile(r"対応済み(?!\s*(?:では|じゃ|で)\s*"
+               r"(?:ない|ありません|なかった))"),
+]
+CURRENT_HEAD_MARKERS = ("現行 head", "現行head", "新 head", "新head")
 
 
 def has_unresolved_hold(region):
-    return bool(HOLD_VERDICT_RE.search(region))
+    for line in region.split("\n"):
+        for frag in _fragments(line):
+            for m in HOLD_VERDICT_RE.finditer(frag):
+                before, after = frag[:m.start()], frag[m.end():]
+                if not any(marker in before
+                           for marker in OLD_HEAD_MARKERS):
+                    return True
+                if any(r.search(after) for r in HOLD_RESOLUTION_RES):
+                    continue
+                # A current-head mention counts as a resolution
+                # only together with a CLEAR verdict recorded in
+                # the same fragment ("現行 head で CLEAR"); the
+                # mention alone ("現行 head でも未対応") does not.
+                if any(marker in after
+                       for marker in CURRENT_HEAD_MARKERS) \
+                        and CLEAR_VERDICT_RE.search(after):
+                    continue
+                return True
+    return False
 
 
-# A satisfied statement must be a result, not a plan: 成立/PASS
-# immediately followed by 予定/見込み ("成立予定") does not count.
+# A satisfied statement must be a result, not a plan or a
+# negation: 成立/PASS followed by 予定/見込み ("成立予定", with or
+# without a space) does not count, and neither does a negated
+# 成立 ("不成立", "成立していない", "成立はしていない",
+# "成立していません").
 SATISFIED_RES = [
-    re.compile(r"Ready check[:：]?\s*成立(?![予見])"),
-    re.compile(r"Ready判定[:：]?\s*PASS(?![予見])"),
+    re.compile(r"Ready check[:：]?\s*成立(?!\s*[予見])"
+               r"(?!" + NEG_TAIL + r")"),
+    re.compile(r"Ready判定[:：]?\s*PASS(?!\s*[予見])"),
     re.compile(r"[Rr]eady check satisfied"),
-    re.compile(r"[Rr]eady check[:：]?\s*PASS(?![予見])"),
+    re.compile(r"[Rr]eady check[:：]?\s*PASS(?!\s*[予見])"),
     # Prose form: "ready check: 両席が現行 head で CLEAR し、CI も
     # success のため成立" (statement and 成立 in one sentence).
-    re.compile(r"[Rr]eady check[^\n]{0,80}(?<!未)成立(?![予見])"),
+    # The negation guard targets the NEG_TAIL forms only; the
+    # past tense "成立した" is a genuine satisfaction.
+    re.compile(r"[Rr]eady check[^\n]{0,80}(?<![未不])成立"
+               r"(?!\s*[予見])(?!" + NEG_TAIL + r")"),
 ]
+# A CI-success statement inside the ready check section. The CI
+# verdict itself never comes from body text; this only recognises
+# the complete-record form of a ready check (head + both seats +
+# CI recorded together) as a satisfaction record.
+CI_STATEMENT_RE = re.compile(r"CI[^\n]{0,200}?(success|成功)", re.I)
+# Text between "CI" and the success word that disconnects the
+# two (a clause boundary, or CI's own non-success status), so an
+# unrelated "success" later in the line cannot stand in for a CI
+# record.
+CI_GAP_BLOCKERS = ("。", ";", "；", "未完了", "失敗", "結果待ち",
+                   "未確認", "未実施", "だが", "別件")
+# The token's own tail is judged with the shared NEG_TAIL
+# paradigm rather than a second hand-kept list, so the CI path
+# cannot drift behind the verdict paths.
+CI_AFTER_NEG_RE = re.compile(NEG_TAIL)
+CI_BEFORE_BLOCKERS = OLD_HEAD_MARKERS + ("未確認", "未実施", "未完了")
+
+
+def has_ci_statement(region):
+    """Whether the region records CI success for the current head.
+
+    Planned ("success 予定", "success の予定"), negated
+    ("成功しなかった", "success ではありません",
+    "成功していません") and superseded-round ("前回は success")
+    mentions are not records of the current head's CI, just as
+    with the verdicts.
+    """
+    for line in region.split("\n"):
+        for m in CI_STATEMENT_RE.finditer(line):
+            seg = line[m.start():m.end()]
+            # A superseded-round attribution just before the CI
+            # mention ("前回は CI success") belongs to that round
+            # too, not only one inside the CI..success span.
+            head_before = line[max(0, m.start() - 12):m.start()]
+            if any(marker in seg for marker in OLD_HEAD_MARKERS) \
+                    or any(marker in head_before
+                           for marker in CI_BEFORE_BLOCKERS):
+                continue
+            token = m.group(1)
+            gap = seg[2:len(seg) - len(token)]
+            if any(blocker in gap for blocker in CI_GAP_BLOCKERS):
+                continue
+            after = line[m.end():].lstrip()
+            if CI_AFTER_NEG_RE.match(after):
+                continue
+            if "予定" in after[:10] or "見込み" in after[:10]:
+                continue
+            return True
+    return False
 # A seat result counts only as a verdict: "CLEAR待ち" (waiting for
-# a review) and "CLEAR予定" (planned) mention CLEAR without being
-# one, so a plain substring count overcounts seats.
-CLEAR_VERDICT_RE = re.compile(r"CLEAR(?![待ち予見込])")
+# a review) and "CLEAR 予定" (planned, space included) mention
+# CLEAR without being one, so a plain substring count overcounts
+# seats.
+CLEAR_VERDICT_RE = re.compile(
+    r"CLEAR(?!\s*[待ち予見込])(?!" + NEG_TAIL + r")")
 # A negated CLEAR ("CLEARではない", "not CLEAR", "CLEARなし",
-# "CLEARとは言えない") is a statement that the seat has not
+# "CLEARとは言えない", "CLEARしていない", "CLEARはしていない",
+# "CLEARしていません") is a statement that the seat has not
 # cleared; it vetoes like a HOLD.
 CLEAR_NEGATION_RE = re.compile(
     r"CLEAR\s*(?:では|じゃ|で)?\s*(?:ない|ありません)"
-    r"|CLEAR\s*(?:とは|と)?\s*(?:言えない|いえない)"
-    r"|CLEAR\s*なし|(?<![A-Za-z])not\s+CLEAR", re.I)
+    + r"|CLEAR\s*(?:とは|と)?\s*(?:言えない|いえない)"
+    + r"|CLEAR\s*なし|CLEAR" + NEG_TAIL
+    + r"|(?<![A-Za-z])not\s+CLEAR", re.I)
 TARGET_HEAD_RE = re.compile(r"対象[^\n]{0,12}head|head\s*[:：]", re.I)
 SHA_TOKEN_RE = re.compile(r"(?<![0-9a-f])([0-9a-f]{7,40})(?![0-9a-f])")
+HEAD_WORD_RE = re.compile(r"head", re.I)
+
+
+def sha_tokens(text):
+    """SHA-looking tokens in text.
+
+    A token made only of digits is not a SHA: review records cite
+    comment numbers and Actions run IDs (e.g. "コメント
+    8120921778"), and treating those as head SHAs would discard
+    the very lines that carry the current head's verdicts — or
+    hide a HOLD line the same way. A real (possibly shortened)
+    head SHA contains at least one a-f letter in practice.
+    """
+    return [tok for tok in SHA_TOKEN_RE.findall(text)
+            if any(c in "abcdef" for c in tok)]
 
 # Seat attribution for CLEAR verdicts: the seat is named by the
 # label before the verdict on the same line. The seats are the
@@ -391,11 +659,15 @@ SEAT_KEYWORDS = (("dot", "dot"), ("codex", "dot"), ("Muse", "claude"),
 # seats are done ("両席とも", "両席:" as the line's label, ...).
 # Single-seat or partial phrasings ("第2席", "2席目", "両席のうち
 # 1席のみ") must not match. When text follows the both-seats
-# phrase before the CLEAR, the phrase counts as both seats only
-# if that text is pure punctuation; otherwise the verdict
-# covers just the seats the intervening text names ("両席とも
-# Muse のみ CLEAR" is one seat, "両席とも Muse・Dot CLEAR"
-# names both, "両席とも一方 CLEAR" names none).
+# phrase before the CLEAR, the verdict covers the seats the
+# intervening text names ("両席とも Muse のみ CLEAR" is one
+# seat, "両席とも Muse・Dot CLEAR" names both). When it names
+# no seat, it still counts as both unless it carries a limiting
+# marker ("両席とも一方 CLEAR" names none and counts none):
+# the standard prose record "両席が現行 head で CLEAR し" has
+# only "現行 head で" between the phrase and the verdict.
+LIMITING_MARKERS = ("一方", "片席", "片方", "一部", "のみ", "未了",
+                    "1席", "一席")
 BOTH_SEATS_RE = re.compile(
     r"(?:両席|両者)\s*(?:とも|が|は|:|：)|(?:両席|両者)\s*$"
     r"|2\s*席\s*とも")
@@ -409,33 +681,62 @@ SEAT_RES = tuple(
     for kw, name in SEAT_KEYWORDS)
 
 
+def _fragments(line):
+    """Sentence fragments of one line (split after 。 and ". ")."""
+    parts = []
+    for piece in re.split(r"(?<=。)", line):
+        parts.extend(re.split(r"(?<=\.)\s+", piece))
+    return [p for p in parts if p.strip()]
+
+
 def scope_section_to_head(text, head_sha):
-    """Drop lines that cite a different head SHA.
+    """Drop the parts of a section that belong to a different head.
 
     A section bound to the current head can still quote records of
-    a superseded round (e.g. "前 head `abc...` では両席 CLEAR").
-    Such lines are not evidence for the current head. Heading lines
-    and target-head lines are kept: they bind the section and carry
-    no verdicts.
+    superseded rounds. Two levels of scoping apply:
+
+    - Blocks: a line whose every fragment cites a foreign head
+      SHA heads a record block for that head; the line and its
+      indented child lines (sub-bullets, continuations) are
+      dropped. Ready check sections that keep one sub-bullet
+      group per head rely on this.
+    - Fragments: inside a surviving line, sentence fragments
+      citing a foreign head SHA are dropped and the rest of the
+      line stays, because a line can record the current head's
+      verdicts and quote an older head in a later sentence
+      ("... CLEAR on this head. Post-Ready reviews on the
+      earlier head `abc...` were also CLEAR").
+
+    Heading lines are kept: they bind the section and carry no
+    verdicts.
     """
     kept = []
+    foreign_indent = None
     for line in text.split("\n"):
-        foreign = [tok for tok in SHA_TOKEN_RE.findall(line)
-                   if not head_sha.startswith(tok)]
-        if not foreign:
+        if not line.strip():
             kept.append(line)
             continue
+        indent = len(line) - len(line.lstrip())
+        if foreign_indent is not None and indent > foreign_indent:
+            continue
+        foreign_indent = None
         if line.lstrip().startswith("#"):
             kept.append(line)
             continue
-        # A target-head declaration line carries no verdicts; a
-        # verdict line that cites a foreign head is that head's
-        # evidence, not this one's.
-        if TARGET_HEAD_RE.search(line) and "CLEAR" not in line \
-                and not has_unresolved_hold(line) \
-                and not any(r.search(line) for r in SATISFIED_RES):
-            kept.append(line)
+        frags = [f for f in _fragments(line)
+                 if not any(not head_sha.startswith(t)
+                            for t in sha_tokens(f))]
+        if frags:
+            kept.extend(frags)
+        else:
+            # Nothing of this line belongs to the current head:
+            # it heads a foreign record block, so its indented
+            # children are that head's evidence too.
+            foreign_indent = indent
     return "\n".join(kept)
+
+
+LABEL_SEP_RE = re.compile(r"[:：]")
 
 
 def clear_seats(region):
@@ -451,9 +752,25 @@ def clear_seats(region):
                     seats.update(("both:1", "both:2"))
                 else:
                     low_tail = tail.lower()
-                    seats.update(
-                        name for rx, name in SEAT_RES
-                        if rx.search(low_tail))
+                    named = {name for rx, name in SEAT_RES
+                             if rx.search(low_tail)}
+                    if named:
+                        seats.update(named)
+                    elif not any(marker in tail
+                                 for marker in LIMITING_MARKERS):
+                        seats.update(("both:1", "both:2"))
+                continue
+            # A label that lists several reviewers before the
+            # verdict ("Muse・Dot: CLEAR") speaks for every seat
+            # it names; the label is the part of the prefix before
+            # its first colon. With no seat in the label, fall back
+            # to the first seat named anywhere in the prefix
+            # ("Reviews: Muse ... CLEAR and Dot ... CLEAR").
+            label = LABEL_SEP_RE.split(prefix, maxsplit=1)[0].lower()
+            named = {name for rx, name in SEAT_RES
+                     if rx.search(label)}
+            if named:
+                seats.update(named)
                 continue
             low = prefix.lower()
             seat = next((name for rx, name in SEAT_RES
@@ -466,14 +783,24 @@ def clear_seats(region):
 def section_binds_head(text, head_sha):
     """True when the section targets head_sha.
 
-    Binding mentions are only the section's heading line and
-    explicit target-head lines. SHA mentions elsewhere in the
-    section (previous heads, diff hashes) do not bind.
+    Binding mentions are the section's heading line and lines
+    that name the SHA as a head: an explicit target-head line
+    ("対象 head: ...") or any line where the word "head" precedes
+    the SHA ("head `...`", "(head `...`)", "Head: ...", "現行
+    head で ..." with the SHA on the same line). A bare SHA
+    mention elsewhere in the section (a quoted previous head, a
+    diff hash) does not bind.
     """
     for line in text.split("\n"):
-        if line.lstrip().startswith("#") or TARGET_HEAD_RE.search(line):
-            if any(head_sha.startswith(tok)
-                   for tok in SHA_TOKEN_RE.findall(line)):
+        toks = [tok for tok in sha_tokens(line)
+                if head_sha.startswith(tok)]
+        if not toks:
+            continue
+        if line.lstrip().startswith("#") \
+                or TARGET_HEAD_RE.search(line):
+            return True
+        for tok in toks:
+            if HEAD_WORD_RE.search(line[:line.find(tok)]):
                 return True
     return False
 
@@ -499,16 +826,24 @@ def parse_ready(body, head_sha, ci):
         return "review_wait", \
             "判定不能: 現行headを対象とするready checkセクションなし"
     target = scope_section_to_head(target, head_sha)
-    if "未成立" in target:
+    # Markdown emphasis ("**HOLD**", "**CLEAR**") does not hide a
+    # verdict from any of the checks below.
+    target = target.replace("**", "")
+    if "未成立" in target or "不成立" in target:
         return "review_wait", "レビュー待ち: ready check未成立"
     if has_unresolved_hold(target):
         return "review_wait", "レビュー待ち: ready check未成立（未解消のHOLD表記あり）"
     if CLEAR_NEGATION_RE.search(target):
         return "review_wait", "レビュー待ち: ready check未成立（CLEAR否定表記あり）"
-    if not any(r.search(target) for r in SATISFIED_RES):
-        return "review_wait", "レビュー待ち: ready check未成立"
-    if len(clear_seats(target)) < 2:
+    seats = clear_seats(target)
+    if len(seats) < 2:
         return "review_wait", "レビュー待ち: ready check未成立（CLEAR席不足）"
+    # Satisfaction is recorded either by an explicit statement or
+    # by the complete record itself (both seats' CLEARs plus a
+    # CI-success statement for this head in the same section).
+    if not any(r.search(target) for r in SATISFIED_RES) \
+            and not has_ci_statement(target):
+        return "review_wait", "レビュー待ち: ready check未成立"
     if ci is None:
         return "review_wait", "判定不能: CI不明（現行headのcheck-runsなし）"
     if ci == "失敗":
@@ -532,8 +867,15 @@ def repo_cards(repo, watch, by_pr, by_issue, titles, now):
         # previous snapshot instead of writing a partial one.
         raise RuntimeError(f"{repo}: list results truncated at paging "
                            "cap; refusing to rewrite snapshot")
-    prs = pr_out["pulls"]
-    issues = issue_out["issues"]
+    prs = pr_out.get("pulls")
+    issues = issue_out.get("issues")
+    if not isinstance(prs, list) or not isinstance(issues, list) \
+            or not all(isinstance(x, dict) for x in prs + issues):
+        # A malformed answer (e.g. an empty object where a list
+        # belongs) must not read as "zero open items" and rewrite
+        # the snapshot empty; fail like a truncated list instead.
+        raise RuntimeError(f"{repo}: malformed list response; "
+                           "refusing to rewrite snapshot")
 
     issue_by_num = {i["number"]: i for i in issues}
     cards = []
@@ -650,15 +992,29 @@ def repo_cards(repo, watch, by_pr, by_issue, titles, now):
                           "_rank": RANK[col]})
             if n in closes and title == pr["title"]:
                 title = iss["title"]
-        led = by_pr.get(pr["number"]) or {}
-        task_id = led.get("task_id")
+        # Assignment sources in priority order: the ledger's PR
+        # entry, the ledger's entry for an attached Issue, then
+        # the PR body's own declaration lines (fallback only —
+        # the ledger is authoritative and wins per field).
+        pr_led = by_pr.get(pr["number"]) or {}
+        issue_led = {}
+        task_id = pr_led.get("task_id")
         if not task_id:
             for it in items:
                 if it["kind"] == "issue" and it["number"] in by_issue \
                         and by_issue[it["number"]].get("task_id"):
                     task_id = by_issue[it["number"]]["task_id"]
-                    led = by_issue[it["number"]]
+                    issue_led = by_issue[it["number"]]
                     break
+        body_led = parse_body_assignment(body)
+        if not task_id:
+            task_id = body_led.get("task_id")
+        led = {}
+        for src in (body_led, issue_led, pr_led):
+            for k in ("task_id", "implementer", "impl_label"):
+                if src.get(k):
+                    led[k] = src[k]
+        led["task_id"] = task_id
         card = {"repo": repo, "task_id": task_id, "title": title,
                 "items": items, "chat_id": None, "chat_title": None,
                 "note": None, "ready_detail": detail}

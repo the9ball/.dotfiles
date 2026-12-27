@@ -269,6 +269,865 @@ class ParseReadyTest(unittest.TestCase):
         state, _ = sd.parse_ready(body, HEAD_A, "成功")
         self.assertEqual(state, "ready_gate")
 
+    def test_comment_number_does_not_hide_hold(self):
+        # A comment number is all digits; treating it as a head
+        # SHA would discard the HOLD line as "another head's
+        # record" and let the PR through (local review P2-1).
+        body = body_a() + "- 再レビュー（コメント 8120921778）: HOLD\n"
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_comment_numbers_on_clear_lines_count(self):
+        # The same digits rule in the other direction: CLEAR
+        # lines that cite their review comment must still count.
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                "- Muse 独立レビュー（コメント 8120113710）: CLEAR\n"
+                "- Dot 独立レビュー（コメント 8120133812）: CLEAR\n"
+                "- ready check: 成立\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "ready_gate")
+
+    def test_decorated_hold_vetoes(self):
+        body = body_a() + "- 再レビュー: **HOLD**\n"
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_negated_satisfaction_vetoes(self):
+        for stmt in ("Ready check: 不成立", "Ready check: 成立していない"):
+            body = body_a().replace("ready check: 成立", stmt)
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", stmt)
+
+    def test_spaced_planned_forms_do_not_count(self):
+        # A space before the pending marker ("CLEAR 待ち",
+        # "成立 予定") must not turn a plan into a result.
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                "- Muse 独立レビュー: CLEAR\n"
+                "- Dot 独立レビュー: CLEAR 待ち\n"
+                "- ready check: 成立 予定\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                "- Muse 独立レビュー: CLEAR\n"
+                "- Dot 独立レビュー: CLEAR\n"
+                "- ready check: 成立 予定\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_both_seats_prose_record_counts(self):
+        # The standard prose record names no seat labels; the
+        # both-seats phrase with only "現行 head で" before the
+        # verdict still counts as both seats.
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                "- ready check: 両席が現行 head で CLEAR し、"
+                "CI も success のため成立\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "ready_gate")
+
+    def test_two_seats_in_one_label_count(self):
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                "- Muse・Dot: CLEAR\n"
+                "- ready check: 成立\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "ready_gate")
+
+    def test_complete_record_needs_no_satisfied_statement(self):
+        # The record form used by several real PRs: head + both
+        # seats CLEAR + a CI-success statement, with no explicit
+        # 成立 sentence.
+        body = ("## Ready check\n"
+                f"- head: `{HEAD_A}`\n"
+                "- Muse 独立レビュー: CLEAR\n"
+                "- Dot 独立レビュー: CLEAR\n"
+                "- CI: 現行 head で全3ジョブ success\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "ready_gate")
+        # Without the CI statement the record is incomplete.
+        body = body.replace("- CI: 現行 head で全3ジョブ success\n", "")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_resolved_old_head_hold_does_not_veto(self):
+        # An auxiliary review's HOLD on the first head, recorded
+        # in the current section together with its resolution,
+        # is history (the PR #527 form).
+        body = body_a() + (
+            "- Gemini サブレビュー: 初版 head で HOLD（P2: 例）"
+            "→ 修正し、現行 head で CLEAR\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "ready_gate")
+        # A bare historical mention with no recorded resolution
+        # still vetoes (fail-closed).
+        body = body_a() + "- 前回は HOLD でした\n"
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_per_head_subblocks_are_scoped(self):
+        # One ready check section keeping a sub-bullet group per
+        # head (the PR #522 form): the old head's HOLD and CLEAR
+        # children must not leak into the current head's verdict.
+        body = ("## ready check\n"
+                f"- 現行 head: `{HEAD_A}`\n"
+                f"- 初回 head `{HEAD_B}` のレビュー結果:\n"
+                "  - Muse 独立レビュー: CLEAR\n"
+                "  - Dot 独立レビュー: HOLD（P2 × 4、コメント 8120664759）"
+                "→ 2コミット目で対応\n"
+                "- 現行 head のレビュー結果:\n"
+                "  - Muse 独立レビュー: CLEAR\n"
+                "  - Dot 独立レビュー: CLEAR\n"
+                "- CI: 全3ジョブ success（現行 head）\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "ready_gate")
+
+    def test_sentence_fragments_are_scoped(self):
+        # One line records the current head's verdicts and quotes
+        # an earlier head's CLEAR in a later sentence (the PR
+        # #525 form); the quoted sentence is not current evidence
+        # but must not discard the line either.
+        body = ("## Ready check\n"
+                f"- Head: `{HEAD_A}`\n"
+                "- Reviews: Muse independent detailed review CLEAR "
+                "and Dot independent detailed review CLEAR on this "
+                f"head. Post-Ready local reviews on the earlier "
+                f"head `{HEAD_B}` were also CLEAR with no mandatory "
+                "findings.\n"
+                "- CI: all 3 required jobs successful on this head.\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "ready_gate")
+
+    def test_head_word_line_binds_section(self):
+        # "(head `...`)" inside the record line itself binds the
+        # section (the github-poster-mcp #16 form).
+        body = ("## レビュー記録\n"
+                f"- 再レビュー (head `{HEAD_A}`): Muse CLEAR、"
+                "Dot CLEAR\n"
+                "- ready check が成立したため Ready 化した。\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "ready_gate")
+
+    def test_clear_shiteinai_is_not_a_seat(self):
+        # "CLEARしていない" (with or without a space, with or
+        # without a leading まだ) states the seat has NOT cleared.
+        for line in ("- Dot 独立レビュー: CLEARしていない",
+                     "- Dot 独立レビュー: CLEAR していない",
+                     "- Dot 独立レビュー: まだ CLEAR していない"):
+            body = ("## レビュー記録\n"
+                    f"- 対象 head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    f"{line}\n"
+                    "- ready check: 成立\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", line)
+
+    def test_pending_resolution_does_not_exempt_hold(self):
+        # An old-head marker in front does not exempt a HOLD
+        # whose only "resolution" is 修正待ち (still pending).
+        body = body_a() + "- 前回と同様 Dot 独立レビュー: HOLD、修正待ち\n"
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_spaced_negated_satisfaction_vetoes(self):
+        body = body_a().replace("ready check: 成立",
+                                "ready check: 成立 していない")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_ci_statement_must_be_a_current_record(self):
+        # The complete-record form must not be satisfied by a
+        # planned, negated or superseded-round CI mention.
+        for ci_line in ("- CI: 全3ジョブ success 予定",
+                        "- CI: 全3ジョブ成功しなかった",
+                        "- CI: 前回は全3ジョブ success でした"):
+            body = ("## Ready check\n"
+                    f"- head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    "- Dot 独立レビュー: CLEAR\n"
+                    f"{ci_line}\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", ci_line)
+
+    def test_hold_resolution_marker_variants_still_veto(self):
+        # The resolution markers must not fire inside negated,
+        # pending or in-progress forms of the same words, and a
+        # bare current-head mention is not a resolution.
+        for line in ("- 前回 Dot 独立レビュー: HOLD、未解消のまま",
+                     "- 前回 Dot 独立レビュー: HOLD（未解消）",
+                     "- 前回 Dot 独立レビュー: HOLD、解消していない",
+                     "- 前回 Dot 独立レビュー: HOLD、解消予定",
+                     "- 前回 Dot 独立レビュー: HOLD、修正していない",
+                     "- 前回 Dot 独立レビュー: HOLD、修正しなかった",
+                     "- 前回 Dot 独立レビュー: HOLD、現行 head でも"
+                     "同じ指摘が残っている",
+                     "- 旧 head の Dot 独立レビュー: HOLD、新 head "
+                     "でも再発"):
+            body = body_a() + line + "\n"
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", line)
+
+    def test_clear_negation_particle_and_polite_variants(self):
+        for verdict in ("CLEARはしていない", "CLEAR はしていない",
+                        "CLEARとはしていない", "CLEARしていません",
+                        "CLEARしていなかった"):
+            body = ("## レビュー記録\n"
+                    f"- 対象 head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    f"- Dot 独立レビュー: {verdict}\n"
+                    "- ready check: 成立\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", verdict)
+
+    def test_satisfied_polite_negation_variants(self):
+        for stmt in ("Ready check: 成立していません",
+                     "Ready check: 成立はしていない"):
+            body = body_a().replace("ready check: 成立", stmt)
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", stmt)
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                "- Muse 独立レビュー: CLEAR\n"
+                "- Dot 独立レビュー: CLEAR\n"
+                "- ready check は成立していません\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_ci_statement_variant_guards(self):
+        for ci_line in ("- CI: 全3ジョブ success しなかった",
+                        "- CI: 全3ジョブ success ではありません",
+                        "- CI: 全3ジョブ success の予定",
+                        "- CI: 全3ジョブ success する予定",
+                        "- CI: 全3ジョブ成功していません",
+                        "- CI 未完了だが別件の作業は success"):
+            body = ("## Ready check\n"
+                    f"- head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    "- Dot 独立レビュー: CLEAR\n"
+                    f"{ci_line}\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", ci_line)
+
+    def test_hold_resolution_negation_paradigm_still_vetoes(self):
+        # The resolution word 解消 must not fire inside any
+        # negated form of itself, and 済み must refuse じゃ.
+        for line in ("- 前回 Dot 独立レビュー: HOLD、解消はしていない",
+                     "- 前回 Dot 独立レビュー: HOLD、解消とはしていない",
+                     "- 前回 Dot 独立レビュー: HOLD、解消していません",
+                     "- 前回 Dot 独立レビュー: HOLD、解消しなかった",
+                     "- 前回 Dot 独立レビュー: HOLD、解消できていない",
+                     "- 前回 Dot 独立レビュー: HOLD、解消できなかった",
+                     "- 前回 Dot 独立レビュー: HOLD、解消する予定",
+                     "- 前回 Dot 独立レビュー: HOLD、未だ解消",
+                     "- 前回 Dot 独立レビュー: HOLD、修正済みじゃ"
+                     "ありません"):
+            body = body_a() + line + "\n"
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", line)
+
+    def test_clear_negation_paradigm_variants(self):
+        for verdict in ("CLEARはしなかった", "CLEARしなかった",
+                        "CLEARはしませんでした", "CLEARはなかった",
+                        "CLEARはありません", "CLEARはしない",
+                        "CLEARせず", "CLEARじゃなかった",
+                        "CLEARではなかった", "CLEARとは言えません"):
+            body = ("## レビュー記録\n"
+                    f"- 対象 head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    f"- Dot 独立レビュー: {verdict}\n"
+                    "- ready check: 成立\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", verdict)
+
+    def test_satisfied_plain_negation_variants(self):
+        for stmt in ("Ready check: 成立しなかった",
+                     "Ready check: 成立はしなかった",
+                     "Ready check: 成立しませんでした",
+                     "Ready check: 成立ではありません"):
+            body = body_a().replace("ready check: 成立", stmt)
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", stmt)
+
+    def test_ci_statement_third_round_variants(self):
+        for ci_line in ("- CI: 全3ジョブ success はしなかった",
+                        "- CI: 全3ジョブ success しませんでした",
+                        "- CI: 全3ジョブ成功はしなかった",
+                        "- CI: 全3ジョブ成功しませんでした",
+                        "- 前回は CI success、今回は未確認",
+                        "- CI の確認は明日、別件の作業は success"):
+            body = ("## Ready check\n"
+                    f"- head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    "- Dot 独立レビュー: CLEAR\n"
+                    f"{ci_line}\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", ci_line)
+
+    def test_negation_paradigm_fourth_round_variants(self):
+        # 言え past tense, the bare で particle, passive /
+        # attainment constructions and remaining plan forms.
+        hold_lines = (
+            "- 前回 Dot 独立レビュー: HOLD、解消でない",
+            "- 前回 Dot 独立レビュー: HOLD、解消でありません",
+            "- 前回 Dot 独立レビュー: HOLD、未だに解消",
+            "- 前回 Dot 独立レビュー: HOLD、解消するつもり",
+            "- 前回 Dot 独立レビュー: HOLD、解消を目指す",
+            "- 前回 Dot 独立レビュー: HOLD、修正済みでありません",
+            "- 前回 Dot 独立レビュー: HOLD、対応済みでありません",
+            "- 前回 Dot 独立レビュー: HOLD、解消されていない",
+        )
+        for line in hold_lines:
+            body = body_a() + line + "\n"
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", line)
+        verdict_lines = (
+            "- Dot 独立レビュー: CLEARとは言えなかった",
+            "- Dot 独立レビュー: CLEARは言えなかった",
+            "- Dot 独立レビュー: CLEARとまでは言えない",
+            "- Dot 独立レビュー: CLEARされなかった",
+            "- Dot 独立レビュー: CLEARはされていない",
+            "- Dot 独立レビュー: CLEARはなされていない",
+            "- Dot 独立レビュー: CLEARには至っていない",
+            "- Dot 独立レビュー: CLEARし得ない",
+        )
+        for line in verdict_lines:
+            body = ("## レビュー記録\n"
+                    f"- 対象 head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    f"{line}\n"
+                    "- ready check: 成立\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", line)
+        for stmt in ("Ready check: 成立とは言えなかった",
+                     "Ready check: 成立でない",
+                     "Ready check: 成立でありません",
+                     "Ready check: 成立されていない"):
+            body = body_a().replace("ready check: 成立", stmt)
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", stmt)
+        for ci_line in ("- CI: 全3ジョブ成功しません",
+                        "- CI: 全3ジョブ success しません",
+                        "- CI: 全3ジョブ成功じゃなかった",
+                        "- CI: 全3ジョブ成功できなかった",
+                        "- CI: 全3ジョブ成功はできなかった",
+                        "- CI: 全3ジョブ成功でありません",
+                        "- CI: 全3ジョブ成功でなかった",
+                        "- 今回は未確認、CI: 全3ジョブ success"):
+            body = ("## Ready check\n"
+                    f"- head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    "- Dot 独立レビュー: CLEAR\n"
+                    f"{ci_line}\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", ci_line)
+
+    def test_positive_controls_survive_paradigm_widening(self):
+        # Affirmative forms that share prefixes with the new
+        # negation branches must keep counting.
+        for line in ("- 前回 Dot 独立レビュー: HOLD、解消した",
+                     "- 前回 Dot 独立レビュー: HOLD、解消できている",
+                     "- 前回 Dot 独立レビュー: HOLD、修正済みで対応した"):
+            body = body_a() + line + "\n"
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "ready_gate", line)
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                "- Muse 独立レビュー: CLEARした\n"
+                "- Dot 独立レビュー: CLEARであり、問題なし\n"
+                "- ready check: 成立した\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "ready_gate")
+
+    def test_negation_paradigm_fifth_round_variants(self):
+        # ず forms, polite / past completions of the passive,
+        # potential and attainment branches, adverb insertion,
+        # ては insertion, and the remaining constructions.
+        verdict_lines = (
+            "- Dot 独立レビュー: CLEARとは言えず",
+            "- Dot 独立レビュー: CLEARと言えず",
+            "- Dot 独立レビュー: CLEARできず",
+            "- Dot 独立レビュー: CLEARされず",
+            "- Dot 独立レビュー: CLEARはなされず",
+            "- Dot 独立レビュー: CLEARし得ず",
+            "- Dot 独立レビュー: CLEARには至らず",
+            "- Dot 独立レビュー: CLEARされません",
+            "- Dot 独立レビュー: CLEARされませんでした",
+            "- Dot 独立レビュー: CLEARなされませんでした",
+            "- Dot 独立レビュー: CLEARなされていなかった",
+            "- Dot 独立レビュー: CLEARし得なかった",
+            "- Dot 独立レビュー: CLEARには至れなかった",
+            "- Dot 独立レビュー: CLEARには至りません",
+            "- Dot 独立レビュー: CLEARには至りませんでした",
+            "- Dot 独立レビュー: CLEARとはまだ言えない",
+            "- Dot 独立レビュー: CLEARとは到底言えない",
+            "- Dot 独立レビュー: CLEARとまではまだ言えない",
+            "- Dot 独立レビュー: CLEARできてはいない",
+            "- Dot 独立レビュー: CLEARできてはいなかった",
+            "- Dot 独立レビュー: CLEARとは言い難い",
+            "- Dot 独立レビュー: CLEARとは言い切れない",
+            "- Dot 独立レビュー: CLEARしたとは言えない",
+            "- Dot 独立レビュー: CLEARであるとは言えない",
+            "- Dot 独立レビュー: CLEARには至ることができなかった",
+        )
+        for line in verdict_lines:
+            body = ("## レビュー記録\n"
+                    f"- 対象 head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    f"{line}\n"
+                    "- ready check: 成立\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", line)
+        hold_lines = (
+            "- 前回 Dot 独立レビュー: HOLD、解消できず",
+            "- 前回 Dot 独立レビュー: HOLD、解消を目指している",
+            "- 前回 Dot 独立レビュー: HOLD、解消を目指します",
+            "- 前回 Dot 独立レビュー: HOLD、解消を目指した",
+        )
+        for line in hold_lines:
+            body = body_a() + line + "\n"
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", line)
+        for ci_line in ("- CI: 全3ジョブ成功できず",
+                        "- CI: 全3ジョブ成功とは言えず",
+                        "- CI: 全3ジョブ成功には至らず",
+                        "- CI: 全3ジョブ成功し得なかった",
+                        "- CI: 全3ジョブ成功には至れなかった"):
+            body = ("## Ready check\n"
+                    f"- head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    "- Dot 独立レビュー: CLEAR\n"
+                    f"{ci_line}\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", ci_line)
+
+    def test_positive_controls_fifth_round(self):
+        for line in ("- Dot 独立レビュー: CLEARされた",
+                     "- Dot 独立レビュー: CLEARに至った",
+                     "- Dot 独立レビュー: CLEARし得た",
+                     "- Dot 独立レビュー: CLEARできている",
+                     "- Dot 独立レビュー: CLEARである"):
+            body = ("## レビュー記録\n"
+                    f"- 対象 head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    f"{line}\n"
+                    "- ready check: 成立\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "ready_gate", line)
+        body = body_a() + "- 前回 Dot 独立レビュー: HOLD、解消された\n"
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "ready_gate")
+
+    def test_negation_paradigm_sixth_round_variants(self):
+        verdict_lines = (
+            "- Dot 独立レビュー: CLEARできません",
+            "- Dot 独立レビュー: CLEARできませんでした",
+            "- Dot 独立レビュー: CLEARできてはいません",
+            "- Dot 独立レビュー: CLEARできてはいませんでした",
+            "- Dot 独立レビュー: CLEARとは言い切れず",
+            "- Dot 独立レビュー: CLEARとは言い難かった",
+            "- Dot 独立レビュー: CLEARには至っていません",
+            "- Dot 独立レビュー: CLEARには至っていなかった",
+            "- Dot 独立レビュー: CLEARに至れず",
+            "- Dot 独立レビュー: CLEARには至ることができません",
+            "- Dot 独立レビュー: CLEARには至ることができず",
+            "- Dot 独立レビュー: CLEARされてはいない",
+            "- Dot 独立レビュー: CLEARなされてはいない",
+            "- Dot 独立レビュー: CLEARには至ってはいない",
+            "- Dot 独立レビュー: CLEARとはとても言えない",
+            "- Dot 独立レビュー: CLEARとは未だ言えない",
+            "- Dot 独立レビュー: CLEARできたとは言えない",
+            "- Dot 独立レビュー: CLEARに至ったとは言えない",
+            "- Dot 独立レビュー: CLEARされたとは言えない",
+            "- Dot 独立レビュー: CLEARとは言いがたい",
+            "- Dot 独立レビュー: CLEARし難い",
+            "- Dot 独立レビュー: CLEARとは言えぬ",
+        )
+        for line in verdict_lines:
+            body = ("## レビュー記録\n"
+                    f"- 対象 head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    f"{line}\n"
+                    "- ready check: 成立\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", line)
+        hold_lines = (
+            "- 前回 Dot 独立レビュー: HOLD、解消できません",
+            "- 前回 Dot 独立レビュー: HOLD、解消できませんでした",
+            "- 前回 Dot 独立レビュー: HOLD、解消には至っていません",
+            "- 前回 Dot 独立レビュー: HOLD、解消に至れず",
+            "- 前回 Dot 独立レビュー: HOLD、解消を目指そう",
+        )
+        for line in hold_lines:
+            body = body_a() + line + "\n"
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", line)
+        for ci_line in ("- CI: 全3ジョブ成功できませんでした",
+                        "- CI: 全3ジョブ成功には至っていません"):
+            body = ("## Ready check\n"
+                    f"- head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    "- Dot 独立レビュー: CLEAR\n"
+                    f"{ci_line}\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", ci_line)
+
+    def test_positive_controls_sixth_round(self):
+        for line in ("- Dot 独立レビュー: CLEARと言える",
+                     "- Dot 独立レビュー: CLEARと言い切れる",
+                     "- Dot 独立レビュー: CLEARし得る",
+                     "- Dot 独立レビュー: CLEARに至っている",
+                     "- Dot 独立レビュー: CLEARなされた",
+                     "- Dot 独立レビュー: CLEAR至りました"):
+            body = ("## レビュー記録\n"
+                    f"- 対象 head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    f"{line}\n"
+                    "- ready check: 成立\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "ready_gate", line)
+
+    def test_negation_paradigm_seventh_round_variants(self):
+        verdict_lines = (
+            "- Dot 独立レビュー: CLEARとは言い切れていない",
+            "- Dot 独立レビュー: CLEARとは言い切れていません",
+            "- Dot 独立レビュー: CLEARとは言い切れていなかった",
+            "- Dot 独立レビュー: CLEARとは言い切れてはいない",
+            "- Dot 独立レビュー: CLEARとは言えていない",
+            "- Dot 独立レビュー: CLEARとはまだ言えていません",
+            "- Dot 独立レビュー: CLEARとは言えてはいない",
+            "- Dot 独立レビュー: CLEARし得ていない",
+            "- Dot 独立レビュー: CLEARし得ていません",
+            "- Dot 独立レビュー: CLEARし得てはいない",
+            "- Dot 独立レビュー: CLEARしてはいない",
+            "- Dot 独立レビュー: CLEARしてはいません",
+            "- Dot 独立レビュー: CLEARしてはなかった",
+            "- Dot 独立レビュー: CLEARには至ることができてはいない",
+            "- Dot 独立レビュー: CLEARに至れていない",
+            "- Dot 独立レビュー: CLEARには至れていません",
+            "- Dot 独立レビュー: CLEARしたとは言い切れない",
+            "- Dot 独立レビュー: CLEARであるとは言い切れない",
+            "- Dot 独立レビュー: CLEARに至ったとは言い切れない",
+            "- Dot 独立レビュー: CLEARされたとは言い切れず",
+            "- Dot 独立レビュー: CLEARし得たとは言えない",
+            "- Dot 独立レビュー: CLEARされ得ない",
+            "- Dot 独立レビュー: CLEARされ得なかった",
+            "- Dot 独立レビュー: CLEARなされ得ない",
+            "- Dot 独立レビュー: CLEARとは言い得ない",
+            "- Dot 独立レビュー: CLEARとは言い得なかった",
+        )
+        for line in verdict_lines:
+            body = ("## レビュー記録\n"
+                    f"- 対象 head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    f"{line}\n"
+                    "- ready check: 成立\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", line)
+        hold_lines = (
+            "- 前回 Dot 独立レビュー: HOLD、解消とは言い切れていない",
+            "- 前回 Dot 独立レビュー: HOLD、解消してはいない",
+            "- 前回 Dot 独立レビュー: HOLD、解消し得ていない",
+        )
+        for line in hold_lines:
+            body = body_a() + line + "\n"
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", line)
+        for ci_line in ("- CI: 全3ジョブ成功とは言い切れていない",
+                        "- CI: 全3ジョブ成功してはいない",
+                        "- CI: 全3ジョブ成功し得ていない"):
+            body = ("## Ready check\n"
+                    f"- head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    "- Dot 独立レビュー: CLEAR\n"
+                    f"{ci_line}\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", ci_line)
+
+    def test_positive_controls_seventh_round(self):
+        for line in ("- Dot 独立レビュー: CLEARと言い切れている",
+                     "- Dot 独立レビュー: CLEARし得ている",
+                     "- Dot 独立レビュー: CLEARされている",
+                     "- Dot 独立レビュー: CLEARなされている",
+                     "- Dot 独立レビュー: CLEARに至れている",
+                     "- Dot 独立レビュー: CLEARしている"):
+            body = ("## レビュー記録\n"
+                    f"- 対象 head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    f"{line}\n"
+                    "- ready check: 成立\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "ready_gate", line)
+
+    def test_negation_paradigm_eighth_round_variants(self):
+        verdict_lines = (
+            "- Dot 独立レビュー: CLEARされ得たとは言えない",
+            "- Dot 独立レビュー: CLEARされ得たとは言い切れない",
+            "- Dot 独立レビュー: CLEARされ得たとは言い切れていない",
+            "- Dot 独立レビュー: CLEARなされ得たとは言えない",
+            "- Dot 独立レビュー: CLEARとは言い切れてない",
+            "- Dot 独立レビュー: CLEARされてない",
+            "- Dot 独立レビュー: CLEARなされてない",
+            "- Dot 独立レビュー: CLEARできてない",
+            "- Dot 独立レビュー: CLEARし得てない",
+            "- Dot 独立レビュー: CLEARされ得てない",
+            "- Dot 独立レビュー: CLEARに至ってない",
+            "- Dot 独立レビュー: CLEARに至れてない",
+            "- Dot 独立レビュー: CLEARとは言えてない",
+            "- Dot 独立レビュー: CLEARとはまだできていない",
+            "- Dot 独立レビュー: CLEARとはまだされていない",
+            "- Dot 独立レビュー: CLEARとはまだし得ない",
+            "- Dot 独立レビュー: CLEARとは言い切れそうにない",
+        )
+        for line in verdict_lines:
+            body = ("## レビュー記録\n"
+                    f"- 対象 head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    f"{line}\n"
+                    "- ready check: 成立\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", line)
+        hold_lines = (
+            "- 前回 Dot 独立レビュー: HOLD、解消され得たとは言えない",
+            "- 前回 Dot 独立レビュー: HOLD、解消できてない",
+            "- 前回 Dot 独立レビュー: HOLD、解消されてない",
+            "- 前回 Dot 独立レビュー: HOLD、解消に至ってない",
+            "- 前回 Dot 独立レビュー: HOLD、解消まだできていない",
+        )
+        for line in hold_lines:
+            body = body_a() + line + "\n"
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", line)
+        for ci_line in ("- CI: 全3ジョブ成功され得たとは言えない",
+                        "- CI: 全3ジョブ成功できてない",
+                        "- CI: 全3ジョブ成功に至ってない"):
+            body = ("## Ready check\n"
+                    f"- head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    "- Dot 独立レビュー: CLEAR\n"
+                    f"{ci_line}\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", ci_line)
+        for stmt in ("Ready check: 成立できてない",
+                     "Ready check: 成立とは言い切れてない"):
+            body = body_a().replace("ready check: 成立", stmt)
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", stmt)
+
+    def test_positive_controls_eighth_round(self):
+        for line in ("- Dot 独立レビュー: CLEARされ得たとは言える",
+                     "- Dot 独立レビュー: CLEARしたとは言い切れる",
+                     "- Dot 独立レビュー: CLEARとはまだ言い切れる",
+                     "- Dot 独立レビュー: CLEARに至っており、問題なし",
+                     "- Dot 独立レビュー: CLEARできており、問題なし"):
+            body = ("## レビュー記録\n"
+                    f"- 対象 head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    f"{line}\n"
+                    "- ready check: 成立\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "ready_gate", line)
+
+    def test_negation_paradigm_ninth_round_variants(self):
+        verdict_lines = (
+            "- Dot 独立レビュー: CLEARとは未だに言えない",
+            "- Dot 独立レビュー: CLEARしたとはいまだに言い切れない",
+            "- Dot 独立レビュー: CLEARにまだ至っていない",
+            "- Dot 独立レビュー: CLEARに到底至っていない",
+            "- Dot 独立レビュー: CLEARに未だ至っていない",
+            "- Dot 独立レビュー: CLEARまだ至っていない",
+            "- Dot 独立レビュー: CLEARであったとは言えない",
+            "- Dot 独立レビュー: CLEARだったとはまだ言えない",
+            "- Dot 独立レビュー: CLEARとは言えそうもない",
+            "- Dot 独立レビュー: CLEARとは言い切れそうもない",
+        )
+        for line in verdict_lines:
+            body = ("## レビュー記録\n"
+                    f"- 対象 head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    f"{line}\n"
+                    "- ready check: 成立\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", line)
+        hold_lines = (
+            "- 前回 Dot 独立レビュー: HOLD、解消とは未だにされていない",
+            "- 前回 Dot 独立レビュー: HOLD、解消にまだ至っていない",
+        )
+        for line in hold_lines:
+            body = body_a() + line + "\n"
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", line)
+        body = body_a().replace(
+            "ready check: 成立", "ready check: 成立とは未だにできていない")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+        body = ("## Ready check\n"
+                f"- head: `{HEAD_A}`\n"
+                "- Muse 独立レビュー: CLEAR\n"
+                "- Dot 独立レビュー: CLEAR\n"
+                "- CI: 全3ジョブ成功したとは未だに言えない\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_positive_controls_ninth_round(self):
+        for line in ("- Dot 独立レビュー: CLEARとは未だに言い切れる",
+                     "- Dot 独立レビュー: CLEARに至っており、問題なし"):
+            body = ("## レビュー記録\n"
+                    f"- 対象 head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    f"{line}\n"
+                    "- ready check: 成立\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "ready_gate", line)
+
+    def test_negation_paradigm_tenth_round_variants(self):
+        verdict_lines = (
+            "- Dot 独立レビュー: CLEARとは言えそうにもない",
+            "- Dot 独立レビュー: CLEARとは言い切れそうにもない",
+            "- Dot 独立レビュー: CLEARとは言えそうもありません",
+            "- Dot 独立レビュー: CLEARとは言えそうもありませんでした",
+            "- Dot 独立レビュー: CLEARとは言えそうにもありません",
+            "- Dot 独立レビュー: CLEARとは言えそうにもなかった",
+            "- Dot 独立レビュー: CLEARされそうにもない",
+            "- Dot 独立レビュー: CLEARできそうにもない",
+            "- Dot 独立レビュー: CLEARに至ることはできない",
+            "- Dot 独立レビュー: CLEARに至ることはまだできない",
+            "- Dot 独立レビュー: CLEARに至ることがまだできない",
+        )
+        for line in verdict_lines:
+            body = ("## レビュー記録\n"
+                    f"- 対象 head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    f"{line}\n"
+                    "- ready check: 成立\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", line)
+        body = body_a() + "- 前回 Dot 独立レビュー: HOLD、解消しそうにもない\n"
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+        for stmt in ("Ready check: 成立しそうにもない",
+                     "Ready check: 成立しそうもありません"):
+            body = body_a().replace("ready check: 成立", stmt)
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", stmt)
+        body = ("## Ready check\n"
+                f"- head: `{HEAD_A}`\n"
+                "- Muse 独立レビュー: CLEAR\n"
+                "- Dot 独立レビュー: CLEAR\n"
+                "- CI: 全3ジョブ成功しそうにもない\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_positive_controls_tenth_round(self):
+        for line in ("- Dot 独立レビュー: CLEARに至ることができた",
+                     "- Dot 独立レビュー: CLEARに至ることができました",
+                     "- Dot 独立レビュー: CLEARしそうである"):
+            body = ("## レビュー記録\n"
+                    f"- 対象 head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    f"{line}\n"
+                    "- ready check: 成立\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "ready_gate", line)
+
+    def test_negation_paradigm_eleventh_round_variants(self):
+        verdict_lines = (
+            "- Dot 独立レビュー: CLEARとは言えそうではない",
+            "- Dot 独立レビュー: CLEARとは言えそうではありません",
+            "- Dot 独立レビュー: CLEARとは言えそうじゃありません",
+            "- Dot 独立レビュー: CLEARとは言えそうじゃない",
+            "- Dot 独立レビュー: CLEARとは言えそうではなかった",
+            "- Dot 独立レビュー: CLEARとは言えそうではありませんでした",
+            "- Dot 独立レビュー: CLEARしそうではない",
+            "- Dot 独立レビュー: CLEARできそうではない",
+            "- Dot 独立レビュー: CLEARされそうではない",
+            "- Dot 独立レビュー: CLEARとは言えそうもございません",
+            "- Dot 独立レビュー: CLEARとは言えそうにもならない",
+            "- Dot 独立レビュー: CLEARに至ることは決してできない",
+            "- Dot 独立レビュー: CLEARに至ることは全くできない",
+            "- Dot 独立レビュー: CLEARに至ることが全然できない",
+        )
+        for line in verdict_lines:
+            body = ("## レビュー記録\n"
+                    f"- 対象 head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    f"{line}\n"
+                    "- ready check: 成立\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", line)
+        body = body_a() + "- 前回 Dot 独立レビュー: HOLD、解消しそうではない\n"
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+        for stmt in ("Ready check: 成立しそうではない",
+                     "Ready check: 成立しそうではありません"):
+            body = body_a().replace("ready check: 成立", stmt)
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", stmt)
+        body = ("## Ready check\n"
+                f"- head: `{HEAD_A}`\n"
+                "- Muse 独立レビュー: CLEAR\n"
+                "- Dot 独立レビュー: CLEAR\n"
+                "- CI: 全3ジョブ成功しそうではない\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_negation_paradigm_twelfth_round_variants(self):
+        verdict_lines = (
+            "- Dot 独立レビュー: CLEARとは言えそうでもない",
+            "- Dot 独立レビュー: CLEARとは言えそうでもありません",
+            "- Dot 独立レビュー: CLEARしそうでもない",
+            "- Dot 独立レビュー: CLEARできそうでもない",
+            "- Dot 独立レビュー: CLEARとは言えそうにはない",
+            "- Dot 独立レビュー: CLEARとは言えそうにはならない",
+            "- Dot 独立レビュー: CLEARとは言えそうにもなりません",
+            "- Dot 独立レビュー: CLEARとは言えそうにもなりませんでした",
+            "- Dot 独立レビュー: CLEARとは言えそうにもならず",
+            "- Dot 独立レビュー: CLEARとは言えそうにもならぬ",
+        )
+        for line in verdict_lines:
+            body = ("## レビュー記録\n"
+                    f"- 対象 head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    f"{line}\n"
+                    "- ready check: 成立\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", line)
+        hold_lines = (
+            "- 前回 Dot 独立レビュー: HOLD、解消しそうでもない",
+            "- 前回 Dot 独立レビュー: HOLD、解消しそうにはない",
+            "- 前回 Dot 独立レビュー: HOLD、解消しそうにもなりません",
+        )
+        for line in hold_lines:
+            body = body_a() + line + "\n"
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", line)
+        for stmt in ("Ready check: 成立しそうでもない",
+                     "Ready check: 成立しそうにはない",
+                     "Ready check: 成立しそうにもなりません"):
+            body = body_a().replace("ready check: 成立", stmt)
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", stmt)
+        body = ("## Ready check\n"
+                f"- head: `{HEAD_A}`\n"
+                "- Muse 独立レビュー: CLEAR\n"
+                "- Dot 独立レビュー: CLEAR\n"
+                "- CI: 全3ジョブ成功しそうでもない\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_positive_controls_twelfth_round(self):
+        for line in ("- Dot 独立レビュー: CLEARしそうでもある",
+                     "- Dot 独立レビュー: CLEARとは言えそうになりました",
+                     "- Dot 独立レビュー: CLEARしそうです"):
+            body = ("## レビュー記録\n"
+                    f"- 対象 head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    f"{line}\n"
+                    "- ready check: 成立\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "ready_gate", line)
+
     def test_keyword_substring_labels_are_not_seats(self):
         # A label that merely contains a keyword inside a longer
         # word ("endothelial", "Dotfiles") is not that reviewer.
@@ -286,8 +1145,12 @@ class CiStatusTest(unittest.TestCase):
     def setUp(self):
         sd._checks_cache.clear()
         self.runs = []
+        self.total = None
+        self.truncated = False
         self.orig_gh = sd.gh
-        sd.gh = lambda *a: {"status": 200, "check_runs": self.runs}
+        sd.gh = lambda *a: {"status": 200, "check_runs": self.runs,
+                            "total_count": self.total,
+                            "truncated": self.truncated}
         self.saved_required = sd.REQUIRED_CHECKS
         sd.REQUIRED_CHECKS = {REPO: {"ci-required"}}
 
@@ -330,6 +1193,33 @@ class CiStatusTest(unittest.TestCase):
         sd._checks_cache.clear()
         self.runs = [self.mk_run("ci-required"), self.mk_run("extra")]
         self.assertIsNone(sd.ci_status(REPO, HEAD_A))
+
+    def test_truncated_checks_are_unknown(self):
+        # A partial check-runs answer may hide a failing required
+        # job; it must not certify success (same stance as the
+        # truncated list commands).
+        self.runs = [self.mk_run("ci-required")]
+        self.total = 5
+        self.assertIsNone(sd.ci_status(REPO, HEAD_A))
+        sd._checks_cache.clear()
+        self.total = None
+        self.truncated = True
+        self.assertIsNone(sd.ci_status(REPO, HEAD_A))
+
+    def test_non_required_skipped_or_neutral_is_ok(self):
+        # A permanently skipped auxiliary job must not block CI
+        # success for every PR.
+        for conclusion in ("skipped", "neutral"):
+            sd._checks_cache.clear()
+            self.runs = [self.mk_run("ci-required"),
+                         self.mk_run("aqua-cache-seed",
+                                     conclusion=conclusion)]
+            self.assertEqual(sd.ci_status(REPO, HEAD_A), "成功",
+                             conclusion)
+
+    def test_required_skipped_is_incomplete(self):
+        self.runs = [self.mk_run("ci-required", conclusion="skipped")]
+        self.assertEqual(sd.ci_status(REPO, HEAD_A), "未完了")
 
     def test_required_checks_missing_is_unknown(self):
         saved = sd.REQUIRED_CHECKS
@@ -377,6 +1267,25 @@ class ExtractRefsTest(unittest.TestCase):
     def test_refs_other_repo_dropped(self):
         self.assertEqual(
             sd.extract_refs(sd.REFS_RE, "Refs other/repo#8", REPO), set())
+
+    def test_closes_url_form(self):
+        # GitHub closes the Issue for the full URL form too.
+        self.assertEqual(
+            sd.extract_refs(
+                sd.CLOSES_RE,
+                "Closes https://github.com/example/widgets/issues/12",
+                REPO),
+            {12})
+        self.assertEqual(
+            sd.extract_refs(
+                sd.CLOSES_RE,
+                "Closes https://github.com/other/repo/issues/12",
+                REPO),
+            set())
+
+    def test_closes_gh_form(self):
+        self.assertEqual(
+            sd.extract_refs(sd.CLOSES_RE, "Closes GH-13", REPO), {13})
 
 
 class ParseLedgerTest(unittest.TestCase):
@@ -506,10 +1415,36 @@ class RepoCardsTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.build()
 
+    def test_malformed_list_fails_closed(self):
+        # An empty object where the pulls list belongs must not
+        # read as "zero open PRs" and empty the snapshot.
+        self.prs = {}
+        with self.assertRaises(RuntimeError):
+            self.build()
+
+    def test_body_task_id_is_a_fallback(self):
+        # No ledger entry: the PR body's own declaration lines
+        # still assign the task and the implementer.
+        self.prs = [make_pr(30, draft=True, body=(
+            "- task_id: `TASK-BODY-1`\n- 実装担当: Dot\n"))]
+        cards = self.build()
+        self.assertEqual(cards[0]["task_id"], "TASK-BODY-1")
+        self.assertEqual(cards[0]["waiting_on"], "dot")
+
+    def test_ledger_wins_over_body(self):
+        led = {"task_id": "TASK-LEDGER-1", "implementer": "claude",
+               "impl_label": "Claude"}
+        self.prs = [make_pr(31, draft=True, body=(
+            "- task_id: `TASK-BODY-9`\n- 実装担当: Dot\n"))]
+        cards = sd.repo_cards(REPO, {}, {31: led}, {}, {}, self.now)
+        self.assertEqual(cards[0]["task_id"], "TASK-LEDGER-1")
+        self.assertEqual(cards[0]["waiting_on"], "claude")
+
 
 class ConfigureTest(unittest.TestCase):
     REQUIRED = ["--gh-api", "dummy", "--watch-json", "dummy",
-                "--ledger-md", "dummy"]
+                "--ledger-md", "dummy",
+                "--ledger-repo", "example/widgets"]
 
     def setUp(self):
         self.saved = (sd.GH_API, sd.WATCH_JSON, sd.LEDGER_MD,
@@ -524,12 +1459,17 @@ class ConfigureTest(unittest.TestCase):
         sd.configure(self.REQUIRED + ["--repos", "a/b, c/d"])
         self.assertEqual(sd.REPOS, ["a/b", "c/d"])
 
-    def test_repos_without_valid_name_falls_back(self):
-        # "," or " " must not empty the target set: an empty set
-        # would rewrite the snapshot with zero cards (fail-open).
+    def test_repos_without_valid_name_fails(self):
+        # No repository name is baked in as a default, so a value
+        # with no valid name (",", " ") is a configuration error,
+        # not a silent fallback to somebody's repositories.
         for value in (",", " ", ", ,"):
-            sd.configure(self.REQUIRED + ["--repos", value])
-            self.assertEqual(sd.REPOS, sd.DEFAULT_REPOS, f"value={value!r}")
+            with self.assertRaises(RuntimeError, msg=f"value={value!r}"):
+                sd.configure(self.REQUIRED + ["--repos", value])
+
+    def test_missing_repos_fails(self):
+        with self.assertRaises(RuntimeError):
+            sd.configure(self.REQUIRED)
 
     def test_missing_required_config_fails(self):
         with self.assertRaises(RuntimeError):
@@ -566,7 +1506,8 @@ class MainTest(unittest.TestCase):
         sys.argv = ["sync_dashboard.py", "--gh-api", "dummy",
                     "--watch-json", self.watch,
                     "--ledger-md", self.ledger,
-                    "--snapshot", self.snapshot, "--repos", REPO]
+                    "--snapshot", self.snapshot, "--repos", REPO,
+                    "--ledger-repo", REPO]
 
     def tearDown(self):
         sd.gh = self.orig_gh
