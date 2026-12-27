@@ -1889,6 +1889,8 @@ class InstructionTests(unittest.TestCase):
             "The target is fixed",
             "range actually read",
             "Work without a target repository is outside this selector",
+            "This selector applies only to tasks that begin after the change introducing or altering this declaration merges",
+            "Work already in progress at that merge, including an open pull request, completes its reviews and readiness determination under the rules previously in effect for it",
             "Plan and result reviews default to independent Advisor and Codex reviews. Where a target repository has a verified `plan_result_review_backend: model-diverse` declaration, the plan or result seat may instead be filled by a qualified independent reviewer under [Repository opt-in for plan and result reviewers](#repository-opt-in-for-plan-and-result-reviewers).",
         ):
             self.assertIn(clause, lifecycle)
