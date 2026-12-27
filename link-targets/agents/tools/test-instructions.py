@@ -1888,6 +1888,10 @@ class InstructionTests(unittest.TestCase):
             "began in a fresh context",
             "The target is fixed",
             "range actually read",
+            "and for the other reviewer under the shared `AGENTS.md` \"User-requested reviews\"",
+            "a reviewer named by a separate contract or by the user to fill such a seat",
+            "an independent Advisor review must begin in a fresh read-only context",
+            "Other Advisor assessment modes keep their own independence and evidence requirements",
             "Work without a target repository is outside this selector",
             "This selector applies only to tasks that begin after the change introducing or altering this declaration merges",
             "Work already in progress at that merge, including an open pull request, completes its reviews and readiness determination under the rules previously in effect for it",
@@ -1897,6 +1901,9 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("different model family than its own", kernel)
         self.assertIn("If the user named the reviewer explicitly, do not substitute", kernel)
         self.assertIn("state in the result that a substitute was used and why", kernel)
+        self.assertIn("The other review counts under this section only when the evidence and record conditions of \"Qualified independent review\"", kernel)
+        self.assertIn("This section is not a review gate", kernel)
+        self.assertIn("for a missing login, the applicable invocation Skill governs the launch", kernel)
         planning = texts[f"{VALIDATOR.SKILLS}/implementation-planning/SKILL.md"]
         self.assertIn("where the target repository has a verified plan/result selector, the plan seat may instead be filled by a qualified independent reviewer under `execution-lifecycle-gate`'s Review contract", planning)
         self.assertIn('When plan approval is omitted under `execution-lifecycle-gate` "Approved scope and duplicate approval", the task delegation authorizes the later reviews.', planning)
