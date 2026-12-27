@@ -61,26 +61,36 @@ several review rounds for different heads side by side):
   superseded review rounds and are ignored. When no section
   targets the current head, the check is undecidable and fails
   closed to review_wait.
-- Inside the target section, satisfaction requires all of: a
-  satisfied statement ("Ready check: 成立", "Ready判定: PASS",
-  "Ready check satisfied", "Ready check: PASS", or a prose
-  "ready check ... 成立" sentence), at least two "CLEAR" seat
-  results, no "未成立", and no unresolved HOLD verdict. (Scenario
-  labels such as "〜時HOLD" / "懸念HOLD" in tabletop descriptions
-  are not verdicts and do not veto.)
+- Inside the target section, only lines that belong to the
+  current head are evidence: a line citing a different head SHA
+  (quoted records of a superseded round) is dropped, except the
+  heading and target-head lines that bind the section.
+  Satisfaction requires all of: a satisfied statement ("Ready
+  check: 成立", "Ready判定: PASS", "Ready check satisfied",
+  "Ready check: PASS", or a prose "ready check ... 成立"
+  sentence), "CLEAR" verdicts from at least two distinct review
+  seats (only recognised reviewers count as seats; two CLEARs
+  attributed to the same seat count once; Codex and Dot are one
+  seat, being the same model lineage; a "両席" line counts as
+  two), no "未成立", no negated CLEAR, and
+  no unresolved HOLD verdict. (Scenario labels such as "〜時HOLD"
+  / "懸念HOLD" in tabletop descriptions are not verdicts and do
+  not veto.)
 - Planned or pending wording is not a result: a satisfied
   statement followed by 予定/見込み does not count, a "CLEAR"
   followed by 待ち/予定/見込み/予 does not count as a seat, and a
   HOLD verdict is recognised with a 、/。/待ち continuation as
   well ("HOLD、修正待ち" vetoes).
 - CI is never read from the body. It comes from the API helper's
-  read-only `checks` command (check-runs of the current head SHA):
-  CI success only when every run is completed with conclusion
-  "success". No check-runs at all means CI unknown, which fails
-  closed to review_wait. When required check names are configured
-  for the repository (--required-checks), a head whose check-runs
-  do not include all of them is likewise CI unknown: one unrelated
-  successful run must not stand in for the required jobs.
+  read-only `checks` command (check-runs of the current head SHA).
+  CI success requires required check names configured for the
+  repository (--required-checks): a head whose check-runs do not
+  include all of them is CI unknown, and a repository with no
+  configured names is always CI unknown, because an unrelated
+  successful run cannot be told apart from the repository's own
+  jobs. When CI is certifiable, success additionally requires
+  every run completed with conclusion "success". CI unknown fails
+  closed to review_wait.
 """
 import argparse, json, os, re, subprocess, sys, tempfile
 from datetime import datetime, timedelta, timezone
@@ -287,17 +297,25 @@ _checks_cache = {}
 def ci_status(repo, head_sha):
     """CI for a head SHA from check-runs (never from body text).
 
-    Returns "成功" only when every check run is completed with
-    conclusion "success"; "失敗" on a failure-class conclusion;
-    "未完了" when runs exist but are not all completed/successful;
-    None when there are no check-runs at all (unknown, fail-closed).
+    Returns "成功" only when the repository has required check
+    names configured (--required-checks), every required name has
+    reported, and every check run is completed with conclusion
+    "success"; "失敗" on a failure-class conclusion; "未完了" when
+    runs exist but are not all completed/successful; None when CI
+    cannot be certified (no required checks configured for the
+    repository, a required check has not reported, or there are no
+    check-runs at all). Without configured names there is no way to
+    tell a repository's own jobs from an unrelated successful run,
+    so an unconfigured repository is unknown, never "成功".
     """
     key = (repo, head_sha)
     if key in _checks_cache:
         return _checks_cache[key]
     runs = gh("checks", repo, head_sha)["check_runs"]
     required = REQUIRED_CHECKS.get(repo) or set()
-    if required and not required.issubset(
+    if not required:
+        result = None
+    elif not required.issubset(
             {r.get("name") for r in runs}):
         # A required job has not reported for this head: whatever
         # else succeeded cannot stand in for it, so CI is unknown.
@@ -345,8 +363,100 @@ SATISFIED_RES = [
 # a review) and "CLEAR予定" (planned) mention CLEAR without being
 # one, so a plain substring count overcounts seats.
 CLEAR_VERDICT_RE = re.compile(r"CLEAR(?![待ち予見込])")
+# A negated CLEAR ("CLEARではない", "not CLEAR", "CLEARなし",
+# "CLEARとは言えない") is a statement that the seat has not
+# cleared; it vetoes like a HOLD.
+CLEAR_NEGATION_RE = re.compile(
+    r"CLEAR\s*(?:では|じゃ|で)?\s*(?:ない|ありません)"
+    r"|CLEAR\s*(?:とは|と)?\s*(?:言えない|いえない)"
+    r"|CLEAR\s*なし|(?<![A-Za-z])not\s+CLEAR", re.I)
 TARGET_HEAD_RE = re.compile(r"対象[^\n]{0,12}head|head\s*[:：]", re.I)
 SHA_TOKEN_RE = re.compile(r"(?<![0-9a-f])([0-9a-f]{7,40})(?![0-9a-f])")
+
+# Seat attribution for CLEAR verdicts: the seat is named by the
+# label before the verdict on the same line. Only recognised
+# reviewers count as seats; a line whose label names no known
+# reviewer is not a seat at all (fail-closed). Codex and Dot are
+# the same model lineage, so they map to one seat and can never
+# satisfy the two-seat rule together. Labels mentioning Claude
+# (including the compound product name, which contains "Claude")
+# are one seat.
+SEAT_KEYWORDS = (("dot", "dot"), ("codex", "dot"), ("Muse", "claude"),
+                 ("gemini", "gemini"), ("claude", "claude"))
+# A line counts as both seats only when it states that both
+# seats are done ("両席とも", "両席:" as the line's label, ...).
+# Single-seat or partial phrasings ("第2席", "2席目", "両席のうち
+# 1席のみ") must not match. When text follows the both-seats
+# phrase before the CLEAR, the phrase counts as both seats only
+# if that text is pure punctuation; otherwise the verdict
+# covers just the seats the intervening text names ("両席とも
+# Muse のみ CLEAR" is one seat, "両席とも Muse・Dot CLEAR"
+# names both, "両席とも一方 CLEAR" names none).
+BOTH_SEATS_RE = re.compile(
+    r"(?:両席|両者)\s*(?:とも|が|は|:|：)|(?:両席|両者)\s*$"
+    r"|2\s*席\s*とも")
+BOTH_TAIL_CLEAN_RE = re.compile(
+    r"[\s:：、。，．・\-—―/／()（）「」]*")
+# ASCII seat keywords match on word boundaries only, so a label
+# that merely contains a keyword inside a longer word
+# ("endothelial", "Dotfiles") does not become that seat.
+SEAT_RES = tuple(
+    (re.compile(r"(?<![a-z])" + re.escape(kw.lower()) + r"(?![a-z])"), name)
+    for kw, name in SEAT_KEYWORDS)
+
+
+def scope_section_to_head(text, head_sha):
+    """Drop lines that cite a different head SHA.
+
+    A section bound to the current head can still quote records of
+    a superseded round (e.g. "前 head `abc...` では両席 CLEAR").
+    Such lines are not evidence for the current head. Heading lines
+    and target-head lines are kept: they bind the section and carry
+    no verdicts.
+    """
+    kept = []
+    for line in text.split("\n"):
+        foreign = [tok for tok in SHA_TOKEN_RE.findall(line)
+                   if not head_sha.startswith(tok)]
+        if not foreign:
+            kept.append(line)
+            continue
+        if line.lstrip().startswith("#"):
+            kept.append(line)
+            continue
+        # A target-head declaration line carries no verdicts; a
+        # verdict line that cites a foreign head is that head's
+        # evidence, not this one's.
+        if TARGET_HEAD_RE.search(line) and "CLEAR" not in line \
+                and not has_unresolved_hold(line) \
+                and not any(r.search(line) for r in SATISFIED_RES):
+            kept.append(line)
+    return "\n".join(kept)
+
+
+def clear_seats(region):
+    """Distinct review seats with a CLEAR verdict in the region."""
+    seats = set()
+    for line in region.split("\n"):
+        for m in CLEAR_VERDICT_RE.finditer(line):
+            prefix = line[:m.start()]
+            both = BOTH_SEATS_RE.search(prefix)
+            if both:
+                tail = prefix[both.end():]
+                if BOTH_TAIL_CLEAN_RE.fullmatch(tail):
+                    seats.update(("both:1", "both:2"))
+                else:
+                    low_tail = tail.lower()
+                    seats.update(
+                        name for rx, name in SEAT_RES
+                        if rx.search(low_tail))
+                continue
+            low = prefix.lower()
+            seat = next((name for rx, name in SEAT_RES
+                         if rx.search(low)), None)
+            if seat:
+                seats.add(seat)
+    return seats
 
 
 def section_binds_head(text, head_sha):
@@ -384,13 +494,16 @@ def parse_ready(body, head_sha, ci):
     if target is None:
         return "review_wait", \
             "判定不能: 現行headを対象とするready checkセクションなし"
+    target = scope_section_to_head(target, head_sha)
     if "未成立" in target:
         return "review_wait", "レビュー待ち: ready check未成立"
     if has_unresolved_hold(target):
         return "review_wait", "レビュー待ち: ready check未成立（未解消のHOLD表記あり）"
+    if CLEAR_NEGATION_RE.search(target):
+        return "review_wait", "レビュー待ち: ready check未成立（CLEAR否定表記あり）"
     if not any(r.search(target) for r in SATISFIED_RES):
         return "review_wait", "レビュー待ち: ready check未成立"
-    if len(CLEAR_VERDICT_RE.findall(target)) < 2:
+    if len(clear_seats(target)) < 2:
         return "review_wait", "レビュー待ち: ready check未成立（CLEAR席不足）"
     if ci is None:
         return "review_wait", "判定不能: CI不明（現行headのcheck-runsなし）"

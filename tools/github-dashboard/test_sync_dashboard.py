@@ -116,6 +116,158 @@ class ParseReadyTest(unittest.TestCase):
         state, _ = sd.parse_ready(body, HEAD_A, "成功")
         self.assertEqual(state, "review_wait")
 
+    def test_same_seat_clear_twice_is_not_two_seats(self):
+        # Two CLEAR verdicts attributed to the same seat (Muse and
+        # Claude are one seat) must not satisfy the two-seat rule.
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                "- Muse 独立レビュー: CLEAR\n"
+                "- Claude レビュー: CLEAR\n"
+                "- ready check: 成立\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_negated_clear_vetoes(self):
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                "- Muse 独立レビュー: CLEAR\n"
+                "- Dot 独立レビュー: CLEARではない\n"
+                "- ready check: 成立\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_old_head_clear_lines_do_not_count(self):
+        # The section targets the current head, but both CLEAR
+        # verdicts are quoted records for an older head.
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                f"- Muse 独立レビュー: CLEAR（対象 head {HEAD_B}）\n"
+                f"- Dot 独立レビュー: CLEAR（対象 head {HEAD_B}）\n"
+                "- ready check: 成立\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_current_head_clear_lines_count(self):
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                f"- Muse 独立レビュー: CLEAR（対象 head {HEAD_A}）\n"
+                f"- Dot 独立レビュー: CLEAR（対象 head {HEAD_A}）\n"
+                "- ready check: 成立\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "ready_gate")
+
+    def test_both_seats_line_counts_as_two(self):
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                "- 両席: CLEAR\n"
+                "- ready check: 成立\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "ready_gate")
+
+    def test_unrecognised_labels_are_not_seats(self):
+        # CLEAR lines whose labels name no known reviewer must not
+        # invent seats, however their wording differs.
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                "- 1回目: CLEAR\n"
+                "- 2回目: CLEAR\n"
+                "- ready check: 成立\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_codex_and_dot_are_one_seat(self):
+        # Same model lineage: Codex + Dot is one seat, not two.
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                "- Codex レビュー: CLEAR\n"
+                "- Dot レビュー: CLEAR\n"
+                "- ready check: 成立\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_clear_toha_ienai_vetoes(self):
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                "- Muse 独立レビュー: CLEAR\n"
+                "- Dot 独立レビュー: CLEARとは言えない\n"
+                "- ready check: 成立\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_second_seat_label_alone_is_not_both_seats(self):
+        # "第2席" / "2席目" name one seat; a single such CLEAR line
+        # must not count as both seats.
+        for label in ("第2席", "2席目"):
+            body = ("## レビュー記録\n"
+                    f"- 対象 head: `{HEAD_A}`\n"
+                    f"- {label}: CLEAR\n"
+                    "- ready check: 成立\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", label)
+
+    def test_partial_both_seats_phrase_is_not_both(self):
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                "- 両席のうち Muse 1席のみ: CLEAR\n"
+                "- ready check: 成立\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_both_seats_tomo_counts_as_two(self):
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                "- 両席とも: CLEAR\n"
+                "- ready check: 成立\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "ready_gate")
+
+    def test_qualified_both_seats_phrase_is_not_both(self):
+        # A both-seats phrase qualified before the verdict (one
+        # seat named, "のみ", unfinished) clears that one seat
+        # only, never both.
+        for line in ("- 両席とも Muse のみ CLEAR",
+                     "- 両席: Muse のみ CLEAR",
+                     "- 両席とも未了だが Muse: CLEAR"):
+            body = ("## レビュー記録\n"
+                    f"- 対象 head: `{HEAD_A}`\n"
+                    f"{line}\n"
+                    "- ready check: 成立\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", line)
+
+    def test_both_seats_tail_must_be_clean_or_name_both(self):
+        # Any non-punctuation text between the both-seats phrase
+        # and the CLEAR takes the phrase out of the both-seats
+        # shortcut; the verdict then covers only the seats the
+        # intervening text names (none, one, or both).
+        for line in ("- 両席とも一方 CLEAR",
+                     "- 両席とも片席 CLEAR",
+                     "- 両席とも一部 CLEAR"):
+            body = ("## レビュー記録\n"
+                    f"- 対象 head: `{HEAD_A}`\n"
+                    f"{line}\n"
+                    "- ready check: 成立\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", line)
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                "- 両席とも Muse・Dot CLEAR\n"
+                "- ready check: 成立\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "ready_gate")
+
+    def test_keyword_substring_labels_are_not_seats(self):
+        # A label that merely contains a keyword inside a longer
+        # word ("endothelial", "Dotfiles") is not that reviewer.
+        for label in ("endothelial check", "Dotfiles作業の確認"):
+            body = ("## レビュー記録\n"
+                    f"- 対象 head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    f"- {label}: CLEAR\n"
+                    "- ready check: 成立\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", label)
+
 
 class CiStatusTest(unittest.TestCase):
     def setUp(self):
@@ -123,13 +275,21 @@ class CiStatusTest(unittest.TestCase):
         self.runs = []
         self.orig_gh = sd.gh
         sd.gh = lambda *a: {"status": 200, "check_runs": self.runs}
+        self.saved_required = sd.REQUIRED_CHECKS
+        sd.REQUIRED_CHECKS = {REPO: {"ci-required"}}
 
     def tearDown(self):
         sd.gh = self.orig_gh
+        sd.REQUIRED_CHECKS = self.saved_required
         sd._checks_cache.clear()
 
+    def mk_run(self, name, status="completed", conclusion="success"):
+        return {"name": name, "status": status,
+                "conclusion": conclusion}
+
     def test_all_success(self):
-        self.runs = [{"status": "completed", "conclusion": "success"}] * 3
+        self.runs = [self.mk_run("ci-required"), self.mk_run("extra"),
+                     self.mk_run("extra-2")]
         self.assertEqual(sd.ci_status(REPO, HEAD_A), "成功")
 
     def test_no_runs_is_unknown(self):
@@ -137,13 +297,26 @@ class CiStatusTest(unittest.TestCase):
         self.assertIsNone(sd.ci_status(REPO, HEAD_A))
 
     def test_failure_conclusion(self):
-        self.runs = [{"status": "completed", "conclusion": "success"},
-                     {"status": "completed", "conclusion": "failure"}]
+        self.runs = [self.mk_run("ci-required"),
+                     self.mk_run("extra", conclusion="failure")]
         self.assertEqual(sd.ci_status(REPO, HEAD_A), "失敗")
 
     def test_pending_is_incomplete(self):
-        self.runs = [{"status": "in_progress", "conclusion": None}]
+        self.runs = [self.mk_run("ci-required", status="in_progress",
+                              conclusion=None)]
         self.assertEqual(sd.ci_status(REPO, HEAD_A), "未完了")
+
+    def test_unconfigured_repo_is_unknown(self):
+        # With no required checks configured for the repository,
+        # even an all-success run list cannot certify CI: an
+        # unrelated successful run is indistinguishable from the
+        # repository's own jobs.
+        sd.REQUIRED_CHECKS = {}
+        self.runs = [self.mk_run("unrelated")]
+        self.assertIsNone(sd.ci_status(REPO, HEAD_A))
+        sd._checks_cache.clear()
+        self.runs = [self.mk_run("ci-required"), self.mk_run("extra")]
+        self.assertIsNone(sd.ci_status(REPO, HEAD_A))
 
     def test_required_checks_missing_is_unknown(self):
         saved = sd.REQUIRED_CHECKS
@@ -237,13 +410,17 @@ class RepoCardsTest(unittest.TestCase):
                         "truncated": self.truncated}
             if args[0] == "checks":
                 return {"status": 200, "check_runs": [
-                    {"status": "completed", "conclusion": "success"}]}
+                    {"name": "ci-required", "status": "completed",
+                     "conclusion": "success"}]}
             raise AssertionError(args)
         sd.gh = stub
+        self.saved_required = sd.REQUIRED_CHECKS
+        sd.REQUIRED_CHECKS = {REPO: {"ci-required"}}
         self.now = datetime(2026, 1, 2, tzinfo=sd.JST)
 
     def tearDown(self):
         sd.gh = self.orig_gh
+        sd.REQUIRED_CHECKS = self.saved_required
         sd._checks_cache.clear()
 
     def build(self):
