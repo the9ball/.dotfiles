@@ -62,7 +62,11 @@ several review rounds for different heads side by side):
   ...", "head `...`", "(head `...`)", "Head: ..."). A token made
   only of digits is never a SHA: comment numbers and run IDs in
   review records must not make a line look like another head's
-  record. CLEARs and HOLDs recorded in sections for older heads
+  record. A token whose immediate preceding context names it as
+  a tree object ("ツリー" / "tree", e.g. "競合解消ツリー
+  `4ff431e`") is a tree SHA, not a head SHA, and never binds or
+  scopes a section either: the tree is the object the current
+  head itself points at (PR #528). CLEARs and HOLDs recorded in sections for older heads
   belong to superseded review rounds and are ignored. When no
   section targets the current head, the check is undecidable and
   fails closed to review_wait.
@@ -82,8 +86,19 @@ several review rounds for different heads side by side):
   same seat count once; Codex and Dot are one seat, being the
   same model lineage; a "両席" line counts as two unless the
   text between the phrase and the verdict limits it to one
-  side), no "未成立" / "不成立" / "成立していない", no negated
-  CLEAR, and no unresolved HOLD verdict. (Scenario labels such
+  side — a tail naming only one seat counts as that seat, and
+  a tail carrying a Latin token other than a seat keyword or
+  the neutral word "head" (an auxiliary reviewer's name, say)
+  is ambiguous and never counts as both; a seat named only
+  inside a parenthesised segment that carries a pending
+  marker (待ち/予定/見込み/保留/未) has not reported and is
+  not attributed the verdict), no "未成立" / "不成立" /
+  "成立していない", no negated CLEAR, and no unresolved HOLD
+  verdict. A satisfaction mention that is itself negated or
+  planned ("成立していない", "成立 予定", "成立予定") anywhere
+  in the section vetoes satisfaction on every path, including
+  the complete-record path below (a mention its own fragment
+  attributes to a superseded head is history, as with HOLDs). (Scenario labels such
   as "〜時HOLD" / "懸念HOLD" in tabletop descriptions are not
   verdicts and do not veto. A HOLD that its own sentence
   attributes to a superseded head and records as resolved —
@@ -100,8 +115,11 @@ several review rounds for different heads side by side):
   does not count, a "CLEAR" followed by 待ち/予定/見込み/予
   does not count as a seat, and a HOLD verdict is recognised
   with a 、/。/待ち continuation as well ("HOLD、修正待ち"
-  vetoes). Markdown emphasis ("**HOLD**") does not hide a
-  verdict.
+  vetoes). Markdown decoration does not hide a verdict:
+  emphasis asterisks ("**HOLD**", "*HOLD*"), backquotes
+  ("`HOLD`") and underscore emphasis ("_HOLD_") are normalised
+  away before judging (underscores inside an identifier are
+  not emphasis and stay).
 - CI is never read from the body. It comes from the API helper's
   read-only `checks` command (check-runs of the current head SHA).
   CI success requires required check names configured for the
@@ -561,6 +579,38 @@ SATISFIED_RES = [
     re.compile(r"[Rr]eady check[^\n]{0,80}(?<![未不])成立"
                r"(?!\s*[予見])(?!" + NEG_TAIL + r")"),
 ]
+# The SATISFIED_RES guards above judge each candidate statement
+# on its own, but the complete-record path (both seats' CLEARs
+# plus a CI-success statement) has no statement to guard: a
+# section that elsewhere records the satisfaction itself as
+# negated or merely planned ("Ready check: 成立していない",
+# "成立 予定", "成立予定") must not be read as satisfied through
+# that back door. Any 成立 mention in the section that is
+# negated (未/不 prefix, or a NEG_TAIL tail) or planned
+# (予定/見込み tail, with or without a space) therefore vetoes
+# satisfaction on every path. As with has_unresolved_hold, a
+# mention its own fragment attributes to a superseded head
+# (OLD_HEAD_MARKERS before it) is history and does not veto.
+SATISFIED_PLANNED_RE = re.compile(r"\s*(?:する\s*)?(?:予定|見込み)")
+SATISFIED_NEGATED_RE = re.compile(NEG_TAIL)
+
+
+def has_blocked_satisfaction(region):
+    """Whether the region records satisfaction as negated/planned."""
+    for line in region.split("\n"):
+        for frag in _fragments(line):
+            for m in re.finditer("成立", frag):
+                before, after = frag[:m.start()], frag[m.end():]
+                if any(marker in before
+                       for marker in OLD_HEAD_MARKERS):
+                    continue
+                if m.start() > 0 and frag[m.start() - 1] in "未不":
+                    return True
+                if SATISFIED_PLANNED_RE.match(after):
+                    return True
+                if SATISFIED_NEGATED_RE.match(after):
+                    return True
+    return False
 # A CI-success statement inside the ready check section. The CI
 # verdict itself never comes from body text; this only recognises
 # the complete-record form of a ready check (head + both seats +
@@ -639,9 +689,27 @@ def sha_tokens(text):
     the very lines that carry the current head's verdicts — or
     hide a HOLD line the same way. A real (possibly shortened)
     head SHA contains at least one a-f letter in practice.
+
+    A token whose immediate preceding context (the last dozen or
+    so characters) names it as a tree object ("ツリー" / "tree",
+    e.g. "競合解消ツリー `4ff431e`" or "(tree `4ff431e`...)") is a
+    tree SHA, not a head SHA: the tree of the current head is the
+    same object the head points at, so mistaking it for a
+    different head would discard the very verdict lines that
+    cite it (PR #528). The head token next to it ("head:
+    `803544b`（tree `4ff431e`...)") has no such context and
+    still binds as before.
     """
-    return [tok for tok in SHA_TOKEN_RE.findall(text)
-            if any(c in "abcdef" for c in tok)]
+    out = []
+    for m in SHA_TOKEN_RE.finditer(text):
+        tok = m.group(1)
+        if not any(c in "abcdef" for c in tok):
+            continue
+        before = text[max(0, m.start() - 16):m.start()].lower()
+        if "ツリー" in before or "tree" in before:
+            continue
+        out.append(tok)
+    return out
 
 # Seat attribution for CLEAR verdicts: the seat is named by the
 # label before the verdict on the same line. The seats are the
@@ -737,6 +805,29 @@ def scope_section_to_head(text, head_sha):
 
 
 LABEL_SEP_RE = re.compile(r"[:：]")
+# Parenthesised segments that carry a pending marker (待ち/
+# 予定/見込み/保留/未) describe a seat that has NOT reported
+# yet, so a seat named only inside such a segment must not be
+# attributed the verdict outside it: "Muse (Dot は待ち):
+# CLEAR" is Muse's CLEAR alone, not Dot's. Segments without a
+# pending marker (a comment-number note, say) stay in place.
+PENDING_PAREN_RE = re.compile(r"[（(][^（）()]*[）)]")
+PENDING_PAREN_MARKERS = ("待ち", "予定", "見込み", "保留", "未")
+# Latin tokens allowed in a both-seats tail besides the seat
+# keywords themselves: only the neutral word "head" ("両席が
+# 現行 head で CLEAR"). Any other Latin token (an auxiliary
+# reviewer's name, say "Gemini") makes the tail ambiguous: the
+# both-seats shortcut must not fire, and only the seats the
+# tail explicitly names count.
+BOTH_TAIL_LATIN_OK = {"dot", "codex", "claude", "Muse", "head"}
+
+
+def _strip_pending_parens(text):
+    def repl(m):
+        seg = m.group(0)
+        return "" if any(k in seg for k in PENDING_PAREN_MARKERS) \
+            else seg
+    return PENDING_PAREN_RE.sub(repl, text)
 
 
 def clear_seats(region):
@@ -744,7 +835,7 @@ def clear_seats(region):
     seats = set()
     for line in region.split("\n"):
         for m in CLEAR_VERDICT_RE.finditer(line):
-            prefix = line[:m.start()]
+            prefix = _strip_pending_parens(line[:m.start()])
             both = BOTH_SEATS_RE.search(prefix)
             if both:
                 tail = prefix[both.end():]
@@ -754,10 +845,14 @@ def clear_seats(region):
                     low_tail = tail.lower()
                     named = {name for rx, name in SEAT_RES
                              if rx.search(low_tail)}
+                    ambiguous = any(
+                        tok not in BOTH_TAIL_LATIN_OK
+                        for tok in re.findall(r"[a-z]+", low_tail))
                     if named:
                         seats.update(named)
-                    elif not any(marker in tail
-                                 for marker in LIMITING_MARKERS):
+                    elif not ambiguous and not any(
+                            marker in tail
+                            for marker in LIMITING_MARKERS):
                         seats.update(("both:1", "both:2"))
                 continue
             # A label that lists several reviewers before the
@@ -826,15 +921,30 @@ def parse_ready(body, head_sha, ci):
         return "review_wait", \
             "判定不能: 現行headを対象とするready checkセクションなし"
     target = scope_section_to_head(target, head_sha)
-    # Markdown emphasis ("**HOLD**", "**CLEAR**") does not hide a
-    # verdict from any of the checks below.
-    target = target.replace("**", "")
+    # Markdown decoration does not hide a verdict from any of
+    # the checks below: emphasis asterisks ("**HOLD**",
+    # "*HOLD*") and backquotes ("`HOLD`") are stripped, and
+    # underscore emphasis around a verdict word ("_HOLD_") is
+    # unwrapped. Underscores inside an identifier (snake_case)
+    # are not emphasis and are left alone: an underscore that
+    # touches a word character on its outer side never starts
+    # or ends an emphasis span here.
+    target = target.replace("**", "").replace("*", "") \
+        .replace("`", "")
+    target = re.sub(r"(?<![\w])_+(HOLD|CLEAR)_+(?![\w])",
+                    r"\1", target)
+    target = re.sub(r"(?<![\w])_+(HOLD|CLEAR)(?![\w])",
+                    r"\1", target)
+    target = re.sub(r"(?<![\w])(HOLD|CLEAR)_+(?![\w])",
+                    r"\1", target)
     if "未成立" in target or "不成立" in target:
         return "review_wait", "レビュー待ち: ready check未成立"
     if has_unresolved_hold(target):
         return "review_wait", "レビュー待ち: ready check未成立（未解消のHOLD表記あり）"
     if CLEAR_NEGATION_RE.search(target):
         return "review_wait", "レビュー待ち: ready check未成立（CLEAR否定表記あり）"
+    if has_blocked_satisfaction(target):
+        return "review_wait", "レビュー待ち: ready check未成立（成立の否定・保留表記あり）"
     seats = clear_seats(target)
     if len(seats) < 2:
         return "review_wait", "レビュー待ち: ready check未成立（CLEAR席不足）"

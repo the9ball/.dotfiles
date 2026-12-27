@@ -17,6 +17,49 @@ HEAD_A = "aaaaaaa1111111" + "0" * 26
 HEAD_B = "bbbbbbb2222222" + "0" * 26
 HEAD_C = "ccccccc3333333" + "0" * 26
 
+# The real body of PR #528 (head 803544b...), whose Muse
+# CLEAR line cites the conflict-resolution tree SHA.
+BODY_528 = """## 概要
+
+Closes #506
+
+自律エージェント共通指示 `autonomous-agents/custom-instructions.md` に新節「コマンド出力の読み方」を追加します。
+
+- task_id: `MUSE-506-20261227`
+- 実装担当: Muse
+- 依頼元: ユーザー（Issue #506、着手承認 2026-12-27）
+- レビュー担当: Muse 独立レビュー（Advisor 最終評価席）＋ Dot 独立レビュー（独立詳細レビュー席）。Gemini サブレビューは必須席に数えません。
+
+## 変更内容
+
+- 長くなることが見込まれるコマンドやスクリプトの実行（テスト一式、ビルド、CI ログの取得など）では、出力をそのまま全行読まず、一旦ログファイルへ保存してから、grep、対象行の抽出、先頭や末尾の確認で、必要な部分だけを読む。
+- 失敗したときは、まずエラー行とその前後、末尾のサマリから当たりを付け、必要になった範囲だけを追加で読む。
+- 短い出力で完結するコマンドは対象としない。この読み方のために過剰な手順を増やさない。
+- ログはリポジトリの外の一時領域に置き、標準エラーも保存し、不要になったら削除する。成否は、抽出した行ではなく、元のコマンドの終了コードと失敗を示す行で判断する。（Ready 後の Claude Code＋Codex 統合レビューの任意指摘 P3-1 / P3-2 への対応として、レビュアー提示の修正案文をそのまま追加）
+- 認証情報などの秘密情報を出力するコマンドでは、出力を抑えるかマスクしてから保存する。（第2ラウンド: 同統合レビューの再レビューで出た任意指摘 P3「秘密情報を含む出力の扱いがない」への対応として、レビュアー提示の修正案文をそのまま追加）
+
+置き場所は共通指示としました。トークン効率の一般原則であり、リポジトリ README が同ファイルを自律型 AI 向け共通指示の正本と定めているためです。各エージェント向けガイドへの複製はしていません。ローカルLLM向け規定の原文はこのリポジトリ内にないため、文言は Issue の提案に寄せ、対象範囲と例外の定義を揃えました。
+
+pin テスト: `link-targets/agents/tools/test-instructions.py` は本ファイルを参照しておらず、固定文言はないため、テストの追加・更新はしていません。
+
+## 検証
+
+- push 前チェック（隔離 Linux 向け承認済み代替手順）: `prek run --all-files --stage manual` 成功（exit 0）、`sh scripts/check-instructions.sh test` 成功（144 tests OK, skipped=2 は想定内の Windows skip）。GitHub Actions の全ジョブとコミット範囲の秘密情報スキャンはこの代替手順では未検証で、CI で確認します。
+- 規定文書全体を通読し、変更箇所とほかの箇所の矛盾、用語の不統一、文のつながりの崩れがないことを確認済みです。
+
+## Ready check
+
+- head: `803544be3dcdbc74109015b2e24b78e3a6718a24`（tree `4ff431e15688d4c9ff0e9cebe33d2f0a8c5c83a3`、base / merge-base: master `72c19a468aa7a19d884c1faec3a7bc16add8443c`、実比較は1ファイル +4行のみ）
+- CI: 全3ジョブ成功（ci-required / docker-router-regression / syntax-and-secrets、いずれも上記 head、run 52128662778）
+- Muse 独立レビュー: CLEAR（競合解消ツリー `4ff431e` を対象に全文確認。上記 head のツリーと同一。両節の全文残存、本 PR の節の内容不変、master 側変更の取りこぼしなし、文書全体の整合を確認。指摘なし）
+- Dot 独立レビュー: CLEAR（競合解消後の再レビュー、PR コメント 8123599582、the9ball-dot-agent[bot]、上記 head。P1/P2 なし、必須修正なし。2親マージ・merge-base・両節の完全一致・CI 全3ジョブ成功を確認済み）
+- Gemini サブレビュー: 初回 head で CLEAR。以後の差分はレビュアー提示文の追加と競合解消のみのため省略（必須席ではありません）
+- 経緯: 初回 Ready（head `9cecf7d`）後に Claude Code＋Codex 統合レビュー CLEAR（任意 P3-1 / P3-2、修正推奨）が届いたため、Draft に戻して修正し、通常の再レビュー（Draft 化・全文レビュー・現行 CI）で揃え直した。限定再レビュー経路は使っていない。第2ラウンドは、同統合レビューの再レビュー（head `a327184` 対象、CLEAR・必須なし）で新規の任意指摘 P3（秘密情報を含む出力の扱い）が出たため、再度 Draft に戻して修正案文を追加し、同じ通常ループで揃え直した。第3ラウンドは、同統合レビューの再レビュー（head `dc978dc` 対象、CLEAR・指摘なし）で #529 のマージによる master との競合が判明したため、Draft に戻し、「作業文脈の分離」と「コマンド出力の読み方」の両節を残して競合を解消し、master を第2親とするマージコミットで新 head とし、同じ通常ループで揃え直した。
+
+上記が同一 head で揃ったため Ready 化します。マージは最終ゲートとしてユーザーの判断に残します。
+"""
+HEAD_528 = "803544be3dcdbc74109015b2e24b78e3a6718a24"
+
 
 def body_a(head=HEAD_A):
     return ("## レビュー記録\n"
@@ -1139,6 +1182,86 @@ class ParseReadyTest(unittest.TestCase):
                     "- ready check: 成立\n")
             state, _ = sd.parse_ready(body, HEAD_A, "成功")
             self.assertEqual(state, "review_wait", label)
+
+    # PR #522 re-review HOLD (P2 x2) regression tests.
+
+    def _complete_record_body(self, extra=""):
+        return ("## Ready check\n"
+                f"- head: `{HEAD_A}`\n"
+                "- Muse 独立レビュー: CLEAR\n"
+                "- Dot 独立レビュー: CLEAR\n"
+                "- CI: 現行 head で全3ジョブ success\n"
+                + extra)
+
+    def test_negated_satisfaction_blocks_complete_record(self):
+        # P2-1a: an explicit "成立していない" must veto even
+        # though the complete record (both seats + CI statement)
+        # is present; the guards on the statement paths alone
+        # left this back door open.
+        body = self._complete_record_body(
+            "- Ready check: 成立していない\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_planned_satisfaction_space_blocks_complete_record(self):
+        # P2-1b: "成立 予定" (with a space) is a plan, not a
+        # result, on the complete-record path too.
+        body = self._complete_record_body(
+            "- Ready check: 成立 予定\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_planned_satisfaction_nospace_blocks_complete_record(self):
+        # P2-1c: "成立予定" (no space) likewise.
+        body = self._complete_record_body(
+            "- Ready check: 成立予定\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_underscore_emphasis_hold_vetoes(self):
+        # P2-1d: "_HOLD_" is a HOLD verdict in underscore
+        # emphasis; decoration must not hide it.
+        body = body_a() + "- 再レビュー: _HOLD_\n"
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_backquote_hold_vetoes(self):
+        # P2-1e: "`HOLD`" is a HOLD verdict in a code span.
+        body = body_a() + "- 再レビュー: `HOLD`\n"
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_both_seats_gemini_is_not_both_seats(self):
+        # P2-2a: "両席とも Gemini CLEAR" names an auxiliary
+        # reviewer between the both-seats phrase and the
+        # verdict; the tail is ambiguous and counts as no seat.
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                "- 両席とも Gemini CLEAR\n"
+                "- ready check: 成立\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_pending_parenthetical_seat_is_not_counted(self):
+        # P2-2b: "Muse (Dot は待ち): CLEAR" is Muse's CLEAR
+        # alone; Dot is named only inside a pending
+        # parenthetical and has not reported.
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                "- Muse (Dot は待ち): CLEAR\n"
+                "- ready check: 成立\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_pr528_tree_sha_body_is_ready_gate(self):
+        # P2-2c: the real PR #528 body. Its Muse CLEAR line
+        # cites the conflict-resolution tree SHA `4ff431e`,
+        # which is the current head's own tree, not another
+        # head; the seat must not be discarded as a foreign
+        # head's record.
+        state, detail = sd.parse_ready(BODY_528, HEAD_528, "成功")
+        self.assertEqual(state, "ready_gate")
+        self.assertIn("成立", detail)
 
 
 class CiStatusTest(unittest.TestCase):
