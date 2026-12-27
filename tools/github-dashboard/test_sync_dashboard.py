@@ -1263,6 +1263,108 @@ class ParseReadyTest(unittest.TestCase):
         self.assertEqual(state, "ready_gate")
         self.assertIn("成立", detail)
 
+    def test_both_seats_pending_paren_is_not_both_seats(self):
+        # Dot re-review of e39cd95: "両席とも（Dot の結果待ち）:
+        # CLEAR" parks the pending seat inside a parenthetical
+        # in the both-seats tail. Stripping the parenthetical
+        # leaves a clean tail, but the claim is ambiguous and
+        # must not count as both seats.
+        for seats in ("- 両席とも（Dot の結果待ち）: CLEAR\n",
+                      "- 両席とも (Dot は待ち): CLEAR\n"):
+            body = ("## レビュー記録\n"
+                    f"- 対象 head: `{HEAD_A}`\n"
+                    + seats +
+                    "- Ready check: 成立\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", seats)
+
+    def test_non_affirmative_ready_line_blocks_complete_record(self):
+        # Local review of cafa1a7: a ready check line recording
+        # a non-result status (保留 / 未確認 / 未実施) is not an
+        # affirmative satisfaction, so the complete-record path
+        # (both seats + a CI-success statement) must not fire.
+        for word in ("保留", "未確認", "未実施"):
+            body = ("## レビュー記録\n"
+                    f"- 対象 head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    "- Dot 独立レビュー: CLEAR\n"
+                    f"- Ready check: {word}\n"
+                    "- CI: success\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", word)
+
+    def test_hold_continuation_variants_veto(self):
+        # Local review of cafa1a7: a HOLD verdict counts
+        # whatever follows it — a colon continuation, を維持 /
+        # 継続, corner brackets, or a table cell — not only the
+        # continuations an earlier whitelist enumerated.
+        for line in ("- Dot 独立レビュー: HOLD: 修正待ち\n",
+                     "- Dot 独立レビュー: HOLD を維持\n",
+                     "- Dot 独立レビュー: HOLD 継続\n",
+                     "- Dot 独立レビュー: 「HOLD」\n",
+                     "| Dot 独立レビュー | HOLD |\n"):
+            body = body_a() + line
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", line)
+
+    def test_hold_with_base_sha_still_vetoes(self):
+        # Local review of cafa1a7: a SHA cited as a base object
+        # ("HOLD（base `c310024a`）") is not bound to a head, so
+        # the line is not another head's record and the HOLD on
+        # it must not be scoped away.
+        body = body_a() + f"- Dot 独立レビュー: HOLD（base `{HEAD_B[:7]}`）\n"
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_planned_clear_with_no_particle_is_not_a_seat(self):
+        # Local review of cafa1a7: "CLEAR の予定" mentions
+        # CLEAR as a plan (の between the word and 予定); it is
+        # not the seat's verdict.
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                "- Muse 独立レビュー: CLEAR\n"
+                "- Dot 独立レビュー: CLEAR の予定\n"
+                "- ready check: 成立\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_two_seats_back_to_back_on_one_line_count(self):
+        # Local review of cafa1a7: "Muse: CLEAR、Dot: CLEAR"
+        # records one verdict per seat on a single line; the
+        # second verdict belongs to the seat named just before
+        # it, not to the first seat again.
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                "- Muse: CLEAR、Dot: CLEAR\n"
+                "- ready check: 成立\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "ready_gate")
+
+    def test_trailing_status_section_does_not_displace_record(self):
+        # Local review of cafa1a7 (PR #497's shape): a trailing
+        # 状態 section that binds the head and only points back
+        # at the record ("ready check は上記") holds no evidence
+        # and must not displace the ready check section.
+        body = body_a() + ("\n## 状態\n\n"
+                           f"Ready化しました（ready check は上記）。"
+                           f"head `{HEAD_A}`。\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "ready_gate")
+
+    def test_approval_equivalent_counts_as_seat_verdict(self):
+        # PR #497 records its Muse seat as
+        # "approval-equivalent" rather than CLEAR; that is the
+        # seat's positive verdict in the operation's other
+        # wording and counts under the same guards.
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                "- Muse 独立レビュー: approval-equivalent"
+                "（P1・P2なし）\n"
+                "- Dot 独立レビュー: CLEAR\n"
+                "- ready check: 成立\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "ready_gate")
+
 
 class CiStatusTest(unittest.TestCase):
     def setUp(self):

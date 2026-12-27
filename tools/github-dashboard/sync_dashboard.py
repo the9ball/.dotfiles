@@ -56,7 +56,10 @@ several review rounds for different heads side by side):
   starting with "# HISTORICAL" (older bodies keep superseded records).
 - Evaluation is per section: the current block is split at ATX
   heading lines, and only the latest section that targets the
-  current head is evaluated. A section targets a head when the
+  current head is evaluated. A section that binds the head but
+  only points back at the record ("ready check は上記", e.g. a
+  trailing 状態 section) holds no evidence and does not displace
+  the latest evidence-bearing section. A section targets a head when the
   SHA (a shortened prefix is enough) appears on the section's
   heading line or on a line that names it as a head ("対象 head:
   ...", "head `...`", "(head `...`)", "Head: ..."). A token made
@@ -77,7 +80,11 @@ several review rounds for different heads side by side):
   ready check section), and inside a line, sentence fragments
   citing a different head SHA are dropped while the rest of the
   line stays (a line can record the current head's verdicts and
-  quote an older head in a later sentence).
+  quote an older head in a later sentence). A SHA counts as
+  another head's only when the fragment itself binds it to a
+  head (the word "head" before it); a SHA cited in another role
+  — a base object attached to a verdict ("HOLD（base
+  `c310024a`）") — does not scope the fragment away.
 - The check is satisfied when the scoped section records all of:
   "CLEAR" verdicts from at least two distinct review seats (the
   seats are the two required lineages, Claude and Dot; auxiliary
@@ -92,13 +99,21 @@ several review rounds for different heads side by side):
   is ambiguous and never counts as both; a seat named only
   inside a parenthesised segment that carries a pending
   marker (待ち/予定/見込み/保留/未) has not reported and is
-  not attributed the verdict), no "未成立" / "不成立" /
+  not attributed the verdict; a pending parenthetical parked
+  inside a both-seats tail ("両席とも（Dot の結果待ち）:
+  CLEAR") makes the claim ambiguous and counts as neither
+  seat), no "未成立" / "不成立" /
   "成立していない", no negated CLEAR, and no unresolved HOLD
-  verdict. A satisfaction mention that is itself negated or
+  verdict. A verdict may also be recorded as
+  "approval-equivalent" / "承認相当" (PR #497's Muse seat);
+  it counts as that seat's verdict under the same guards. A
+  satisfaction mention that is itself negated or
   planned ("成立していない", "成立 予定", "成立予定") anywhere
   in the section vetoes satisfaction on every path, including
   the complete-record path below (a mention its own fragment
-  attributes to a superseded head is history, as with HOLDs). (Scenario labels such
+  attributes to a superseded head is history, as with HOLDs),
+  and so does a ready check line that records a non-result
+  status ("Ready check: 保留" / 未確認 / 未実施 / 未完了). (Scenario labels such
   as "〜時HOLD" / "懸念HOLD" in tabletop descriptions are not
   verdicts and do not veto. A HOLD that its own sentence
   attributes to a superseded head and records as resolved —
@@ -113,9 +128,15 @@ several review rounds for different heads side by side):
 - Planned or pending wording is not a result, with or without a
   space before it: a satisfied statement followed by 予定/見込み
   does not count, a "CLEAR" followed by 待ち/予定/見込み/予
-  does not count as a seat, and a HOLD verdict is recognised
-  with a 、/。/待ち continuation as well ("HOLD、修正待ち"
-  vetoes). Markdown decoration does not hide a verdict:
+  (a の may sit between the word and the marker: "CLEAR の予定")
+  does not count as a seat, and a HOLD verdict counts whatever
+  follows it ("HOLD、修正待ち", "HOLD: 修正待ち", "HOLD を維持",
+  a quoted 「HOLD」 and a HOLD in a table cell all veto); only
+  the character before it decides whether it is a verdict at
+  all, so compound scenario labels ending in HOLD stay excluded.
+  Verdicts listed back to back on one line ("Muse: CLEAR、
+  Dot: CLEAR") are attributed per segment, each to the seat
+  named just before it. Markdown decoration does not hide a verdict:
   emphasis asterisks ("**HOLD**", "*HOLD*"), backquotes
   ("`HOLD`") and underscore emphasis ("_HOLD_") are normalised
   away before judging (underscores inside an identifier are
@@ -444,11 +465,17 @@ def ci_status(repo, head_sha):
 
 
 # A HOLD verdict as recorded for a review seat ("Muse HOLD P2x4",
-# "HOLD（...）", "結果はHOLDでした", "HOLD、修正待ち"). Scenario
-# labels in tabletop descriptions ("変更時HOLD", "懸念HOLD",
-# "不成立時HOLD") are compound nouns ending in HOLD, not verdicts,
-# and must not veto: PR #502's region only mentions HOLD in that
-# descriptive form.
+# "HOLD（...）", "結果はHOLDでした", "HOLD、修正待ち"). What
+# follows the word does not matter: a whitelist of continuations
+# silently missed real verdicts ("HOLD: 修正待ち", "HOLD を維持",
+# "HOLD 継続", a quoted 「HOLD」, a HOLD in a table cell), so any
+# standalone HOLD token counts (an ASCII letter right after it
+# would make it a different word, "HOLDING", and is excluded).
+# Scenario labels in tabletop descriptions ("変更時HOLD", "懸念
+# HOLD", "不成立時HOLD") are compound nouns ending in HOLD, not
+# verdicts, and must not veto: the character before HOLD is a
+# kanji there, never one of the separators below, and PR #502's
+# region only mentions HOLD in that descriptive form.
 # The negated tail of a verdict, shared by the CLEAR, 成立,
 # 解消 and CI guards. It is composed, not enumerated: every
 # verb stem takes the same suffix (_NEG_SUFFIX) — a direct
@@ -503,8 +530,7 @@ NEG_TAIL = (
     _NEG_SAY + _NEG_SUFFIX +
     r")")
 HOLD_VERDICT_RE = re.compile(
-    r"(?:^|[\s:：・、。(（はが])HOLD\s*"
-    r"(?:[（(]|P\d|×|でした|です|相当|のみ|、|。|待ち|—|-|$)", re.M)
+    r"(?:^|[\s:：・、。(（「『はが])HOLD(?![A-Za-z])", re.M)
 # A HOLD that its own sentence attributes to a superseded head
 # (初版 / 旧 head / 前 head / 前回 / an earlier head) and records
 # as resolved there — fixed (in a completed form only), or
@@ -595,6 +621,26 @@ SATISFIED_PLANNED_RE = re.compile(r"\s*(?:する\s*)?(?:予定|見込み)")
 SATISFIED_NEGATED_RE = re.compile(NEG_TAIL)
 
 
+READY_CHECK_LINE_RE = re.compile(r"ready check", re.I)
+NON_AFFIRMATIVE_MARKERS = ("保留", "未確認", "未実施", "未完了")
+
+
+def has_non_affirmative_ready_line(region):
+    """Whether a ready check line records a non-result status.
+
+    "Ready check: 保留" (or 未確認 / 未実施 / 未完了) states the
+    check has not been satisfied, whatever else the section
+    records. When the ready check line itself is not an
+    affirmative satisfaction, a CI-success statement must not
+    satisfy the check through the complete-record path either.
+    """
+    for line in region.split("\n"):
+        if READY_CHECK_LINE_RE.search(line) and \
+                any(k in line for k in NON_AFFIRMATIVE_MARKERS):
+            return True
+    return False
+
+
 def has_blocked_satisfaction(region):
     """Whether the region records satisfaction as negated/planned."""
     for line in region.split("\n"):
@@ -661,11 +707,26 @@ def has_ci_statement(region):
             return True
     return False
 # A seat result counts only as a verdict: "CLEAR待ち" (waiting for
-# a review) and "CLEAR 予定" (planned, space included) mention
-# CLEAR without being one, so a plain substring count overcounts
-# seats.
+# a review) and "CLEAR 予定" / "CLEAR の予定" (planned, space and
+# の included) mention CLEAR without being one, so a plain
+# substring count overcounts seats.
 CLEAR_VERDICT_RE = re.compile(
-    r"CLEAR(?!\s*[待ち予見込])(?!" + NEG_TAIL + r")")
+    r"CLEAR(?!\s*(?:の|する)?\s*[待ち予見込])(?!" + NEG_TAIL + r")")
+# The same positive verdict in the operation's other wording:
+# "approval-equivalent" / "承認相当" (PR #497 records its Muse
+# seat that way, with "P1・P2なし"). It counts as that seat's
+# verdict under the same planned / negated guards as CLEAR.
+APPROVAL_EQUIV_RE = re.compile(
+    r"(?:approval[\s\-]?equivalent|承認相当)"
+    r"(?!\s*(?:の|する)?\s*[待ち予見込])(?!" + NEG_TAIL + r")",
+    re.I)
+
+
+def _verdict_matches(line):
+    """All positive seat verdicts on a line, in order."""
+    ms = list(CLEAR_VERDICT_RE.finditer(line)) \
+        + list(APPROVAL_EQUIV_RE.finditer(line))
+    return sorted(ms, key=lambda m: m.start())
 # A negated CLEAR ("CLEARではない", "not CLEAR", "CLEARなし",
 # "CLEARとは言えない", "CLEARしていない", "CLEARはしていない",
 # "CLEARしていません") is a statement that the seat has not
@@ -757,6 +818,26 @@ def _fragments(line):
     return [p for p in parts if p.strip()]
 
 
+def _foreign_head_tokens(frag, head_sha):
+    """SHA tokens in frag that mark it as another head's record.
+
+    Only a SHA the fragment itself binds to a head counts: one
+    preceded inside the fragment by the word "head" ("対象 head:
+    ...", "head `...`"), the same binding section_binds_head
+    recognises. A SHA cited in another role — a base object
+    attached to a verdict ("HOLD（base `c310024a`）") — does not
+    make the fragment another head's record, so the verdict on
+    the line is not scoped away.
+    """
+    out = []
+    for tok in sha_tokens(frag):
+        if head_sha.startswith(tok):
+            continue
+        if HEAD_WORD_RE.search(frag[:frag.find(tok)]):
+            out.append(tok)
+    return out
+
+
 def scope_section_to_head(text, head_sha):
     """Drop the parts of a section that belong to a different head.
 
@@ -792,8 +873,7 @@ def scope_section_to_head(text, head_sha):
             kept.append(line)
             continue
         frags = [f for f in _fragments(line)
-                 if not any(not head_sha.startswith(t)
-                            for t in sha_tokens(f))]
+                 if not _foreign_head_tokens(f, head_sha)]
         if frags:
             kept.extend(frags)
         else:
@@ -834,10 +914,26 @@ def clear_seats(region):
     """Distinct review seats with a CLEAR verdict in the region."""
     seats = set()
     for line in region.split("\n"):
-        for m in CLEAR_VERDICT_RE.finditer(line):
+        prev_end = 0
+        for m in _verdict_matches(line):
+            seg = line[prev_end:m.start()]
+            prev_end = m.end()
             prefix = _strip_pending_parens(line[:m.start()])
             both = BOTH_SEATS_RE.search(prefix)
             if both:
+                # A pending parenthetical inside the both-seats
+                # tail ("両席とも（Dot の結果待ち）: CLEAR") says
+                # a seat has not reported. Stripping it would
+                # leave a clean-looking tail and count both
+                # seats, so the stripped form must not decide
+                # here: the claim is ambiguous and counts as
+                # neither seat.
+                raw_both = BOTH_SEATS_RE.search(line[:m.start()])
+                raw_tail = line[:m.start()][raw_both.end():] \
+                    if raw_both else ""
+                if any(any(k in p for k in PENDING_PAREN_MARKERS)
+                       for p in PENDING_PAREN_RE.findall(raw_tail)):
+                    continue
                 tail = prefix[both.end():]
                 if BOTH_TAIL_CLEAN_RE.fullmatch(tail):
                     seats.update(("both:1", "both:2"))
@@ -855,19 +951,26 @@ def clear_seats(region):
                             for marker in LIMITING_MARKERS):
                         seats.update(("both:1", "both:2"))
                 continue
-            # A label that lists several reviewers before the
-            # verdict ("Muse・Dot: CLEAR") speaks for every seat
-            # it names; the label is the part of the prefix before
-            # its first colon. With no seat in the label, fall back
-            # to the first seat named anywhere in the prefix
-            # ("Reviews: Muse ... CLEAR and Dot ... CLEAR").
-            label = LABEL_SEP_RE.split(prefix, maxsplit=1)[0].lower()
+            # The verdict is attributed to the seat named in its
+            # own segment — the text since the previous verdict
+            # on the same line — so a line that lists verdicts
+            # back to back ("Muse: CLEAR、Dot: CLEAR") credits
+            # each seat with its own verdict instead of crediting
+            # the first seat twice. A label that lists several
+            # reviewers before the verdict ("Muse・Dot:
+            # CLEAR") speaks for every seat it names; the label
+            # is the part of the segment before its first colon.
+            # With no seat in the label, fall back to the first
+            # seat named anywhere in the segment ("Reviews:
+            # Muse ... CLEAR and Dot ... CLEAR").
+            seg = _strip_pending_parens(seg)
+            label = LABEL_SEP_RE.split(seg, maxsplit=1)[0].lower()
             named = {name for rx, name in SEAT_RES
                      if rx.search(label)}
             if named:
                 seats.update(named)
                 continue
-            low = prefix.lower()
+            low = seg.lower()
             seat = next((name for rx, name in SEAT_RES
                          if rx.search(low)), None)
             if seat:
@@ -903,20 +1006,32 @@ def section_binds_head(text, head_sha):
 def parse_ready(body, head_sha, ci):
     """Return (state, detail) for a non-draft PR.
 
-    Only the latest section targeting the current head is
-    evaluated; records for older heads are ignored. ci is the
+    Only the latest evidence-bearing section targeting the
+    current head is evaluated (a later section that binds the
+    head but only cross-references the record does not displace
+    it); records for older heads are ignored. ci is the
     check-runs verdict from ci_status(); ready_gate also requires
     ci == "成功" (fail-closed on unknown/failed/pending CI).
     """
     cur = current_block(body or "")
     target = None
+    fallback = None
     for text in split_sections(cur):
         if not section_binds_head(text, head_sha):
             continue
-        if "ready check" in text.lower() \
-                or any(r.search(text) for r in SATISFIED_RES) \
-                or "CLEAR" in text or has_unresolved_hold(text):
+        if any(r.search(text) for r in SATISFIED_RES) \
+                or "CLEAR" in text \
+                or APPROVAL_EQUIV_RE.search(text) \
+                or has_unresolved_hold(text):
             target = text
+        elif "ready check" in text.lower():
+            # A section that only points at the record ("ready
+            # check は上記", e.g. a trailing 状態 section) binds
+            # the head but holds no evidence; it must not displace
+            # the section that records the verdicts.
+            fallback = text
+    if target is None:
+        target = fallback
     if target is None:
         return "review_wait", \
             "判定不能: 現行headを対象とするready checkセクションなし"
@@ -945,6 +1060,8 @@ def parse_ready(body, head_sha, ci):
         return "review_wait", "レビュー待ち: ready check未成立（CLEAR否定表記あり）"
     if has_blocked_satisfaction(target):
         return "review_wait", "レビュー待ち: ready check未成立（成立の否定・保留表記あり）"
+    if has_non_affirmative_ready_line(target):
+        return "review_wait", "レビュー待ち: ready check未成立（保留・未確認等の表記あり）"
     seats = clear_seats(target)
     if len(seats) < 2:
         return "review_wait", "レビュー待ち: ready check未成立（CLEAR席不足）"
