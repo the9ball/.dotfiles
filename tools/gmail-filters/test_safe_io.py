@@ -329,15 +329,9 @@ class Publication(unittest.TestCase):
 
     def test_directory_owned_by_another_user_is_refused(self):
         """A parent directory owned by another user is refused before anything is written."""
-        if IS_ROOT:
-            os.chown(self.directory, 65534, -1)
-            self.addCleanup(os.chown, self.directory, 0, -1)
+        directory_owner = os.stat(self.directory).st_uid
+        with mock.patch.object(safe_io.os, "geteuid", return_value=directory_owner + 1):
             self.assert_refused([(self.report, b"r")], "UNSAFE_OUTPUT_DIRECTORY")
-        else:
-            with self.assertRaises(InputError) as raised:
-                self.publish([("/gmail-filters-test-output.txt", b"r")])
-            self.assertEqual(str(raised.exception), "UNSAFE_OUTPUT_DIRECTORY")
-            self.assertFalse(os.path.lexists("/gmail-filters-test-output.txt"))
 
     @unittest.skipIf(IS_ROOT, "root can write into a read-only directory")
     def test_unwritable_directory_fails_without_leftovers(self):

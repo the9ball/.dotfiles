@@ -75,6 +75,13 @@ EXTERNAL_OPERATION_RULES = {
         "Account and API permissions establish technical access only. Do not bypass missing permissions.",
         "Require explicit user instructions or an applicable specific grant.",
         "Merge, auto-merge, and Issue close.",
+        "The submitting side must not merge, enable auto-merge, or enqueue or schedule a merge for that PR by default.",
+        "An AI merge executor must hold its own current user delegation and explicit or conditional authorization covering the specific PR and operation.",
+        "a model family different from every AI on the submitting side, using actual runtime or service evidence.",
+        "Handoff and reviewer status do not grant authorization.",
+        "Only a direct explicit user instruction naming the specific PR, operation, and submitting-side executor",
+        "The exception removes no other authorization, verification or gate requirement.",
+        "Authorized cancellation of unsafe or pending auto-merge remains available.",
         "Direct push to the default branch.",
         'History changes or record overwrites that "Published artifact modification (provisional)" reserves for explicit instructions.',
         "Deletion of remote refs, comments, or external data.",
@@ -1354,10 +1361,46 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("If the notification grant is required and missing, keep the PR Draft until the grant is obtained.", order)
         self.assertIn("After ready, conduct selected user review (`effective_user_review=REQUIRED`) on the actual ready PR head. In three-layer and two-layer operation, the Orchestrator conducts its final review of that head after ready.", order)
         self.assertIn("or a decision outside scope, to the user before ready.", order)
-        self.assertIn("If corrections are needed after ready, including when the user rejects the candidate, the submitter returns the PR to Draft under the applicable authorization before pushing a new head.", order)
+        self.assertIn("If corrections are needed after ready, including when the user rejects the candidate, the submitter returns the PR to Draft under the applicable authorization before pushing a new head, including the narrow [Post-Ready limited rereview](#post-ready-limited-rereview) route below.", order)
         self.assertIn("If returning the PR to Draft is unauthorized, stop before pushing and ask for authorization.", order)
-        self.assertIn("Repeat correction, planned builds and tests with all stage-1 cases, detailed review, and the needed stage-2 cases.", order)
+        self.assertIn("Repeat correction, planned builds and tests with all stage-1 cases, detailed review (limited scope only under the eligible Post-Ready limited rereview route), and the needed stage-2 cases.", order)
         self.assertIn("Repeat the ready check and the applicable post-ready reviews for the new head.", order)
+        limited = order.split("\n###### Post-Ready limited rereview\n", 1)[1]
+        for clause in (
+            "It changes neither initial Ready",
+            "Do not use it for a selected user's rejection",
+            "last full-review anchor (the exact Ready head with qualifying full independent reviews from every counted seat)",
+            "complete old-to-new and direct anchor-to-new diffs",
+            "Keep the anchor unchanged across limited corrections",
+            "examples, not automatic eligibility",
+            "any required reviewer's or submitter's demand for full review",
+            "Preserve at least two mutually different verified model families",
+            "Never inherit a prior CLEAR",
+            "same verified accountable reviewer who performed that seat's full anchor review",
+            "unverifiable reviewer continuity requires a fresh full review",
+            "Only when all required counted seats converge",
+            "Every head-changing correction returns the PR to Draft before pushing",
+            "temporary Draft state and subsequent eligible corrections",
+            "Verify by current remote evidence that the PR is Draft before pushing",
+            "Prospective frozen-candidate review evidence counts only after",
+            "continue in Draft with full ordinary rereview",
+            "Append correction commits to preserve ancestry",
+            "leave the active review_gate unset and old records historical",
+            "repeat any selected user review/acceptance and the Orchestrator's final review",
+            "All required CI and checks must succeed for the current exact head",
+        ):
+            self.assertIn(clause, limited)
+        transitions = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/execution-lifecycle-gate/tests/review-transitions.md")
+        for case in ("Post-Ready limited correction", "Unchanged-head minor deferral", "Cumulative limited correction", "Limited correction identities and coverage", "Limited correction merge safeguards", "Limited correction pending or rejected", "Governing candidate exclusion"):
+            self.assertIn(f"| {case} |", transitions)
+        orchestration = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/codex-orchestration/SKILL.md")
+        self.assertIn("Use the eligible Post-Ready limited rereview route for review scope only", orchestration)
+        self.assertIn("If returning it to Draft is unauthorized, stop before pushing", orchestration)
+        self.assertIn("Never treat the prior ready check, user acceptance or final gate as current", orchestration)
+        repository = VALIDATOR.read_source(root, "AGENTS.md")
+        self.assertIn("同 Skill の限定再レビュー適格条件を満たす狭い修正", repository)
+        guide = VALIDATOR.read_source(root, "web-agents/chatgpt/guides/orchestrator.md")
+        self.assertIn("The user's rejection requires full ordinary rereview", guide)
         self.assertIn("append corrections as new commits and record autosquash as `SKIPPED` with that reason, and recommend squash at merge, unless explicitly instructed otherwise.", order)
         self.assertIn("Complete the final gate only after the applicable post-ready reviews.", order)
         self.assertIn("Hold the final gate while any concrete concern from that review remains unresolved.", order)
@@ -1366,9 +1409,9 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("In three-layer operation, the Coordinator's gate ends at the ready check. At the pre-merge check, the merge owner (the user or the Orchestrator acting under the user's merge authorization) completes the final gate before the merge decision or setting auto-merge.", order)
         self.assertIn("The Orchestrator's final review and the merge owner's final gate are required even when `effective_user_review=NONE`.", order)
         self.assertIn("If the Coordinator's appointment has ended, the Decision Maker decides under the handover rules in `codex-orchestration`.", order)
-        self.assertIn("When the Coordinator sets an instruction-named auto-merge after the merge owner completes the final gate, it may rely on a ledger entry recording the user's direct statement of acceptance.", order)
+        self.assertIn("The Coordinator may execute an instruction-named auto-merge only under the explicit submitting-side exception", order)
         self.assertIn("Without an Orchestrator, the Coordinator completes the final gate as submitter. In two-layer operation, the executor completes the final gate as submitter and holds it while any concrete concern from the Orchestrator's final review remains unresolved.", order)
-        self.assertIn("Only a submitter without an Orchestrator may use one-shot delegation to both complete the final gate and set instruction-named auto-merge.", order)
+        self.assertIn("a one-shot delegation alone does not establish that exception.", order)
         self.assertIn("Record only acceptance actually stated by the user", order)
         self.assertIn("A PR record serves only as a pointer and evidence log and grants no approval, merge authorization, or other authority.", order)
         self.assertIn("neither that authorization nor the Orchestrator's final review substitutes for user review.", order)
@@ -1601,7 +1644,7 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("Merge approval and the Orchestrator's final review cannot substitute for user review.", guide)
         self.assertIn("Stop and report if approval conditions change, including changes to head or base, CI results or detections, new findings, protections or required checks, or a stop notice.", guide)
         self.assertIn("Continue without a status-only handoff or repeat approval request.", guide)
-        self.assertIn('When all required decisions are in place and conditions still hold, the merge owner proceeds from the pre-merge check through the authorized merge, read-back under `external-operation-authorization` "Consumption state and retry", and authorized Issue/PR maintenance.', guide)
+        self.assertIn('When all required decisions are in place and conditions still hold, the eligible authorized merge executor proceeds from the pre-merge check through the authorized merge, read-back under `external-operation-authorization` "Consumption state and retry", and authorized Issue/PR maintenance.', guide)
         self.assertIn('resolve each eligible non-required CI failure before the ready check under `execution-lifecycle-gate` "Conditional pre-approval" item (i)', guide)
         self.assertIn('For an exempt PR, use the four-field Ready record under `external-operation-authorization` "Pull request creation and state"', guide)
         self.assertIn("record any directly approved CI exception for the reviewed head in the verification evidence", guide)

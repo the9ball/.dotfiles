@@ -38,6 +38,7 @@
 ## 別系統モデルレビューによる Ready 化
 
 - `cross_model_ready_route: enabled` を指定する。実装に参加していない別系統モデル（同系統の版・ティア違いは別系統として数えない。例: Muse＋Dot、Claude＋Codex は数えられるが、同系統の Codex＋Dot は2つと数えない）の独立詳細レビューが同一の exact head で2つ以上そろい、すべて承認相当で未解消ブロッカーがない場合に限り、`execution-lifecycle-gate` の「Cross-model ready route」に従って ready check のレビュー証拠を満たせる。数える各レビューは Advisor 最終評価に相当するカバレッジを持ち、それ自体が Advisor 証拠を満たすため、適格候補では別途の Advisor 最終評価を stage 2 前・Ready 前・最終ゲートで要求しない。stage 1・stage 2、必須CI、ミューテーションテスト証拠、Ready 遷移の認可など、レビュー以外の条件は従来どおり必要である。
+- 初回 Ready の条件は変更しない。既にこの経路で Ready となった PR のうち同 Skill の限定再レビュー適格条件を満たす狭い修正に限り、「Post-Ready limited rereview」に従って各必須席の現行 head に対する限定確認を利用できる。head が変わる修正は限定再レビューでも push 前に Draft に戻す。累積比較の全体レビュー anchor、影響範囲、証跡、必要な再検証と認可を維持し、不適格・不明な場合は Draft のまま通常の全体再レビューを行う。
 - Ready 化は最終ゲート通過でもマージ認可でもない。最終ゲートとマージ判断は Ready 後に従来どおり別途行い、`review_gate` は最終ゲートまで未設定とする。この経路や宣言を導入・変更する候補自身には適用せず、変更前の規定で評価する。
 
 ## autonomous-agents 文書の独立レビュー
@@ -57,6 +58,6 @@
 - 早期作成は義務ではなく、作成時期は実行主体が判断する。
 - この付与は、他者がいる場合の非 Draft PR・Ready 化に必要な「Human notifications」の付与を兼ねない。
 - ユーザーだけが参加する場合、現在のタスク委任の範囲内で Ready 化の条件を満たした PR の Ready 化は、`external-operation-authorization` の「Standing task authorization」に含まれ、操作ごとのユーザー認可を改めて求めない。委任の縮小・撤回、明示の禁止、停止規定は引き続き優先する。
-- マージ、auto-merge、Issue のクローズは別途の認可を要する。ただし、レビューで確認済みの close タグによる自動クローズは、マージまたは auto-merge の認可に含む。詳細は `github` Skill の「Closing references」に従う。
+- マージ、auto-merge、Issue のクローズは別途の認可を要する。ただし、レビューで確認済みの close タグによる自動クローズは、マージまたは auto-merge の認可に含む。詳細は `github` Skill の「Closing references」に従う。マージ実行主体は `external-operation-authorization` の「Merge execution role separation」に従う。
 
 - Issue / Pull Request に散在するレビュー情報を現在の work plan と review state へ集約する作業は、対象 Issue / PR に対する「保守」「レビュー保守」または `review-consolidation` の明示指定、もしくはレビュー論点の集約・レビュー結論に基づく現行計画や状態の更新が明確に求められた場合に `review-consolidation` Skill を使用する。単なる閲覧・レビュー確認・個別返信・無関係な修正では起動せず、外部操作の認可は別途確認する。

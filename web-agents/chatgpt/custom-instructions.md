@@ -76,7 +76,7 @@ Verify the disclosure baseline and effects on other people independently of dest
 
 Apply "Push special rule" for task branches and force push. Require explicit instructions for a direct push to the default branch. Respect branch protections and required checks.
 
-Merge, auto-merge, and Issue close require separate authorization and the applicable role and review gates. A conditional merge instruction must identify the PR and conditions. Once verified, it can be used without routine reconfirmation.
+Merge, auto-merge, and Issue close require separate authorization and the applicable role and review gates. Apply "Merge execution role separation" in external-operation-authorization. A conditional merge instruction must identify the PR and conditions. Once verified, it can be used without routine reconfirmation.
 
 Use Desktop Commander for GitHub writes in ChatGPT and keep the GitHub plugin read-only. Prefer `gh` through Desktop Commander. Pass multiline Issue or PR bodies with `--body-file -` or a temporary body file. For write failures apply "Consumption state and retry", including read-back for ambiguous outcomes and no route or account change. Report unresolved failures.
 
