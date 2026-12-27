@@ -1299,6 +1299,20 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("PR-creation and initial-state grants and cross-model ready route declarations in the target repository's agent instruction file (checked against that repository's remote default branch)", guide)
         self.assertIn('plan approval (plan identity and section) for PR creation under "Pull request creation and state"', guide)
         self.assertIn('For the limited PR-creation grant from current-session plan approval, see "Pull request creation and state".', guide)
+        for clause in (
+            "the same accountable reviewer that issued an unresolved `HOLD` with an established gate-blocking finding in the applicable review (not optional findings alone or provisional screening)",
+            "current delegated task scope and role restrictions, including parent authorization where required",
+            "Verify that only the user participates as a human in the repository and PR",
+            "PR is open and Ready and its full current head SHA equals the reviewed head SHA",
+            "the user has instructed that it stay Ready, do not change it",
+            "record the result, reason and reviewed full head SHA in the operation record and an authorized comment on that PR",
+            "it grants no Ready restoration, branch or PR body edit, merge, auto-merge, close or other operation",
+            "Only the submitter may restore Ready under the applicable authorization after all required review evidence is CLEAR for the current head and the ordinary Ready conditions hold",
+        ):
+            self.assertIn(clause, creation)
+        cases = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/external-operation-authorization/tests/standing-authorization.md")
+        for case in ("Reviewer safety Draft transition", "Reviewer Draft finding and actor controls", "Reviewer Draft target and participation controls", "Reviewer Draft authority and readback controls"):
+            self.assertIn(f"| {case} |", cases)
 
     def test_pull_request_operation_timing_and_policy_references(self) -> None:
         """Pin lifecycle timing and the repository and ChatGPT policy references."""
@@ -1361,7 +1375,16 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("If the notification grant is required and missing, keep the PR Draft until the grant is obtained.", order)
         self.assertIn("After ready, conduct selected user review (`effective_user_review=REQUIRED`) on the actual ready PR head. In three-layer and two-layer operation, the Orchestrator conducts its final review of that head after ready.", order)
         self.assertIn("or a decision outside scope, to the user before ready.", order)
-        self.assertIn("If corrections are needed after ready, including when the user rejects the candidate, the submitter returns the PR to Draft under the applicable authorization before pushing a new head, including the narrow [Post-Ready limited rereview](#post-ready-limited-rereview) route below.", order)
+        for clause in (
+            'the reviewer safety Draft transition under "Pull request creation and state" in `external-operation-authorization`',
+            "The reviewer does not clear that HOLD, withdraw other reviews or restore Ready by this action.",
+            "If corrections are needed after ready, including when the user rejects the candidate or the submitter decides to address a non-HOLD review (CLEAR, approval-equivalent or optional findings), the submitter verifies by current remote evidence that the PR is Draft before starting correction work.",
+            "If it is already Draft (including after a reviewer safety Draft transition), do not repeat the transition.",
+            "Optional findings not adopted for correction do not require a transition. This submitter procedure grants no additional reviewer authority.",
+            "If the Draft state cannot be verified, a necessary transition is unauthorized, or the user instructs the PR to stay Ready, hold the correction work and resolve the applicable stop before starting",
+            "Reverify by current remote evidence that the PR is Draft immediately before pushing a new head",
+        ):
+            self.assertIn(clause, order)
         self.assertIn("If returning the PR to Draft is unauthorized, stop before pushing and ask for authorization.", order)
         self.assertIn("Repeat correction, planned builds and tests with all stage-1 cases, detailed review (limited scope only under the eligible Post-Ready limited rereview route), and the needed stage-2 cases.", order)
         self.assertIn("Repeat the ready check and the applicable post-ready reviews for the new head.", order)
@@ -1391,7 +1414,7 @@ class InstructionTests(unittest.TestCase):
         ):
             self.assertIn(clause, limited)
         transitions = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/execution-lifecycle-gate/tests/review-transitions.md")
-        for case in ("Post-Ready limited correction", "Unchanged-head minor deferral", "Cumulative limited correction", "Limited correction identities and coverage", "Limited correction merge safeguards", "Limited correction pending or rejected", "Governing candidate exclusion"):
+        for case in ("Reviewer already returned PR to Draft", "Submitter adopted non-HOLD correction", "Post-Ready limited correction", "Unchanged-head minor deferral", "Cumulative limited correction", "Limited correction identities and coverage", "Limited correction merge safeguards", "Limited correction pending or rejected", "Governing candidate exclusion"):
             self.assertIn(f"| {case} |", transitions)
         orchestration = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/codex-orchestration/SKILL.md")
         self.assertIn("Use the eligible Post-Ready limited rereview route for review scope only", orchestration)
