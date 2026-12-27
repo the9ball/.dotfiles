@@ -337,7 +337,15 @@ push. Both gate scans run with a gate-written config that only
 extends the built-in default rules, plus
 `--ignore-gitleaks-allow`, so a config planted in the scanned
 tree and inline allow markers in the scanned content cannot
-suppress findings. Package provenance is verified, not assumed: postflight
+suppress findings. A `.gitleaksignore` cannot suppress them
+either: `--gitleaks-ignore-path` points at a gate-owned empty
+directory (which neutralizes the file gitleaks would load from
+the working directory), a package directory containing a
+`.gitleaksignore` fails closed, and for the publish range scan
+the gate holds a worktree `.gitleaksignore` aside for the
+duration of the scan — the pinned binary loads one from the
+scan target's root regardless of the ignore path, so the flag
+alone is not enough. Package provenance is verified, not assumed: postflight
 checks that the source run named by the packet (or the current run)
 is a `claude.yml` run on the `issue_comment` event before it trusts
 any artifact attached to it, in addition to the artifact name,
@@ -354,7 +362,10 @@ already-Ready PR whose revalidation was attempted with an invalid
 packet as not Ready-reviewed, and reissue a valid packet promptly.
 
 The canonical postflight DONE record is the PR comment. Implement mode
-also posts a DONE notice with the PR link to the `report_to` Issue.
+and an issue-target publish also post a DONE notice with the PR link
+to the `report_to` Issue (the publish is what creates the PR, so the
+notice the orchestrator waits for must not depend on the earlier
+implement run).
 
 Wrapper boundary for the edit job: `wrapper diff`/`diff-stat` show
 tracked unstaged changes only. Untracked new files appear only in
@@ -391,6 +402,18 @@ counted against the path/size limits.
   present package that fails digest, manifest, size, report, or
   secret validation HOLDs even with a resume head; do not treat it
   as expiry.
+- Head CI run stuck unfinished: the Ready gate takes its head-CI
+  verdict from the newest run bound to the PR, branch, and exact
+  head, and an unfinished newest run blocks the proof — an older
+  success does not carry it. A run left awaiting approval (the
+  normal state for a `GITHUB_TOKEN`-created PR) or stalled
+  therefore blocks Ready indefinitely until it is resolved. The
+  owner resolves it in the Actions UI: approve the run if it is
+  awaiting approval; if it is stalled, cancel it and re-run the
+  workflow for the same head (no empty commit — a re-run creates
+  the newer run whose completed verdict then decides). Approving
+  or re-running counts as an intervention. Then rerun the ready
+  packet.
 - Master moved or CI context stale: reissue a `mode: redispatch-ci`
   packet (same `expected_head` and lifecycle fields, fresh
   `request_id`) on the Draft PR. The edit job is skipped, postflight

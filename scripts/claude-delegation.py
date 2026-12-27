@@ -714,15 +714,22 @@ def reject_closed_pr_for_branch(api: GhApi, branch: str) -> None:
 # resolved, with an optional colon and an optional owner/repo
 # qualifier (e.g. "Fixes: the9ball/.dotfiles#123"). Anything narrower
 # lets an unapproved reference slip into a PR body or a generated
-# commit message and close an issue at merge time. Two further
-# forms are detected fail-closed even though GitHub's documented
-# closing syntax is only the # form: a keyword followed by a full
-# issue URL ("Fixes https://github.com/o/r/issues/123"), and a
-# keyword wrapped in markdown emphasis ("**Fixes** #123"). Whether
-# or not GitHub would act on those spellings, an owner packet or PR
-# body containing them is expressing a close intent this gate has
-# not authorized, so they are counted (or flagged foreign) exactly
-# like the # form instead of passing silently.
+# commit message and close an issue at merge time. Three further
+# forms are detected as well. A keyword followed by a full issue
+# URL ("Fixes https://github.com/o/r/issues/123") and a keyword
+# wrapped in markdown emphasis ("**Fixes** #123") are counted
+# fail-closed: whether or not GitHub would act on those spellings,
+# an owner packet or PR body containing them is expressing a close
+# intent this gate has not authorized, so they are counted (or
+# flagged foreign) exactly like the # form instead of passing
+# silently. A keyword plus the GH-N shorthand ("Closes GH-12") is
+# counted because GitHub does act on it: spring-projects/spring-boot
+# commit f92bec5, whose message is only "Closes gh-53280", closed
+# issue #53280, and the integrated review that flagged this gap
+# verified the same pattern in six Spring Boot / Spring Framework
+# cases. An earlier gate response claimed GH-N is not closing
+# syntax; that claim was wrong and is retracted. GH-N is GitHub's
+# same-repository shorthand, so it never sets the foreign flag.
 CLOSING_REF_RE = re.compile(
     r"(?i)[*_]{0,2}(?<![A-Za-z0-9])(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)"
     r"[*_]{0,2}\s*:?\s+(?:([A-Za-z0-9][A-Za-z0-9_.-]*)/([A-Za-z0-9_.-]+))?#([0-9]+)"
@@ -732,13 +739,19 @@ CLOSING_URL_RE = re.compile(
     r"[*_]{0,2}\s*:?\s+https?://github\.com/"
     r"([A-Za-z0-9][A-Za-z0-9_.-]*)/([A-Za-z0-9_.-]+)/issues/([0-9]+)"
 )
+CLOSING_GH_RE = re.compile(
+    r"(?i)[*_]{0,2}(?<![A-Za-z0-9])(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)"
+    r"[*_]{0,2}\s*:?\s+GH-([0-9]+)"
+)
 
 
 def closing_references(text: str, repo: str | None = None):
     """Issue numbers a text would close in ``repo``, plus a foreign flag.
 
     Unqualified references count for ``repo``; a reference qualified
-    with a different owner/repo sets the foreign flag instead.
+    with a different owner/repo sets the foreign flag instead. The
+    GH-N shorthand is unqualified by definition (same repository),
+    so it only ever adds to the number set.
     """
     numbers: set[str] = set()
     foreign = False
@@ -750,6 +763,8 @@ def closing_references(text: str, repo: str | None = None):
                     foreign = True
                     continue
             numbers.add(match.group(3))
+    for match in CLOSING_GH_RE.finditer(text or ""):
+        numbers.add(match.group(1))
     return numbers, foreign
 
 
@@ -1339,7 +1354,13 @@ def command_wrapper(args) -> None:
 def sanitize_report(report: str, packet: dict[str, str]) -> str:
     if len(report) > 8000:
         fail("delegation report is too large")
-    if CLOSING_REF_RE.search(report):
+    # Every closing form counts here, not only the # form: the URL
+    # and GH-N forms are closing references too (see the comment
+    # above CLOSING_REF_RE), so the report is checked through the
+    # same closing_references() the packet and Ready gates use.
+    report_numbers, report_foreign = closing_references(
+        report, packet["repo"])
+    if report_numbers or report_foreign:
         fail("delegation report contains an issue-closing reference")
     forbidden = re.compile(
         r"(?i)@claude|@\w|<!--|-->|"
@@ -1425,6 +1446,17 @@ def generated_pr_body(packet, head_sha, paths, report, issue_number=None,
         if issue_number is not None and str(issue_number) != closes:
             fail("generated PR Closes target does not match the packet")
         body += f"\nCloses #{closes}\n"
+    # Verify the assembled body as a whole, not only its parts: the
+    # changed-paths JSON embeds path names verbatim, so a path like
+    # "docs/notes Fixes #999 extra.md" would otherwise smuggle an
+    # unauthorized closing reference into the published body even
+    # though the report and the packet were each clean. The only
+    # closing reference the body may contain is the packet's own.
+    body_numbers, body_foreign = closing_references(body, packet["repo"])
+    authorized = set() if closes == "none" else {closes}
+    if body_foreign or body_numbers != authorized:
+        fail("generated PR body contains an unauthorized issue-closing "
+             "reference")
     return body
 
 
@@ -1601,7 +1633,13 @@ def ci_run_title(pr_number, head_sha):
 
 def post_postflight_done(api, packet, trigger_number, pr_number, pr_url,
                          head_sha, ci_state, report):
-    """PR comment is canonical; implement also notifies report_to Issue."""
+    """PR comment is canonical; the Issue is notified for issue targets.
+
+    The notification goes to the target Issue for implement mode
+    and for an issue-target publish (the publish is what actually
+    creates the PR, so without it the DONE the runbook tells the
+    orchestrator to wait for would never arrive on the Issue).
+    """
     marker = (
         f"Claude delegation `{packet['delegation_id']}` "
         f"request `{packet['request_id']}` postflight: DONE"
@@ -1615,7 +1653,10 @@ def post_postflight_done(api, packet, trigger_number, pr_number, pr_url,
     if not any(marker in (c.get("body") or "") and head_sha in (c.get("body") or "")
                for c in comments):
         post_comment(api, pr_number, body)
-    if packet["mode"] == "implement" and trigger_number != pr_number:
+    if (packet["mode"] == "implement"
+            or (packet["mode"] == "publish"
+                and packet["target_type"] == "issue")) \
+            and trigger_number != pr_number:
         issue_comments = api.get_list(
             f"repos/{api.repo}/issues/{trigger_number}/comments")
         if not any(marker in (c.get("body") or "") and head_sha in (c.get("body") or "")
@@ -1738,15 +1779,17 @@ def ci_context_matches(api, run, pr_number, head_sha, current_base):
 
 
 def head_ci_succeeded(api, pr_number, head_sha, head_ref):
-    """True if the latest completed pull_request CI run proved the head.
+    """True only if the newest bound pull_request CI run proved the head.
 
     Only a normal pull_request-event run of ci.yaml attaches its
     ci-required check to the head SHA, which is what the repository
     ruleset requires. This is one of the two CI proofs the Ready
     gate requires; the master-bound dispatched proof is the other,
-    and neither substitutes for the other. The runs list is newest
-    first; the verdict comes from the latest completed run bound
-    to this PR (pull_requests), this branch, and the exact head.
+    and neither substitutes for the other. The fetched runs are
+    sorted by created_at descending here instead of trusting the
+    API's default order; the verdict comes from the newest run
+    bound to this PR (pull_requests), this branch, and the exact
+    head.
     A newer completed failure overrides an older success, and a
     newer not-yet-completed run blocks: while the latest bound run
     is still queued or in progress, the head has no settled CI
@@ -1765,6 +1808,12 @@ def head_ci_succeeded(api, pr_number, head_sha, head_ref):
         f"repos/{api.repo}/actions/workflows/ci.yaml/runs"
         f"?event=pull_request&head_sha={head_sha}",
         key="workflow_runs")
+    # Newest first by creation time, explicitly: the API's default
+    # order is an assumption the verdict must not silently rest on.
+    # The sort is stable, so runs without a created_at keep their
+    # API order relative to each other.
+    runs = sorted(
+        runs, key=lambda run: run.get("created_at") or "", reverse=True)
     for run in runs:
         if run.get("head_sha") != head_sha:
             continue
@@ -2004,8 +2053,18 @@ GITLEAKS_LINUX_X64_SHA256 = (
 # Gate-written gitleaks config for the pre-publication scans. It
 # only extends the built-in default rules, so a .gitleaks.toml
 # planted in (or discovered from) the scanned tree is never picked
-# up; together with --ignore-gitleaks-allow, scanned content cannot
-# opt itself out of the scan that gates its own publication.
+# up. Three further layers keep scanned content from opting itself
+# out of the scan that gates its own publication (all verified
+# against the pinned gitleaks 8.30.1 binary): inline
+# gitleaks:allow markers are ignored via --ignore-gitleaks-allow;
+# the .gitleaksignore loaded from the process working directory is
+# neutralized by pointing --gitleaks-ignore-path at a gate-owned
+# empty directory; and a .gitleaksignore at the scan target's own
+# root — which gitleaks loads regardless of the ignore path — is
+# rejected (package scan) or held aside for the duration of the
+# scan (publish range scan). A plain --gitleaks-ignore-path alone
+# does NOT stop the target-root load; that is why the target-root
+# handling exists.
 TRUSTED_GITLEAKS_CONFIG = (
     'title = "claude-delegation trusted gitleaks config"\n'
     "\n"
@@ -2152,24 +2211,50 @@ def _trusted_gitleaks_flags(tmp: str) -> list[str]:
     """Write the gate-owned gitleaks config into ``tmp``; return scan flags.
 
     Both pre-publication scans pass these flags so the config in
-    force is the gate's own (default rules only) and inline
-    ``gitleaks:allow`` markers in the scanned content are ignored.
+    force is the gate's own (default rules only), inline
+    ``gitleaks:allow`` markers in the scanned content are ignored,
+    and the ``.gitleaksignore`` gitleaks would otherwise load from
+    the process working directory is replaced by a gate-owned empty
+    directory. (A ``.gitleaksignore`` at the scan target's own root
+    is loaded regardless of this flag; the two scan functions below
+    handle that case separately.)
     """
     config = Path(tmp) / "trusted-gitleaks.toml"
     config.write_text(TRUSTED_GITLEAKS_CONFIG, encoding="utf-8")
-    return ["--config", str(config), "--ignore-gitleaks-allow"]
+    ignore_dir = Path(tmp) / "gitleaks-ignore"
+    ignore_dir.mkdir(exist_ok=True)
+    return ["--config", str(config), "--ignore-gitleaks-allow",
+            "--gitleaks-ignore-path", str(ignore_dir)]
 
 
 def run_full_gitleaks(workspace: Path, range_base: str) -> None:
     """Full gitleaks scan of the exact range, before any push."""
+    import shutil
     import tempfile
     with tempfile.TemporaryDirectory(prefix="claude-delegation-gitleaks-") as tmp:
         binary = _pinned_gitleaks_binary(tmp)
-        result = subprocess.run(
-            [str(binary), "git", "--redact", *_trusted_gitleaks_flags(tmp),
-             f"--log-opts=--diff-merges=first-parent {range_base}..HEAD"],
-            cwd=workspace, check=False, capture_output=True, text=True,
-        )
+        flags = _trusted_gitleaks_flags(tmp)
+        # gitleaks reads .gitleaksignore from the scanned
+        # repository's worktree root regardless of
+        # --gitleaks-ignore-path (verified on the pinned binary,
+        # including when the file is committed in the range). The
+        # publish workspace is a disposable checkout, so hold the
+        # file aside for the scan and restore it afterwards; the
+        # scan verdict must not depend on it either way.
+        ignore_file = workspace / ".gitleaksignore"
+        held_aside = None
+        if ignore_file.is_symlink() or ignore_file.exists():
+            held_aside = Path(tmp) / "held-gitleaksignore"
+            shutil.move(str(ignore_file), str(held_aside))
+        try:
+            result = subprocess.run(
+                [str(binary), "git", "--redact", *flags,
+                 f"--log-opts=--diff-merges=first-parent {range_base}..HEAD"],
+                cwd=workspace, check=False, capture_output=True, text=True,
+            )
+        finally:
+            if held_aside is not None:
+                shutil.move(str(held_aside), str(ignore_file))
         if result.returncode != 0:
             fail("pre-push full gitleaks scan failed for the publish range")
 
@@ -2185,12 +2270,29 @@ def run_package_gitleaks(package_dir: Path) -> None:
     this: it scans commits, and report.md never becomes part of one.
     """
     import tempfile
+    # Resolve before scanning: the scan below runs with the gate
+    # temp dir as its working directory, and with the trusted
+    # config in force gitleaks exits 0 ("no leaks found") for a
+    # target path that does not resolve — a relative package path
+    # would silently scan nothing (verified on the pinned binary).
+    package_dir = package_dir.resolve()
+    if not package_dir.is_dir():
+        fail("delegation package directory does not exist")
+    # gitleaks loads a .gitleaksignore at the scanned directory's
+    # root regardless of --gitleaks-ignore-path (verified on the
+    # pinned binary). The gate only ever writes the package files
+    # themselves, so one appearing here means the directory is not
+    # a gate-assembled package; fail closed instead of scanning
+    # under its suppressions.
+    if (package_dir / ".gitleaksignore").is_symlink() \
+            or (package_dir / ".gitleaksignore").exists():
+        fail("delegation package contains a .gitleaksignore")
     with tempfile.TemporaryDirectory(prefix="claude-delegation-gitleaks-") as tmp:
         binary = _pinned_gitleaks_binary(tmp)
         result = subprocess.run(
             [str(binary), "dir", "--redact", *_trusted_gitleaks_flags(tmp),
              str(package_dir)],
-            check=False, capture_output=True, text=True,
+            cwd=tmp, check=False, capture_output=True, text=True,
         )
         if result.returncode != 0:
             fail("full gitleaks scan failed for the delegation package")

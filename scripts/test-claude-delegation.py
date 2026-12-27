@@ -546,10 +546,15 @@ class RereviewRegressionTests(unittest.TestCase):
                          "message": f"base_sha={'d' * 40} head_sha={HEAD} merge_tree_sha={'c' * 40} pr_number=500"}]
             return original(endpoint)
         api.get = get
+        # The head-CI proof passes, so the failure must come from the
+        # dispatched-CI proof itself: with head_ci_succeeded False
+        # this test used to stop before the ci-context check it is
+        # named for and proved nothing about it.
         with mock.patch.object(
-                delegation, "head_ci_succeeded", return_value=False):
-            with self.assertRaises(delegation.GateError):
+                delegation, "head_ci_succeeded", return_value=True):
+            with self.assertRaises(delegation.GateError) as caught:
                 delegation.validate_ready(packet, api, 500, True)
+        self.assertIn("dispatched CI proof", str(caught.exception))
 
     def test_report_recovery_after_artifact_expiry(self):
         report = delegation.report_from_pr_body(FakeApi().pr["body"])
@@ -896,12 +901,15 @@ class HoldFix3Tests(unittest.TestCase):
                         job["head_sha"] = HEAD
             return result
         api.get = get
-        # Isolate the dispatched-CI proof: the head-CI proof would
-        # otherwise satisfy Ready through FakeApi's pull_request run.
+        # Isolate the dispatched-CI proof: the head-CI proof passes,
+        # so the failure must come from the dispatched job's head_sha
+        # binding (master, not the PR head). Mocking head CI to False
+        # here used to stop Ready before that check was reached.
         with mock.patch.object(
-                delegation, "head_ci_succeeded", return_value=False):
-            with self.assertRaises(delegation.GateError):
+                delegation, "head_ci_succeeded", return_value=True):
+            with self.assertRaises(delegation.GateError) as caught:
                 delegation.validate_ready(packet, api, 500, True)
+        self.assertIn("dispatched CI proof", str(caught.exception))
 
     def test_latest_completed_dispatch_failure_overrides_older_success(self):
         api = FakeApi()
@@ -2168,6 +2176,87 @@ class HoldFix10Tests(unittest.TestCase):
             self.assertIn("--ignore-gitleaks-allow", args)
             self.assertIn("useDefault = true", config_text)
 
+    def test_pre_publication_scans_pass_gate_owned_ignore_path(self):
+        seen = []
+
+        def fake_run(args, **kwargs):
+            # The gate temp dir is removed when the scan returns, so
+            # the ignore path must be inspected during the call.
+            ignore_path = Path(
+                args[args.index("--gitleaks-ignore-path") + 1])
+            seen.append((ignore_path.is_dir(),
+                         list(ignore_path.iterdir())))
+            return subprocess.CompletedProcess(args, 0)
+
+        with mock.patch.object(
+                delegation, "_pinned_gitleaks_binary",
+                return_value=Path("/tmp/gitleaks")):
+            with mock.patch.object(delegation.subprocess, "run", fake_run):
+                with tempfile.TemporaryDirectory() as tmp:
+                    delegation.run_package_gitleaks(Path(tmp))
+                    delegation.run_full_gitleaks(Path(tmp), BASE)
+        self.assertEqual(seen, [(True, []), (True, [])])
+
+    def test_package_gitleaks_resolves_target_before_scan(self):
+        # The scan runs with the gate temp dir as cwd; an unresolved
+        # relative target would make gitleaks report "no leaks
+        # found" for a directory it never read.
+        seen = {}
+
+        def fake_run(args, **kwargs):
+            seen["target"] = args[-1]
+            return subprocess.CompletedProcess(args, 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            package = Path(tmp) / "pkg"
+            package.mkdir()
+            with mock.patch.object(
+                    delegation, "_pinned_gitleaks_binary",
+                    return_value=Path("/tmp/gitleaks")):
+                with mock.patch.object(
+                        delegation.subprocess, "run", fake_run):
+                    cwd = os.getcwd()
+                    os.chdir(tmp)
+                    try:
+                        delegation.run_package_gitleaks(Path("pkg"))
+                    finally:
+                        os.chdir(cwd)
+            self.assertEqual(seen["target"], str(package.resolve()))
+            with self.assertRaises(delegation.GateError):
+                delegation.run_package_gitleaks(Path(tmp) / "missing")
+
+    def test_package_gitleaks_rejects_ignore_file(self):
+        # A .gitleaksignore at the package root would be loaded by
+        # gitleaks regardless of --gitleaks-ignore-path; the gate
+        # never writes one, so its presence fails closed.
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".gitleaksignore").write_text(
+                "report.md:gitlab-pat:1\n", encoding="utf-8")
+            with self.assertRaises(delegation.GateError):
+                delegation.run_package_gitleaks(Path(tmp))
+
+    def test_full_gitleaks_holds_worktree_ignore_aside(self):
+        seen = {}
+
+        def fake_run(args, **kwargs):
+            seen["ignore_present"] = (
+                Path(kwargs["cwd"]) / ".gitleaksignore").exists()
+            return subprocess.CompletedProcess(args, 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp) / "ws"
+            workspace.mkdir()
+            (workspace / ".gitleaksignore").write_text(
+                "secret.txt:gitlab-pat:1\n", encoding="utf-8")
+            with mock.patch.object(
+                    delegation, "_pinned_gitleaks_binary",
+                    return_value=Path("/tmp/gitleaks")):
+                with mock.patch.object(
+                        delegation.subprocess, "run", fake_run):
+                    delegation.run_full_gitleaks(workspace, BASE)
+            self.assertFalse(seen["ignore_present"])
+            self.assertTrue((workspace / ".gitleaksignore").exists())
+
     def test_workflow_pins_for_cache_mode_and_job_name(self):
         ci = (ROOT / ".github/workflows/ci.yaml").read_text(encoding="utf-8")
         names = ("checks", "cache-seed", "secrets", "router", "required")
@@ -2189,6 +2278,125 @@ class HoldFix10Tests(unittest.TestCase):
         # The checks job no longer advertises the split-off scan.
         self.assertIn("name: syntax-and-instructions", ci)
         self.assertNotIn("syntax-and-secrets", ci)
+
+
+class HoldFix11Tests(unittest.TestCase):
+    def test_closing_reference_gh_shorthand(self):
+        # GH-N after a closing keyword closes the same-repository
+        # issue on GitHub (spring-boot f92bec5 closed #53280 with
+        # only "Closes gh-53280"); an earlier gate response claimed
+        # otherwise and is retracted.
+        numbers, foreign = delegation.closing_references(
+            "Closes GH-12", "the9ball/.dotfiles")
+        self.assertEqual(numbers, {"12"})
+        self.assertFalse(foreign)
+        numbers, _foreign = delegation.closing_references(
+            "Closes gh-53280", "the9ball/.dotfiles")
+        self.assertEqual(numbers, {"53280"})
+        # No closing keyword, no reference.
+        numbers, foreign = delegation.closing_references(
+            "See GH-12 for context", "the9ball/.dotfiles")
+        self.assertEqual(numbers, set())
+        self.assertFalse(foreign)
+        # The generated commit message is held to the same rule.
+        with self.assertRaises(delegation.GateError):
+            delegation.parse_packet(
+                packet_body(commit_message="Closes GH-999"))
+        packet = delegation.parse_packet(
+            packet_body(commit_message="docs: test delegation, closes GH-488"))
+        self.assertEqual(packet["closes_issue_number"], "488")
+
+    def test_report_rejects_url_and_gh_closing_forms(self):
+        packet = delegation.parse_packet(packet_body())
+        good = "summary: ok\ntests: CI\nunverified: none\nreview-state: draft"
+        for bad in (
+            good.replace(
+                "ok", "Closes https://github.com/the9ball/.dotfiles/issues/12"),
+            good.replace("ok", "Closes GH-12"),
+            good.replace(
+                "ok", "Fixes https://github.com/other/repo/issues/7"),
+        ):
+            with self.assertRaises(delegation.GateError):
+                delegation.sanitize_report(bad, packet)
+
+    def test_generated_body_rejects_closing_reference_in_path(self):
+        packet = delegation.parse_packet(packet_body(
+            "fix-review", closes_issue="false", closes_issue_number="none"))
+        report = "summary: ok\ntests: CI\nunverified: none\nreview-state: draft"
+        for paths in (["docs/notes Fixes #999 extra.md"],
+                      ["docs/notes Closes GH-999 extra.md"]):
+            with self.assertRaises(delegation.GateError):
+                delegation.generated_pr_body(packet, HEAD, paths, report)
+        # An ordinary path still generates, with no closing line.
+        body = delegation.generated_pr_body(
+            packet, HEAD, ["docs/a.md"], report)
+        self.assertNotIn("Closes #", body)
+
+    def test_publish_done_notifies_issue(self):
+        attestation = (
+            "owner-or-orchestrator-attribution-declaration:not-mechanical-proof;"
+            f"comment:7:meta:{'f' * 64}:{'e' * 40}:pre-1")
+        packet = delegation.parse_packet(packet_body(
+            "publish", target_type="issue", target_number="488",
+            report_to="issue:488", expected_head="none",
+            source_run_id="12345",
+            pre_push_review_evidence="comment:7",
+            pre_push_review_attestation=attestation))
+        api = FakeApi()
+        posted = []
+        api.get_list = lambda endpoint, key=None: []
+        api.request = lambda method, endpoint, payload: posted.append(
+            (endpoint, payload["body"])) or {}
+        delegation.post_postflight_done(
+            api, packet, 488, 500, "https://example.invalid/pull/500",
+            HEAD, "dispatched", "summary: ok")
+        self.assertEqual([item[0] for item in posted], [
+            "repos/the9ball/.dotfiles/issues/500/comments",
+            "repos/the9ball/.dotfiles/issues/488/comments",
+        ])
+        self.assertIn("Canonical DONE record", posted[1][1])
+
+    def test_head_ci_sorts_runs_by_created_at_descending(self):
+        def run(run_id, status, conclusion, created_at):
+            return {"id": run_id, "head_sha": HEAD,
+                    "head_branch": "claude/issue-488-review-seats",
+                    "status": status, "conclusion": conclusion,
+                    "created_at": created_at,
+                    "pull_requests": [{"number": 500}]}
+
+        def api_with(runs, jobs_by_run):
+            api = FakeApi()
+            original = api.get
+
+            def get(endpoint):
+                if "event=pull_request" in endpoint and "/runs" in endpoint:
+                    return {"workflow_runs": runs}
+                for run_id, jobs in jobs_by_run.items():
+                    if f"/actions/runs/{run_id}/jobs" in endpoint:
+                        return {"jobs": jobs}
+                return original(endpoint)
+
+            api.get = get
+            return api
+
+        success_job = [{"id": 45, "name": "ci-required", "head_sha": HEAD,
+                        "status": "completed", "conclusion": "success"}]
+        # API order is oldest first: the verdict must still come
+        # from the newest run (the success), not the first listed.
+        api = api_with(
+            [run(40, "completed", "failure", "2026-12-26T03:00:00Z"),
+             run(44, "completed", "success", "2026-12-26T05:00:00Z")],
+            {44: success_job})
+        self.assertTrue(delegation.head_ci_succeeded(
+            api, 500, HEAD, "claude/issue-488-review-seats"))
+        # And the mirror image: a newer failure listed last still
+        # overrides the older success listed first.
+        api = api_with(
+            [run(40, "completed", "success", "2026-12-26T03:00:00Z"),
+             run(44, "completed", "failure", "2026-12-26T05:00:00Z")],
+            {40: success_job})
+        self.assertFalse(delegation.head_ci_succeeded(
+            api, 500, HEAD, "claude/issue-488-review-seats"))
 
 
 if __name__ == "__main__":
