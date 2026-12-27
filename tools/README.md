@@ -1,0 +1,16 @@
+# tools
+
+個人用の道具・スクリプトの置き場です。専用リポジトリは作らず、このリポジトリの `tools/` に集約します。リポジトリを分けると、権限付与（PAT の許可リスト、CI 用 secret、workflow の設置など）をリポジトリごとに回る必要があり、ワークスペースも分かれて個人用途ではかえって管理しづらいためです。
+
+| 名前 | 用途 | 実行場所 | 入力 | 出力 |
+| --- | --- | --- | --- | --- |
+| [token-meter](token-meter/) | ChatGPT（Codex）と Claude の利用枠（5時間枠・週間枠）の使用率を取得し、署名付きメールで送る | PC（Windows / Linux / macOS） | 各公式 CLI のログイン状態 | 署名付きメール |
+| [gmail-filters](gmail-filters/) | Bitwarden のラベル仕様から Gmail の既存フィルタへアドレスを追加する | Linux（WSL2 を含む） | Bitwarden の `gmail-label` 仕様 | Gmail フィルタの更新 |
+| [github-dashboard](github-dashboard/) | 対象リポジトリの Issue/PR の状態と担当を結合し、看板表示用の snapshot を生成する | Muse VM | GitHub API（読み取り）と監視台帳・委任台帳 | snapshot.json |
+
+## リポジトリに入れてよいもの・いけないもの
+
+- 入れてよいもの: 汎用スクリプトと、ダミーデータだけを使うテスト。
+- 入れないもの: 実データ（snapshot の中身、台帳、利用量など）と実行時設定（実パス、実アドレス、鍵、トークン）。実行時設定は環境変数か引数で外から渡す形にし、既定値へ個人の値を埋め込まない。
+
+各ツールの詳細は、それぞれのディレクトリの README を参照してください。

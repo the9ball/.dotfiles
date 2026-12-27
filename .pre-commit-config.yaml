@@ -114,3 +114,10 @@ repos:
         stages: [manual]
         pass_filenames: false
         files: '^(tools/token-meter/|\.pre-commit-config\.yaml$)'
+      - id: github-dashboard-tests
+        name: GitHub dashboard unit tests
+        language: system
+        entry: sh -c 'cd tools/github-dashboard && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s . -p "test_*.py"'
+        stages: [manual]
+        pass_filenames: false
+        files: '^(tools/github-dashboard/|\.pre-commit-config\.yaml$)'
