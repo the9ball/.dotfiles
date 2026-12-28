@@ -512,16 +512,34 @@ def restore_archive(archive_file_path, destination_root_directory):
         manifest verification problems found after writing.
 
     Raises:
-        RuntimeError: When any component of a destination path or an
-            evacuation path is a symbolic link, when a member's stored
-            bytes do not match the manifest, or when a destination path
-            is unusable, so nothing is written at all.
+        RuntimeError: When any member path is unsafe (non-canonical,
+            hard-excluded, outside the backup scope, or missing from
+            the manifest), when any component of a destination path or
+            an evacuation path is a symbolic link, when a member's
+            stored bytes do not match the manifest, or when a
+            destination path is unusable, so nothing is written at all.
     """
     timestamp_text = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     evacuation_directory = None
     restored_file_count = 0
     with zipfile.ZipFile(archive_file_path) as backup_archive:
         manifest_entries = load_manifest_entries(backup_archive)
+        member_names = [
+            member_name
+            for member_name in backup_archive.namelist()
+            if not member_name.endswith("/")
+        ]
+        # The member paths are validated here, on the archive this
+        # function opened, not only in main: main validates the archive
+        # it opened for the listing, but this function reopens the
+        # file, so an archive replaced after that validation (or a
+        # direct caller bypassing main) would otherwise restore
+        # unvalidated paths.
+        path_validation_problems = validate_archive_member_paths(
+            member_names, manifest_entries
+        )
+        if path_validation_problems:
+            raise RuntimeError("; ".join(path_validation_problems))
         # Every member is verified against the manifest before anything
         # is written, so a damaged archive fails here instead of after
         # some files have already been replaced.

@@ -270,6 +270,15 @@ def component_matches_hard_exclusion(component_name):
 def is_hard_excluded(relative_path):
     """Return whether any component of a relative path is hard-excluded.
 
+    Components are split on backslashes as well as slashes: an archive
+    member name is untrusted text, and a name written with backslash
+    separators (``custom-connectors\\auth.json``) names the same
+    credential file as its slash form, so it must be judged excluded —
+    and therefore withheld from error messages — either way. On the
+    backup side this cannot remove a collectable file, because a path
+    containing a backslash already fails canonical validation before
+    exclusion is consulted for collection.
+
     Args:
         relative_path: POSIX-style path relative to the backup root.
 
@@ -277,7 +286,7 @@ def is_hard_excluded(relative_path):
         True when the file name or any parent directory name matches the
         hard-exclusion patterns or the excluded-directory list.
     """
-    for component in relative_path.split("/"):
+    for component in re.split(r"[/\\]", relative_path):
         if component_matches_hard_exclusion(component):
             return True
     return False

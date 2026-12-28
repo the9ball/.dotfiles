@@ -302,6 +302,24 @@ class HardExclusion(unittest.TestCase):
                 sidecar_path = database_path + sqlite_sidecar_suffix
                 self.assertTrue(is_hard_excluded(sidecar_path), sidecar_path)
 
+    def test_backslash_separated_names_are_judged_by_their_components(self):
+        """A credential name behind backslash separators is still excluded."""
+        excluded_paths = [
+            "custom-connectors\\auth.json",
+            "custom-connectors\\key.json",
+            "custom-connectors\\auth\\refresh.json",
+            "memory\\sub\\auth.db",
+        ]
+        for excluded_path in excluded_paths:
+            self.assertTrue(is_hard_excluded(excluded_path), excluded_path)
+        collectable_paths = [
+            "memory\\evil.md",
+            "notes\\author-notes.md",
+            "workspace\\custom-skills\\example\\SKILL.md",
+        ]
+        for collectable_path in collectable_paths:
+            self.assertFalse(is_hard_excluded(collectable_path), collectable_path)
+
 
 class CanonicalRelativePath(unittest.TestCase):
     """Only canonical relative paths pass the shared path validation."""
@@ -538,6 +556,38 @@ class BackupAndRestore(unittest.TestCase):
         self.assertFalse(
             os.path.exists(os.path.join(self.temporary_directory.name, "escape.txt"))
         )
+
+    def test_restore_archive_rejects_dangerous_member_when_called_directly(self):
+        """restore_archive validates member paths itself, without main."""
+        malicious_archive_path = os.path.join(
+            self.temporary_directory.name, "direct-malicious.zip"
+        )
+        member_content = "evil"
+        build_custom_archive(
+            malicious_archive_path,
+            {"../escape.txt": member_content},
+            [
+                {
+                    "path": "../escape.txt",
+                    "sha256": compute_bytes_sha256_hexdigest(
+                        member_content.encode()
+                    ),
+                    "size": len(member_content),
+                }
+            ],
+        )
+        destination_root_directory = os.path.join(
+            self.temporary_directory.name, "restored"
+        )
+        os.makedirs(destination_root_directory)
+        with self.assertRaises(RuntimeError):
+            muse_restore.restore_archive(
+                malicious_archive_path, destination_root_directory
+            )
+        self.assertFalse(
+            os.path.exists(os.path.join(self.temporary_directory.name, "escape.txt"))
+        )
+        self.assertEqual(os.listdir(destination_root_directory), [])
 
     def test_restore_rejects_archive_with_hard_excluded_member(self):
         """An archive holding a secret-named member is rejected as a whole."""
@@ -1216,6 +1266,76 @@ class BackupAndRestore(unittest.TestCase):
         self.assertEqual(exit_code, 1)
         self.assertNotIn("api_token", captured_standard_error)
 
+    def test_restore_withholds_backslash_separated_excluded_member_in_errors(self):
+        """An unlisted member named with backslash separators stays unnamed."""
+        archive_file_path = os.path.join(
+            self.temporary_directory.name, "withheld-backslash-member.zip"
+        )
+        memory_content = "memory\n"
+        build_custom_archive(
+            archive_file_path,
+            {
+                "MEMORY.md": memory_content,
+                "custom-connectors\\auth.json": "evil",
+            },
+            [
+                {
+                    "path": "MEMORY.md",
+                    "sha256": compute_bytes_sha256_hexdigest(
+                        memory_content.encode()
+                    ),
+                    "size": len(memory_content),
+                }
+            ],
+        )
+        exit_code, _, captured_standard_error = run_restore_capturing_output(
+            [
+                "--archive",
+                archive_file_path,
+                "--destination-root",
+                os.path.join(self.temporary_directory.name, "restored"),
+                "--execute",
+            ]
+        )
+        self.assertEqual(exit_code, 1)
+        self.assertNotIn("auth.json", captured_standard_error)
+
+    def test_restore_withholds_backslash_separated_excluded_manifest_path(self):
+        """A missing manifest entry named with backslashes stays unnamed."""
+        archive_file_path = os.path.join(
+            self.temporary_directory.name, "withheld-backslash-manifest.zip"
+        )
+        memory_content = "memory\n"
+        build_custom_archive(
+            archive_file_path,
+            {"MEMORY.md": memory_content},
+            [
+                {
+                    "path": "MEMORY.md",
+                    "sha256": compute_bytes_sha256_hexdigest(
+                        memory_content.encode()
+                    ),
+                    "size": len(memory_content),
+                },
+                {
+                    "path": "custom-connectors\\auth.json",
+                    "sha256": "0" * 64,
+                    "size": 4,
+                },
+            ],
+        )
+        exit_code, _, captured_standard_error = run_restore_capturing_output(
+            [
+                "--archive",
+                archive_file_path,
+                "--destination-root",
+                os.path.join(self.temporary_directory.name, "restored"),
+                "--execute",
+            ]
+        )
+        self.assertEqual(exit_code, 1)
+        self.assertNotIn("auth.json", captured_standard_error)
+
     def test_missing_source_root_fails(self):
         """A source root that is not a directory fails the backup run."""
         missing_source_root = os.path.join(
@@ -1657,6 +1777,33 @@ class BackupAndRestore(unittest.TestCase):
             ]
         )
         self.assertEqual(exit_code, 1)
+
+    def test_restore_rejects_fifo_destination(self):
+        """A FIFO at a destination path rejects the restore, unreplaced."""
+        archive_file_path = self.build_round_trip_archive()
+        destination_root_directory = os.path.join(
+            self.temporary_directory.name, "restored"
+        )
+        os.makedirs(destination_root_directory)
+        fifo_destination_path = os.path.join(destination_root_directory, "MEMORY.md")
+        os.mkfifo(fifo_destination_path)
+        exit_code, _, _ = run_restore_capturing_output(
+            [
+                "--archive",
+                archive_file_path,
+                "--destination-root",
+                destination_root_directory,
+                "--execute",
+            ]
+        )
+        self.assertEqual(exit_code, 1)
+        # Unlike a directory, a FIFO would be silently replaced by the
+        # write itself if the not-a-regular-file check were missing, so
+        # this test fails without that check; the FIFO must also be
+        # left exactly as it was.
+        self.assertTrue(
+            stat.S_ISFIFO(os.lstat(fifo_destination_path).st_mode)
+        )
 
     def test_restore_rejects_size_mismatch(self):
         """A manifest size that disagrees with the member rejects the archive."""
