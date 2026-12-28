@@ -59,7 +59,11 @@ several review rounds for different heads side by side):
   current head is evaluated. A section that binds the head but
   only points back at the record ("ready check は上記", e.g. a
   trailing 状態 section) holds no evidence and does not displace
-  the latest evidence-bearing section. A section targets a head when the
+  the latest evidence-bearing section. A section that records a
+  non-result status for the head （保留 / 未確認 / 未実施 /
+  未完了 on the ready check line, or a negated or planned 成立）
+  is evidence-bearing, so the latest one displaces an earlier
+  satisfaction record. A section targets a head when the
   SHA (a shortened prefix is enough) appears on the section's
   heading line or on a line that names it as a head ("対象 head:
   ...", "head `...`", "(head `...`)", "Head: ..."). A token made
@@ -1009,7 +1013,9 @@ def parse_ready(body, head_sha, ci):
     Only the latest evidence-bearing section targeting the
     current head is evaluated (a later section that binds the
     head but only cross-references the record does not displace
-    it); records for older heads are ignored. ci is the
+    it, while a later section recording a non-result status for
+    the head is evidence and does); records for older heads
+    are ignored. ci is the
     check-runs verdict from ci_status(); ready_gate also requires
     ci == "成功" (fail-closed on unknown/failed/pending CI).
     """
@@ -1022,13 +1028,21 @@ def parse_ready(body, head_sha, ci):
         if any(r.search(text) for r in SATISFIED_RES) \
                 or "CLEAR" in text \
                 or APPROVAL_EQUIV_RE.search(text) \
-                or has_unresolved_hold(text):
+                or has_unresolved_hold(text) \
+                or has_non_affirmative_ready_line(text) \
+                or has_blocked_satisfaction(text):
             target = text
         elif "ready check" in text.lower():
             # A section that only points at the record ("ready
             # check は上記", e.g. a trailing 状態 section) binds
             # the head but holds no evidence; it must not displace
-            # the section that records the verdicts.
+            # the section that records the verdicts. A section
+            # recording a non-result status instead （保留 /
+            # 未確認 / 未実施 / 未完了 on the ready check line,
+            # or a negated/planned 成立） is evidence, handled
+            # above: the vetoes below only ever see the selected
+            # section, so a later status section must displace
+            # an earlier satisfaction record.
             fallback = text
     if target is None:
         target = fallback

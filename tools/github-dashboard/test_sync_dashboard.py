@@ -1351,6 +1351,32 @@ class ParseReadyTest(unittest.TestCase):
         state, _ = sd.parse_ready(body, HEAD_A, "成功")
         self.assertEqual(state, "ready_gate")
 
+    def test_later_non_result_status_section_displaces_record(self):
+        # Dot re-review of aa27e80 and the local combined
+        # review (same point): a later section that binds the
+        # current head and explicitly records a non-result
+        # status ("Ready check: 保留" and its 未確認 / 未実施 /
+        # 未完了 / 未成立 forms) is evidence, not a mere
+        # cross-reference. It must displace the earlier
+        # satisfaction section; otherwise the negation vetoes
+        # never see it and the PR stays ready_gate.
+        for word in ("保留", "未確認", "未実施", "未完了", "未成立"):
+            body = body_a() + ("\n## 状態\n"
+                               f"- 対象 head: `{HEAD_A}`\n"
+                               f"- Ready check: {word}\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", word)
+
+    def test_non_result_status_for_other_head_does_not_displace(self):
+        # The same non-result section aimed at a different
+        # head is not the current head's record at all: the
+        # satisfaction section for the current head stands.
+        body = body_a() + ("\n## 状態\n"
+                           f"- 対象 head: `{HEAD_B}`\n"
+                           "- Ready check: 保留\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "ready_gate")
+
     def test_approval_equivalent_counts_as_seat_verdict(self):
         # PR #497 records its Muse seat as
         # "approval-equivalent" rather than CLEAR; that is the
