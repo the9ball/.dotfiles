@@ -1310,6 +1310,23 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("PR-creation and initial-state grants and cross-model ready route declarations in the target repository's agent instruction file (checked against that repository's remote default branch)", guide)
         self.assertIn('plan approval (plan identity and section) for PR creation under "Pull request creation and state"', guide)
         self.assertIn('For the limited PR-creation grant from current-session plan approval, see "Pull request creation and state".', guide)
+        for clause in (
+            "the same accountable reviewer that issued an unresolved `HOLD` with an established gate-blocking finding in the applicable review (not optional findings alone or provisional screening)",
+            "current delegated task scope and role restrictions, including parent authorization where required",
+            "Verify that only the user participates as a human in the repository and PR",
+            "PR is open and Ready and its full current head SHA equals the reviewed head SHA",
+            "the user has instructed that it stay Ready, do not change it",
+            "record the result, reason and reviewed full head SHA in the operation record and an authorized comment on that PR",
+            "it grants no Ready restoration, branch or PR body edit, merge, auto-merge, close or other operation",
+            "Only the submitter may restore Ready under the applicable authorization after all required review evidence is CLEAR for the current head and the ordinary Ready conditions hold",
+            'The designation of a designated Ready-transition actor follows "PR review order" in `execution-lifecycle-gate`.',
+            "That designation grants no authorization for the Ready transition; the transition requires the designated actor's own applicable authorization under this subsection",
+            "Where a designated Ready-transition actor is designated under \"PR review order\" in `execution-lifecycle-gate`, that actor performs the restoration instead of the submitter; this grant never authorizes the reviewer to restore Ready.",
+        ):
+            self.assertIn(clause, creation)
+        cases = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/external-operation-authorization/tests/standing-authorization.md")
+        for case in ("Reviewer safety Draft transition", "Reviewer Draft finding and actor controls", "Reviewer Draft target and participation controls", "Reviewer Draft authority and readback controls", "Designated Ready-transition actor without authorization"):
+            self.assertIn(f"| {case} |", cases)
 
     def test_pull_request_operation_timing_and_policy_references(self) -> None:
         """Pin lifecycle timing and the repository and ChatGPT policy references."""
@@ -1372,7 +1389,16 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("If the notification grant is required and missing, keep the PR Draft until the grant is obtained.", order)
         self.assertIn("After ready, conduct selected user review (`effective_user_review=REQUIRED`) on the actual ready PR head. In three-layer and two-layer operation, the Orchestrator conducts its final review of that head after ready.", order)
         self.assertIn("or a decision outside scope, to the user before ready.", order)
-        self.assertIn("If corrections are needed after ready, including when the user rejects the candidate, the submitter returns the PR to Draft under the applicable authorization before pushing a new head, including the narrow [Post-Ready limited rereview](#post-ready-limited-rereview) route below.", order)
+        for clause in (
+            'the reviewer safety Draft transition under "Pull request creation and state" in `external-operation-authorization`',
+            "The reviewer does not clear that HOLD, withdraw other reviews or restore Ready by this action.",
+            "If corrections are needed after ready, including when the user rejects the candidate or the submitter decides to address a non-HOLD review (CLEAR, approval-equivalent or optional findings), the submitter verifies by current remote evidence that the PR is Draft before starting correction work.",
+            "If it is already Draft (including after a reviewer safety Draft transition), do not repeat the transition.",
+            "Optional findings not adopted for correction do not require a transition. This submitter procedure grants no additional reviewer authority.",
+            "If the Draft state cannot be verified, a necessary transition is unauthorized, or the user instructs the PR to stay Ready, hold the correction work and resolve the applicable stop before starting",
+            "Reverify by current remote evidence that the PR is Draft immediately before pushing a new head",
+        ):
+            self.assertIn(clause, order)
         self.assertIn("If returning the PR to Draft is unauthorized, stop before pushing and ask for authorization.", order)
         self.assertIn("Repeat correction, planned builds and tests with all stage-1 cases, detailed review (limited scope only under the eligible Post-Ready limited rereview route), and the needed stage-2 cases.", order)
         self.assertIn("Repeat the ready check and the applicable post-ready reviews for the new head.", order)
@@ -1402,7 +1428,32 @@ class InstructionTests(unittest.TestCase):
         ):
             self.assertIn(clause, limited)
         transitions = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/execution-lifecycle-gate/tests/review-transitions.md")
-        for case in ("Post-Ready limited correction", "Unchanged-head minor deferral", "Cumulative limited correction", "Limited correction identities and coverage", "Limited correction merge safeguards", "Limited correction pending or rejected", "Governing candidate exclusion"):
+        for clause in (
+            "Where a designated Ready-transition actor is designated under [Ready transition for externally delegated pull requests](#ready-transition-for-externally-delegated-pull-requests) below, that actor performs this transition instead of the submitter.",
+            "a designated Ready-transition actor designated under [Ready transition for externally delegated pull requests](#ready-transition-for-externally-delegated-pull-requests) below performs the restoration instead of the submitter; the reviewer never restores Ready.",
+            "that actor performs the renewed Ready transition for the new head.",
+            "The designated Ready-transition actor is a role distinct from the submitter. Only the Ready transition itself is reassigned",
+            "It transfers no authorization, delegation, final-gate or merge authority.",
+            "A role that only reviews does not become the designated Ready-transition actor automatically.",
+            "The recipient's declaration is material for the assignment decision only; it is not evidence of authorization for any actual operation.",
+            "If the recipient's authorization ceiling is verified to end at Draft creation, the ordering party is the designated Ready-transition actor by default.",
+            "If the ceiling is unknown or ambiguous, do not apply the default; hold the Ready transition and ask the owner.",
+            "the actor verifies by reference to the existing requirements that the full ready check under this section and Completion conditions holds for the current exact head",
+            "the required checks for the current head must be complete and successful at the time of the transition; identity with the recorded CI text is not required.",
+            "The designation itself grants no authorization for the Ready transition.",
+            "the designation does not by itself produce a Ready transition.",
+            "it is not retroactive authorization for an existing delegation.",
+            "A redesignation by the recipient itself is void.",
+            "the reviewer that issued the `HOLD` never restores Ready.",
+            "this designation does not make it an eligible independent merge executor for that PR.",
+            "Record the designation in the delegation record when delegating, and in the PR body when the PR is created, or when delegating if the PR already exists.",
+            "Record the ordering party's delegated scope and the recipient's own authorization ceiling separately in the delegation record",
+            "After transitioning, read back the PR state and head.",
+            "If any verified item does not hold or has changed, do not mark ready",
+            "the recipient creates the PR as Draft even if a repository default would otherwise create it ready; the designated Ready-transition actor performs the Ready transition.",
+        ):
+            self.assertIn(clause, order)
+        for case in ("Reviewer already returned PR to Draft", "Submitter adopted non-HOLD correction", "Externally delegated Ready transition", "Externally delegated creation under a Ready default", "Externally delegated Ready verification", "Designated actor limits and unknown ceiling", "Externally delegated Ready restoration and gates", "Post-Ready limited correction", "Unchanged-head minor deferral", "Cumulative limited correction", "Limited correction identities and coverage", "Limited correction merge safeguards", "Limited correction pending or rejected", "Governing candidate exclusion"):
             self.assertIn(f"| {case} |", transitions)
         orchestration = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/codex-orchestration/SKILL.md")
         self.assertIn("Use the eligible Post-Ready limited rereview route for review scope only", orchestration)
@@ -1435,6 +1486,44 @@ class InstructionTests(unittest.TestCase):
         self.assertNotIn("Orchestrator-less Coordinator operation, two-layer operation, and other runs follow the standard order.", lifecycle)
         stage_two = lifecycle.split("\n### 10. Stage-2 operational verification\n", 1)[1].split("\n## ", 1)[0]
         self.assertIn("For a PR completion state, complete stage 2 before ready and follow \"PR review order\" for selected user review. For other completion states, including a Draft PR as the sole completion state, complete required user review before starting stage 2.", stage_two)
+        self.assertIn("A candidate is non-operational for stage 2 when the complete diff, checked path by path, contains no change to executable code, scripts, generators, build/deployment or runtime configuration, schemas/data, or APIs", stage_two)
+        self.assertIn("Normative or explanatory text includes agent and tool instructions (such as `SKILL.md`, `AGENTS.md`, and agent definitions)", stage_two)
+        self.assertIn("an agent's instruction-following behavior when reading it is not operational behavior for this classification", stage_two)
+        self.assertIn("Classify a test file's change by its content, not by the file", stage_two)
+        self.assertIn("Enumerate any deletion of an existing assertion in the classification evidence, with a per-deletion justification confirmed in detailed review.", stage_two)
+        self.assertIn("the candidate is operational and ordinary stage 2 applies (fail-closed)", stage_two)
+        self.assertIn("stage 2 is satisfied by a tabletop stage-2 record instead of operational case runs", stage_two)
+        self.assertIn("the check fails when the pinned wording or fixture expectation is deliberately altered in a scratch copy, never in the candidate tree", stage_two)
+        self.assertIn("This changes only the form stage 2 takes for such a candidate; it does not waive stage 1, spot, slice, or detailed reviews, mutation-testing records, or required CI.", stage_two)
+        self.assertIn("stage 2 for a verified non-operational candidate may be recorded as a stage-2 skip only when the plan defines zero stage-2 cases and records why no tabletop case is definable for the candidate", stage_two)
+        self.assertIn("Detailed review must confirm both the non-operational classification and the zero-case claim against the final diff.", stage_two)
+        self.assertIn("Record the skip under the status token `stage-2 skip`, carrying the classification evidence, distinct from the user-review `SKIPPED` recorded above.", stage_two)
+        self.assertIn("If a stage-2 case is defined later, or the classification changes, the skip is void", stage_two)
+        self.assertIn("A bare skip without the classification evidence does not satisfy stage 2.", stage_two)
+        self.assertIn("adding or changing assertion expectations that pin the candidate's own changed text is pin-only, and adding an assertion expectation that pins unchanged text is likewise pin-only when it does not change existing checks, shared helpers, or validator logic; changing or deleting an existing assertion that pins unchanged text, or a change to shared helpers or validator logic, is operational.", stage_two)
+        self.assertIn("and contains only normative or explanatory text, non-executable tabletop fixtures, and runnable tests whose changed content only pins that text or checks such fixtures", stage_two)
+        self.assertIn("checked as a tabletop or fixture case against the final candidate text after detailed review converges, as the stage-2 step", stage_two)
+        self.assertIn("This covers the prose of such files; a change to machine-read configuration in them (for example, frontmatter settings for tools or models that a runtime reads) is a runtime configuration change and is operational.", stage_two)
+        self.assertIn("not merely that a case would add nothing beyond detailed review", stage_two)
+        self.assertIn("Record the skip under the status token `stage-2 skip`, carrying the classification evidence", stage_two)
+        self.assertIn("the classification evidence (the changed-path list with the per-path class), the case results, and the pin-detection results are recorded in the ledger", stage_two)
+        self.assertIn("a case already checked during detailed review against text identical to the final candidate need not be rechecked", stage_two)
+        self.assertIn("For a verified non-operational candidate, stage 2 takes the tabletop form defined there, or the stage-2 skip recorded under that section's conditions.", lifecycle)
+        self.assertIn("Stage 2 is satisfied by the tabletop stage-2 record. Record the classification evidence, case results, and pin-detection results in the ledger", transitions)
+        self.assertIn("The candidate is operational. Ordinary stage 2 is required; hold gate PASS until operational stage-2 cases succeed on the final candidate.", transitions)
+        self.assertIn("the tabletop form does not satisfy stage 2 for it. Establish the classification or run ordinary stage 2.", transitions)
+        self.assertIn("recorded with the classification evidence and distinct from the user-review SKIPPED, satisfies stage 2.", transitions)
+        self.assertIn("The skip is void and does not satisfy stage 2. Require the tabletop stage-2 record, or ordinary stage 2 if the candidate is operational.", transitions)
+        self.assertIn("This rerun-omission rule also applies to tabletop cases under the non-operational treatment", stage_two)
+        self.assertIn("the non-operational treatment is void for the corrected candidate and ordinary stage 2 applies", stage_two)
+        self.assertIn("stage 2 is instead satisfied by the tabletop stage-2 record, or by a stage-2 skip recorded under that section's conditions.", lifecycle)
+        transitions = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/execution-lifecycle-gate/tests/review-transitions.md")
+        for case in ("Non-operational candidate with tabletop record", "Operational candidate claiming the tabletop form", "Stage-2 classification not established", "Stage-2 skip eligible", "Stage-2 skip ineligible"):
+            self.assertIn(f"| {case} |", transitions)
+        planning = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/implementation-planning/SKILL.md")
+        self.assertIn("assign the stage-2 cases as tabletop or fixture cases checked against the final text", planning)
+        self.assertIn("recheck the classification against the actual complete diff before stage 2", planning)
+        self.assertIn("or, when the plan defines zero stage-2 cases, record why no tabletop case is definable, as that section's stage-2 skip requires", planning)
         self.assertIn('merge owner owns the final gate under "PR review order"', lifecycle)
         self.assertIn("presenting candidate differences and verification evidence to the user and recording the response under User normal review", lifecycle)
         self.assertIn("Stage-2 verification is required for gate PASS under Completion conditions.", lifecycle)
@@ -1450,6 +1539,44 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("Gate PASS requires verification in both stages under Completion conditions.", one_shot)
         self.assertIn('Apply "PR review order" and the separate external authorization for PR operations.', one_shot)
         self.assertIn("After gate PASS (or, for a PR completion state, after the ready check under \"PR review order\" holds), working-branch push within standing task authorization is the only completion-state operation permitted by this continuation; in this continuation, push waits for that point despite step 13. Stop before PR creation, including an early Draft PR, before marking ready, and before any other completion-state operation.", one_shot)
+
+    def test_stacked_and_multiple_pull_requests(self) -> None:
+        """Pin stacked PR comparison, dependency and per-PR gate boundaries."""
+        root = VALIDATOR.instruction_root(SCRIPT)
+        lifecycle = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/execution-lifecycle-gate/SKILL.md")
+        stacked = lifecycle.split("\n##### Stacked and multiple pull requests\n", 1)[1].split("\n##### Cross-model ready route\n", 1)[0]
+        for rule in (
+            "Default to independent PRs", "Editing the same file or hunk alone does not establish a dependency",
+            "specific reason each alternative is infeasible or rejected", "each PR body's current-status section",
+            "sum of synchronization work, required CI and each required review seat",
+            "keep a downstream PR Draft", "design feedback only", "does not waive any planning, spot, slice, detailed or outgoing review",
+            "actual PR base ref/SHA", "complete unfiltered merge-base-to-head comparison", "Every full-diff detailed review seat reads this same comparison",
+            "Tree equality alone is insufficient", "only where already applicable", "Do not extend [Post-Ready limited rereview]",
+            "joint rollback scope", "every required reviewer can cover the entire comparison and dependency boundaries",
+            "one PR at a time", "that actor's own authorization", "supplies neither the downstream PR's designation",
+            "unmerged upstream PR closing", "upstream rewrite that changes a dependency premise", "no batch decision",
+            "retarget the PR to the verified current default branch if needed, before pushing the synchronization",
+            "confirm that required CI runs on that head",
+            "a base change alone does not start it and it does not run while the PR base is an upstream branch",
+            "keep the PR Draft until required CI has run on that head",
+            "Fix the actual comparison anew and obtain the required formal reviews, verification and ready check",
+            "it does not run while a downstream PR's base is an upstream branch",
+            "expected CI runs for a stacked PR are counted from the retarget",
+            "synchronization pushed after any such retarget", "recompute and pin the same comparison fields",
+            "Hold on unknown or mismatched comparison identity",
+            "A HOLD, failed required check", "stops the affected PR and dependent descendants",
+        ):
+            self.assertIn(rule, stacked)
+        common = VALIDATOR.read_source(root, "autonomous-agents/custom-instructions.md")
+        self.assertIn("#stacked-and-multiple-pull-requests", common)
+        transitions = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/execution-lifecycle-gate/tests/review-transitions.md")
+        for case in ("Wrong or unknown PR comparison base", "Independent or stacked PR", "Stacked PR resynchronization", "Combined PR review bound", "Multiple PR Ready and final-gate decision"):
+            self.assertIn(f"| {case} |", transitions)
+        for fixture_rule in (
+            "Retarget to the verified current default branch if needed before pushing the synchronization",
+            "then push the synchronization and confirm required CI on that head",
+        ):
+            self.assertIn(fixture_rule, transitions)
 
     def test_pr_review_order_handoffs(self) -> None:
         """Pin the appointment and the submitter's post-ready responsibilities."""

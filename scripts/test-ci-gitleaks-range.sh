@@ -84,3 +84,33 @@ right_merge=$(make_commit 'Right merge' -p "$current_head" -p "$current_base")
 ambiguous_merge=$(make_commit 'Ambiguous merge' -p "$left_merge" -p "$right_merge")
 git checkout --quiet --detach "$ambiguous_merge"
 assert_range 'multiple merge bases' 1 '' "$event_base" "$right_merge" "$ambiguous_merge"
+
+# workflow_dispatch validates the same PR merge result as pull_request. The
+# event base is not trusted as the scan start: the range is derived from the
+# merge base, so a base after the merge base cannot shrink the scan.
+assert_dispatch_range() {
+    local name=$1 expected_status=$2 expected_range=$3
+    local status=0
+    shift 3
+    bash "$script_directory/ci-gitleaks-range.sh" workflow_dispatch "$@" > stdout 2> stderr || status=$?
+    if [[ $status -ne $expected_status ]]; then
+        printf '%s: expected exit %s, got %s\n' "$name" "$expected_status" "$status" >&2
+        cat stderr >&2
+        exit 1
+    fi
+    if [[ $expected_status -eq 0 ]]; then
+        if ! printf '%s\n' "$expected_range" | cmp -s - stdout; then
+            printf '%s: expected range %s, got %s\n' "$name" "$expected_range" "$(cat stdout)" >&2
+            exit 1
+        fi
+    elif [[ -s stdout ]]; then
+        printf '%s: a failed check printed a range\n' "$name" >&2
+        exit 1
+    fi
+}
+
+git checkout --quiet --detach "$current_merge"
+assert_dispatch_range 'dispatch derived merge base' 0 "$shared_commit..$current_head" "$current_base" "$current_head" "$current_merge"
+assert_dispatch_range 'dispatch base equals head' 1 '' "$current_head" "$current_head" "$current_merge"
+assert_dispatch_range 'dispatch wrong head' 1 '' "$current_base" "$original_head" "$current_merge"
+assert_dispatch_range 'dispatch unrelated base' 1 '' "$unrelated_base" "$current_head" "$current_merge"

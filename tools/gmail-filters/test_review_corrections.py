@@ -25,7 +25,8 @@ class ReviewCorrections(unittest.TestCase):
         """Require a dedicated API table row for each source-derived diagnostic or status."""
         root = Path(__file__).parent
         modules = ('sync_engine', 'sync_filters', 'gmail_api', 'api_model',
-                   'safe_io', 'vault', 'planner', 'selfcheck', 'gmail_filters')
+                   'safe_io', 'vault', 'planner', 'selfcheck', 'gmail_filters',
+                   'sync_settings', 'bitwarden')
         non_codes = {'DELETE', 'GET', 'POST', 'CATEGORY_', 'IMPORTANT', 'INBOX',
                      'SPAM', 'STARRED', 'TRASH', 'UNREAD', 'AND', 'OR',
                      'O_BINARY', 'O_CLOEXEC', 'O_NONBLOCK'}
@@ -57,7 +58,7 @@ class ReviewCorrections(unittest.TestCase):
         self.assertIn('## gmail-label の書き方', text)
         self.assertEqual(text.count('[gmail-label format](#gmail-label-の書き方)'), 2)
         section = text.split('## Bitwarden label-field maintenance (`add_label_fields.py`)', 1)[1]
-        self.assertIn('bw sync &&\npython3 "$scripts/add_label_fields.py"', section)
+        self.assertIn('bw sync &&\npython3 "$SCRIPT_PATH/add_label_fields.py"', section)
         self.assertIn('--apply --limit 1 --journal pending-item.txt', section)
         self.assertIn('--journal pending-item.txt --confirm-item', section)
         self.assertIn("毎回の preview と `--apply` の直前に必須", section)

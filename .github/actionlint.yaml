@@ -1,0 +1,10 @@
+# Interim exception: the pinned actionlint (v1.7.12, the latest
+# upstream release) predates the GitHub Actions `cache-mode` key
+# (GA 2026-09-10) and reports it as an unknown job key. Ignore only
+# that exact diagnostic, only for the workflow that uses the key.
+# Remove this file once actionlint ships cache-mode support and
+# the aqua pin is bumped past it.
+paths:
+  .github/workflows/ci.yaml:
+    ignore:
+      - 'unexpected key "cache-mode"'
