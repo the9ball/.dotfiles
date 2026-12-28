@@ -68,9 +68,29 @@ def collect_candidate_relative_paths(source_root_directory, extra_source_paths):
         A tuple of the sorted list of collectable relative paths and the
         number of files skipped as hard-excluded, out-of-scope, or
         symbolic links. Skipped paths themselves are never returned.
+
+    Raises:
+        RuntimeError: When the source root is not a directory, or when a
+            directory cannot be enumerated during the walk, so the run
+            fails instead of silently producing a partial backup.
     """
+    if not os.path.isdir(source_root_directory):
+        raise RuntimeError("source root is not a directory; aborting")
     collected_relative_paths = set()
     skipped_file_count = 0
+
+    def raise_enumeration_error(enumeration_error):
+        """Fail collection when a directory cannot be enumerated.
+
+        ``os.walk`` otherwise swallows the error and skips the whole
+        directory, which would let the backup report success while
+        records are missing. The original error names the unreadable
+        directory, so it is dropped here and the run fails with a
+        path-free message instead.
+        """
+        raise RuntimeError(
+            "a directory could not be enumerated during collection; aborting"
+        )
 
     def consider_file(absolute_file_path, relative_path):
         """Record one candidate file, counting it as skipped when excluded."""
@@ -104,7 +124,9 @@ def collect_candidate_relative_paths(source_root_directory, extra_source_paths):
             # reject each one in consider_file.
             skipped_file_count += 1
             return
-        for directory_path, directory_names, file_names in os.walk(absolute_tree_root):
+        for directory_path, directory_names, file_names in os.walk(
+            absolute_tree_root, onerror=raise_enumeration_error
+        ):
             # Pruning excluded or linked directories here keeps os.walk
             # from descending into caches, VCS internals, or link targets.
             kept_directory_names = []
@@ -271,10 +293,50 @@ def verify_written_archive_contents(archive_file_path, manifest_entries):
         raise
 
 
+def write_text_file_exclusively(file_path, text_content):
+    """Write a new text file with owner-only permissions, or fail.
+
+    The file is created with ``O_EXCL`` and mode 0600: an existing file
+    is never overwritten, and the backup outputs (which name every
+    collected record) are not readable by other local users.
+
+    Args:
+        file_path: Path of the file to create.
+        text_content: Text to write into the new file.
+
+    Raises:
+        FileExistsError: When the path already exists.
+    """
+    file_descriptor = os.open(
+        file_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
+    )
+    with os.fdopen(file_descriptor, "w", encoding="utf-8") as output_file:
+        output_file.write(text_content)
+
+
+def remove_created_output_files(created_output_paths):
+    """Remove the output files one backup run created, if still present.
+
+    Args:
+        created_output_paths: Paths the run created exclusively, so
+            removing them can never delete another run's output.
+    """
+    for created_output_path in created_output_paths:
+        if os.path.exists(created_output_path):
+            os.unlink(created_output_path)
+
+
 def write_backup_archive(
     source_root_directory, collected_relative_paths, manifest_entries, output_directory
 ):
     """Write the zip archive, the external manifest, and the archive hash.
+
+    All three outputs are created exclusively with mode 0600 under a
+    name derived from the current second. If a name is already taken —
+    by an earlier run in the same second or by a leftover — the run
+    fails instead of overwriting that output, and any output this run
+    did create is removed again, so a failed run never leaves a partial
+    archive behind or destroys an earlier run's result.
 
     Args:
         source_root_directory: Directory treated as the home directory.
@@ -286,11 +348,11 @@ def write_backup_archive(
         The path of the written zip archive.
 
     Raises:
-        RuntimeError: When a collected file turns out to be hard-excluded
-            or a symbolic link at write time, or when the written
-            archive's contents do not match the manifest, so the run
-            fails closed instead of reporting a success that does not
-            hold together.
+        RuntimeError: When an output name is already taken, when a
+            collected file turns out to be hard-excluded or a symbolic
+            link at write time, or when the written archive's contents
+            do not match the manifest, so the run fails closed instead
+            of reporting a success that does not hold together.
     """
     timestamp_text = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     archive_file_name = "muse-backup-" + timestamp_text + ".zip"
@@ -302,34 +364,68 @@ def write_backup_archive(
     }
     manifest_json_text = json.dumps(manifest_document, indent=2, ensure_ascii=False)
     os.makedirs(output_directory, exist_ok=True)
-    with zipfile.ZipFile(archive_file_path, "w", zipfile.ZIP_DEFLATED) as backup_archive:
-        for relative_path in collected_relative_paths:
-            # Second application of the safety checks, immediately before
-            # writing, guards against the collection rules and the write
-            # rules ever drifting apart, and against a collected file
-            # having been replaced by a symbolic link since collection
-            # (zipfile would otherwise follow the link and archive the
-            # target's content).
-            absolute_collected_file_path = os.path.join(
-                source_root_directory, relative_path
+    created_output_paths = []
+    try:
+        try:
+            archive_file_descriptor = os.open(
+                archive_file_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
             )
-            if (
-                has_symbolic_link_component(source_root_directory, relative_path)
-                or is_hard_excluded(relative_path)
-                or not is_allowed_archive_path(relative_path)
-            ):
-                raise RuntimeError(
-                    "collected path failed the write-time safety check; aborting"
-                )
-            backup_archive.write(absolute_collected_file_path, relative_path)
-        backup_archive.writestr(MANIFEST_FILE_NAME, manifest_json_text)
-    verify_written_archive_contents(archive_file_path, manifest_entries)
-    external_manifest_path = archive_file_path + ".manifest.json"
-    with open(external_manifest_path, "w", encoding="utf-8") as external_manifest_file:
-        external_manifest_file.write(manifest_json_text + "\n")
-    archive_sha256_hexdigest = compute_sha256_hexdigest(archive_file_path)
-    with open(archive_file_path + ".sha256", "w", encoding="utf-8") as hash_file:
-        hash_file.write(archive_sha256_hexdigest + "  " + archive_file_name + "\n")
+        except FileExistsError:
+            raise RuntimeError(
+                "backup output already exists for this timestamp; aborting"
+            ) from None
+        created_output_paths.append(archive_file_path)
+        with os.fdopen(archive_file_descriptor, "wb") as archive_file_object:
+            with zipfile.ZipFile(
+                archive_file_object, "w", zipfile.ZIP_DEFLATED
+            ) as backup_archive:
+                for relative_path in collected_relative_paths:
+                    # Second application of the safety checks, immediately
+                    # before writing, guards against the collection rules
+                    # and the write rules ever drifting apart, and against
+                    # a collected file having been replaced by a symbolic
+                    # link since collection (zipfile would otherwise
+                    # follow the link and archive the target's content).
+                    absolute_collected_file_path = os.path.join(
+                        source_root_directory, relative_path
+                    )
+                    if (
+                        has_symbolic_link_component(
+                            source_root_directory, relative_path
+                        )
+                        or is_hard_excluded(relative_path)
+                        or not is_allowed_archive_path(relative_path)
+                    ):
+                        raise RuntimeError(
+                            "collected path failed the write-time safety "
+                            "check; aborting"
+                        )
+                    backup_archive.write(absolute_collected_file_path, relative_path)
+                backup_archive.writestr(MANIFEST_FILE_NAME, manifest_json_text)
+        verify_written_archive_contents(archive_file_path, manifest_entries)
+        external_manifest_path = archive_file_path + ".manifest.json"
+        write_text_file_exclusively(
+            external_manifest_path, manifest_json_text + "\n"
+        )
+        created_output_paths.append(external_manifest_path)
+        archive_sha256_hexdigest = compute_sha256_hexdigest(archive_file_path)
+        archive_hash_file_path = archive_file_path + ".sha256"
+        write_text_file_exclusively(
+            archive_hash_file_path,
+            archive_sha256_hexdigest + "  " + archive_file_name + "\n",
+        )
+        created_output_paths.append(archive_hash_file_path)
+    except FileExistsError:
+        # A sidecar name was taken even though the archive name was
+        # free (for example by a leftover from an interrupted run);
+        # that is the same collision as a taken archive name.
+        remove_created_output_files(created_output_paths)
+        raise RuntimeError(
+            "backup output already exists for this timestamp; aborting"
+        ) from None
+    except BaseException:
+        remove_created_output_files(created_output_paths)
+        raise
     return archive_file_path
 
 
@@ -359,7 +455,8 @@ def parse_command_line_arguments(argument_list):
         "--extra-source",
         action="append",
         default=[],
-        help="extra in-scope file or directory, relative to the source root; repeatable",
+        help="extra file or directory inside the collection scope, relative "
+        "to the source root; repeatable (does not widen the scope)",
     )
     argument_parser.add_argument(
         "--execute",
@@ -382,9 +479,15 @@ def main(argument_list=None):
         sys.argv[1:] if argument_list is None else argument_list
     )
     source_root_directory = os.path.abspath(parsed_arguments.source_root)
-    collected_relative_paths, skipped_file_count = collect_candidate_relative_paths(
-        source_root_directory, parsed_arguments.extra_source
-    )
+    try:
+        collected_relative_paths, skipped_file_count = (
+            collect_candidate_relative_paths(
+                source_root_directory, parsed_arguments.extra_source
+            )
+        )
+    except RuntimeError as runtime_error:
+        print("error: " + str(runtime_error), file=sys.stderr)
+        return 1
     print("collected files: " + str(len(collected_relative_paths)))
     print("skipped files (excluded, out of scope, or links): " + str(skipped_file_count))
     for relative_path in collected_relative_paths:
@@ -404,6 +507,16 @@ def main(argument_list=None):
         )
     except RuntimeError as runtime_error:
         print("error: " + str(runtime_error), file=sys.stderr)
+        return 1
+    except OSError:
+        # The OS error text names the file that failed; the run reports
+        # the failure without it, with the same path-free rule the
+        # collection phase applies to unreadable directories.
+        print(
+            "error: a source or output file could not be read or written; "
+            "aborting",
+            file=sys.stderr,
+        )
         return 1
     print("archive written: " + archive_file_path)
     print("manifest written: " + archive_file_path + ".manifest.json")

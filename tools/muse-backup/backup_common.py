@@ -25,8 +25,14 @@ import re
 HARD_EXCLUSION_PATTERNS = (
     ".env",
     ".env.*",
+    ".env-*",
+    "*.env",
     "*.pem",
     "*.key",
+    "*.p8",
+    "*.ppk",
+    "*.jks",
+    "*.kdbx",
     "*.p12",
     "*.pfx",
     "*.keystore",
@@ -77,6 +83,7 @@ HARD_EXCLUSION_PATTERNS = (
     ".netrc",
     ".npmrc",
     ".envrc",
+    ".pgpass",
     "*.lock",
     ".write-lock",
     "context.json",
@@ -101,10 +108,16 @@ EXCLUDED_EXACT_COMPONENT_NAMES = frozenset({"auth", ".auth"})
 
 # Backup-copy suffixes editors and tools append to a file's name. A copy
 # of an excluded file keeps the excluded content, so exclusion is also
-# judged after stripping one of these suffixes; a copy of an ordinary
-# record (for example ``notes.md.bak``) stays collectable because its
-# base name matches nothing.
+# judged after stripping these suffixes; a copy of an ordinary record
+# (for example ``notes.md.bak``) stays collectable because its base name
+# matches nothing.
 BACKUP_COPY_SUFFIXES = (".bak", ".old", ".orig", ".save", "~")
+
+# A trailing copy marker carrying a number or a date instead of (or on
+# top of) a plain backup-copy suffix, such as ``.bak1``, ``.1``, or
+# ``.20261228``: editors and file managers number or date their copies,
+# and a numbered copy of a credential file is still a credential file.
+NUMBERED_COPY_SUFFIX_PATTERN = re.compile(r"\.(?:bak|old|orig|save)?[0-9]+$")
 
 # Top-level files in the home directory that count as standing records.
 STANDING_FILE_NAMES = (
@@ -120,8 +133,7 @@ STANDING_FILE_NAMES = (
 # Directory trees, relative to the home directory, collected in full
 # (subject to the hard-exclusion list). ``workspace/cron.d`` holds the
 # exported cron definitions in file form; when it is absent the backup
-# simply contains no cron records, and an exported file can be added with
-# the backup tool's ``--extra-source`` option instead.
+# simply contains no cron records.
 INCLUDED_TREE_PREFIXES = (
     "memory",
     "workspace/custom-skills",
@@ -190,6 +202,30 @@ def is_canonical_relative_path(relative_path):
     return not find_canonical_relative_path_problems(relative_path)
 
 
+def strip_one_copy_suffix(component_name):
+    """Return a component name with one trailing copy suffix removed.
+
+    Args:
+        component_name: A single file or directory name (no separators),
+            already lowercased.
+
+    Returns:
+        The name without one plain backup-copy suffix (``.bak`` and
+        friends) or one numbered or dated copy suffix (``.bak1``,
+        ``.1``, ``.20261228``); the name itself when it carries no copy
+        suffix, or when stripping would leave an empty name.
+    """
+    for backup_copy_suffix in BACKUP_COPY_SUFFIXES:
+        if component_name.endswith(backup_copy_suffix) and len(
+            component_name
+        ) > len(backup_copy_suffix):
+            return component_name[: -len(backup_copy_suffix)]
+    numbered_copy_suffix_match = NUMBERED_COPY_SUFFIX_PATTERN.search(component_name)
+    if numbered_copy_suffix_match and numbered_copy_suffix_match.start() > 0:
+        return component_name[: numbered_copy_suffix_match.start()]
+    return component_name
+
+
 def component_matches_hard_exclusion(component_name):
     """Return whether one path component matches the hard-exclusion rules.
 
@@ -199,16 +235,23 @@ def component_matches_hard_exclusion(component_name):
     Returns:
         True when the component is an excluded directory name, an exact
         credential-store name, or matches a hard-exclusion pattern,
-        including after stripping a backup-copy suffix.
+        including after repeatedly stripping copy suffixes.
     """
     lowered_component = component_name.lower()
-    candidate_names = [lowered_component]
-    for backup_copy_suffix in BACKUP_COPY_SUFFIXES:
-        if lowered_component.endswith(backup_copy_suffix):
-            # Judge the base name as well, so a backup copy of a
-            # credential file is excluded while a backup copy of an
-            # ordinary record is not.
-            candidate_names.append(lowered_component[: -len(backup_copy_suffix)])
+    # Judge the base name as well, stripping copy suffixes repeatedly:
+    # copies stack (``auth.json.bak.old``) and are numbered or dated
+    # (``auth.json.bak1``, ``auth.json.20261228``), and every one of
+    # those forms keeps the excluded content. A copy of an ordinary
+    # record stays collectable because none of its stripped forms
+    # matches anything either.
+    candidate_names = []
+    current_candidate_name = lowered_component
+    while current_candidate_name and current_candidate_name not in candidate_names:
+        candidate_names.append(current_candidate_name)
+        stripped_candidate_name = strip_one_copy_suffix(current_candidate_name)
+        if stripped_candidate_name == current_candidate_name:
+            break
+        current_candidate_name = stripped_candidate_name
     for candidate_name in candidate_names:
         # The exact-name checks run on the same normalized candidates as
         # the pattern checks: a credential-store directory stays excluded

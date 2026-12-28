@@ -8,10 +8,14 @@ import contextlib
 import io
 import json
 import os
+import stat
 import sys
 import tempfile
 import unittest
+import warnings
 import zipfile
+from datetime import datetime, timezone
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -104,6 +108,29 @@ def build_custom_archive(archive_file_path, member_contents, manifest_entries):
         for member_name, member_content in member_contents.items():
             custom_archive.writestr(member_name, member_content)
         custom_archive.writestr(MANIFEST_FILE_NAME, json.dumps(manifest_document))
+
+
+class FixedDateTime:
+    """A datetime stand-in pinned to one fixed instant.
+
+    Name-collision tests patch the tools' ``datetime`` with this class
+    so two runs land in the same second on purpose.
+    """
+
+    fixed_instant = datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+
+    @staticmethod
+    def now(timezone_argument=None):
+        """Return the fixed instant regardless of the real clock.
+
+        Args:
+            timezone_argument: Ignored; the fixed instant already
+                carries its timezone.
+
+        Returns:
+            The fixed instant.
+        """
+        return FixedDateTime.fixed_instant
 
 
 def run_backup_capturing_output(argument_list):
@@ -213,6 +240,11 @@ class HardExclusion(unittest.TestCase):
             # A backup copy of an ordinary record is not a credential
             # copy, so the backup-suffix rule leaves it collectable.
             "memory/notes.md.bak",
+            # Dated and numbered ordinary records stay collectable too:
+            # stripping their copy suffixes reaches no excluded name.
+            "memory/2026-01-01.md",
+            "memory/meeting-notes.20261228.md",
+            "memory/draft.2.md",
         ]
         for allowed_path in allowed_paths:
             self.assertFalse(is_hard_excluded(allowed_path), allowed_path)
@@ -234,6 +266,27 @@ class HardExclusion(unittest.TestCase):
             "workspace/custom-connectors/custom.x/auth.db-wal",
             "workspace/custom-connectors/custom.x/auth.db-shm",
             "workspace/custom-connectors/custom.x/auth.db-journal",
+        ]
+        for excluded_path in excluded_paths:
+            self.assertTrue(is_hard_excluded(excluded_path), excluded_path)
+
+    def test_stacked_numbered_and_dated_copies_are_caught(self):
+        """Copies with stacked, numbered, or dated suffixes are excluded."""
+        excluded_paths = [
+            # Copy suffixes stack and repeat; every layer is stripped.
+            "memory/auth.json.bak.old",
+            "workspace/custom-connectors/custom.x/auth.json.bak1",
+            "memory/auth.json.20261228",
+            "certificates/server.key.1",
+            # Environment files under the other conventional spellings.
+            "memory/prod.env",
+            "workspace/custom-connectors/custom.x/.env-prod",
+            # Further conventional credential stores and key containers.
+            "workspace/custom-connectors/custom.x/.pgpass",
+            "keys/apple.p8",
+            "keys/login.ppk",
+            "keys/store.jks",
+            "keys/vault.kdbx",
         ]
         for excluded_path in excluded_paths:
             self.assertTrue(is_hard_excluded(excluded_path), excluded_path)
@@ -1151,6 +1204,433 @@ class BackupAndRestore(unittest.TestCase):
         )
         self.assertEqual(exit_code, 1)
         self.assertNotIn("api_token", captured_standard_error)
+
+    def test_missing_source_root_fails(self):
+        """A source root that is not a directory fails the backup run."""
+        missing_source_root = os.path.join(
+            self.temporary_directory.name, "does-not-exist"
+        )
+        exit_code, _, _ = run_backup_capturing_output(
+            ["--source-root", missing_source_root]
+        )
+        self.assertEqual(exit_code, 1)
+
+    def test_unreadable_directory_fails_the_backup_run(self):
+        """A directory that cannot be enumerated fails the whole run."""
+        write_dummy_file(
+            self.source_root_directory, "memory/locked/hidden.md", "hidden\n"
+        )
+        locked_directory_path = os.path.join(
+            self.source_root_directory, "memory", "locked"
+        )
+        real_scandir = os.scandir
+
+        def failing_scandir(path_argument, *args, **kwargs):
+            """Raise PermissionError for the locked directory only.
+
+            Simulates an unreadable directory in a way that also works
+            when the test runs with privileges that ignore permission
+            bits.
+            """
+            if os.fspath(path_argument) == locked_directory_path:
+                raise PermissionError("simulated unreadable directory")
+            return real_scandir(path_argument, *args, **kwargs)
+
+        with mock.patch.object(os, "scandir", failing_scandir):
+            exit_code, _, captured_standard_error = run_backup_capturing_output(
+                ["--source-root", self.source_root_directory]
+            )
+        self.assertEqual(exit_code, 1)
+        # The failure message must not name the unreadable directory.
+        self.assertNotIn("locked", captured_standard_error)
+
+    def test_permission_bits_round_trip(self):
+        """Restored files keep the permission bits they were backed up with."""
+        executable_path = write_dummy_file(
+            self.source_root_directory,
+            "workspace/custom-connectors/custom.example/bin/run",
+            "#!/bin/sh\necho run\n",
+        )
+        os.chmod(executable_path, 0o755)
+        memory_path = os.path.join(self.source_root_directory, "MEMORY.md")
+        os.chmod(memory_path, 0o640)
+        archive_file_path = self.build_round_trip_archive()
+        destination_root_directory = os.path.join(
+            self.temporary_directory.name, "restored"
+        )
+        exit_code, _, _ = run_restore_capturing_output(
+            [
+                "--archive",
+                archive_file_path,
+                "--destination-root",
+                destination_root_directory,
+                "--execute",
+            ]
+        )
+        self.assertEqual(exit_code, 0)
+        restored_executable_path = os.path.join(
+            destination_root_directory,
+            "workspace/custom-connectors/custom.example/bin/run",
+        )
+        self.assertEqual(
+            stat.S_IMODE(os.stat(restored_executable_path).st_mode), 0o755
+        )
+        self.assertTrue(os.access(restored_executable_path, os.X_OK))
+        restored_memory_path = os.path.join(destination_root_directory, "MEMORY.md")
+        self.assertEqual(
+            stat.S_IMODE(os.stat(restored_memory_path).st_mode), 0o640
+        )
+
+    def test_restore_drops_special_permission_bits(self):
+        """Setuid bits stored in an archive entry are never restored."""
+        archive_file_path = os.path.join(
+            self.temporary_directory.name, "setuid.zip"
+        )
+        member_content = "memory\n"
+        member_information = zipfile.ZipInfo("MEMORY.md")
+        # A regular file with mode 0777 plus the setuid bit.
+        member_information.external_attr = (0o100777 | 0o4000) << 16
+        manifest_document = {
+            "format": 1,
+            "files": [
+                {
+                    "path": "MEMORY.md",
+                    "sha256": compute_bytes_sha256_hexdigest(
+                        member_content.encode()
+                    ),
+                    "size": len(member_content),
+                }
+            ],
+        }
+        with zipfile.ZipFile(archive_file_path, "w") as custom_archive:
+            custom_archive.writestr(member_information, member_content)
+            custom_archive.writestr(
+                MANIFEST_FILE_NAME, json.dumps(manifest_document)
+            )
+        destination_root_directory = os.path.join(
+            self.temporary_directory.name, "restored"
+        )
+        exit_code, _, _ = run_restore_capturing_output(
+            [
+                "--archive",
+                archive_file_path,
+                "--destination-root",
+                destination_root_directory,
+                "--execute",
+            ]
+        )
+        self.assertEqual(exit_code, 0)
+        restored_mode = stat.S_IMODE(
+            os.stat(os.path.join(destination_root_directory, "MEMORY.md")).st_mode
+        )
+        self.assertEqual(restored_mode, 0o777)
+
+    def test_backup_outputs_are_exclusive_and_owner_only(self):
+        """A second backup in the same second cannot destroy the first."""
+        output_directory = os.path.join(self.temporary_directory.name, "output")
+        with mock.patch.object(muse_backup, "datetime", FixedDateTime):
+            collected_paths, _ = muse_backup.collect_candidate_relative_paths(
+                self.source_root_directory, []
+            )
+            manifest_entries = muse_backup.build_manifest_entries(
+                self.source_root_directory, collected_paths
+            )
+            archive_file_path = muse_backup.write_backup_archive(
+                self.source_root_directory,
+                collected_paths,
+                manifest_entries,
+                output_directory,
+            )
+            with open(archive_file_path, "rb") as archive_file:
+                first_archive_bytes = archive_file.read()
+            self.assertEqual(
+                stat.S_IMODE(os.stat(archive_file_path).st_mode), 0o600
+            )
+            write_dummy_file(
+                self.source_root_directory,
+                "memory/2026-01-01.md",
+                "changed content\n",
+            )
+            changed_manifest_entries = muse_backup.build_manifest_entries(
+                self.source_root_directory, collected_paths
+            )
+            with self.assertRaises(RuntimeError):
+                muse_backup.write_backup_archive(
+                    self.source_root_directory,
+                    collected_paths,
+                    changed_manifest_entries,
+                    output_directory,
+                )
+        with open(archive_file_path, "rb") as archive_file:
+            self.assertEqual(archive_file.read(), first_archive_bytes)
+
+    def test_write_time_exclusion_failure_leaves_no_output(self):
+        """A write-time safety failure removes the partial archive."""
+        collected_paths, _ = muse_backup.collect_candidate_relative_paths(
+            self.source_root_directory, []
+        )
+        manifest_entries = muse_backup.build_manifest_entries(
+            self.source_root_directory, collected_paths
+        )
+        real_is_hard_excluded = muse_backup.is_hard_excluded
+
+        def write_time_is_hard_excluded(relative_path):
+            """Exclude one collected path, as a write-time rule change would."""
+            if relative_path == "memory/2026-01-01.md":
+                return True
+            return real_is_hard_excluded(relative_path)
+
+        output_directory = os.path.join(self.temporary_directory.name, "output")
+        with mock.patch.object(
+            muse_backup, "is_hard_excluded", write_time_is_hard_excluded
+        ):
+            with self.assertRaises(RuntimeError):
+                muse_backup.write_backup_archive(
+                    self.source_root_directory,
+                    collected_paths,
+                    manifest_entries,
+                    output_directory,
+                )
+        self.assertEqual(os.listdir(output_directory), [])
+
+    def test_restore_dry_run_writes_nothing(self):
+        """A restore dry-run creates nothing and overwrites nothing."""
+        archive_file_path = self.build_round_trip_archive()
+        destination_root_directory = os.path.join(
+            self.temporary_directory.name, "restored"
+        )
+        exit_code, _, _ = run_restore_capturing_output(
+            [
+                "--archive",
+                archive_file_path,
+                "--destination-root",
+                destination_root_directory,
+            ]
+        )
+        self.assertEqual(exit_code, 0)
+        self.assertFalse(os.path.exists(destination_root_directory))
+        write_dummy_file(destination_root_directory, "MEMORY.md", "current\n")
+        exit_code, _, _ = run_restore_capturing_output(
+            [
+                "--archive",
+                archive_file_path,
+                "--destination-root",
+                destination_root_directory,
+            ]
+        )
+        self.assertEqual(exit_code, 0)
+        with open(
+            os.path.join(destination_root_directory, "MEMORY.md"),
+            encoding="utf-8",
+        ) as destination_file:
+            self.assertEqual(destination_file.read(), "current\n")
+        self.assertFalse(
+            os.path.exists(
+                os.path.join(
+                    destination_root_directory,
+                    muse_restore.EVACUATION_DIRECTORY_NAME,
+                )
+            )
+        )
+
+    def test_restore_rejects_mismatched_archive_hash_sidecar(self):
+        """An archive whose bytes differ from its .sha256 sidecar fails."""
+        archive_file_path = self.build_round_trip_archive()
+        with open(
+            archive_file_path + ".sha256", "w", encoding="utf-8"
+        ) as sidecar_file:
+            sidecar_file.write("0" * 64 + "  placeholder.zip\n")
+        exit_code, _, _ = run_restore_capturing_output(
+            [
+                "--archive",
+                archive_file_path,
+                "--destination-root",
+                os.path.join(self.temporary_directory.name, "restored"),
+            ]
+        )
+        self.assertEqual(exit_code, 1)
+
+    def test_restore_rejects_symbolic_link_destination_root(self):
+        """A destination root that is itself a symbolic link is rejected."""
+        archive_file_path = self.build_round_trip_archive()
+        real_destination_directory = os.path.join(
+            self.temporary_directory.name, "real-restored"
+        )
+        os.makedirs(real_destination_directory)
+        destination_link_path = os.path.join(
+            self.temporary_directory.name, "restored"
+        )
+        os.symlink(real_destination_directory, destination_link_path)
+        exit_code, _, _ = run_restore_capturing_output(
+            [
+                "--archive",
+                archive_file_path,
+                "--destination-root",
+                destination_link_path,
+                "--execute",
+            ]
+        )
+        self.assertEqual(exit_code, 1)
+        self.assertEqual(os.listdir(real_destination_directory), [])
+
+    def test_restore_rejects_duplicate_manifest_entries(self):
+        """The same path listed twice in the manifest rejects the archive."""
+        archive_file_path = os.path.join(
+            self.temporary_directory.name, "duplicate-entries.zip"
+        )
+        memory_content = "memory\n"
+        manifest_entry = {
+            "path": "MEMORY.md",
+            "sha256": compute_bytes_sha256_hexdigest(memory_content.encode()),
+            "size": len(memory_content),
+        }
+        build_custom_archive(
+            archive_file_path,
+            {"MEMORY.md": memory_content},
+            [manifest_entry, dict(manifest_entry)],
+        )
+        exit_code, _, _ = run_restore_capturing_output(
+            [
+                "--archive",
+                archive_file_path,
+                "--destination-root",
+                os.path.join(self.temporary_directory.name, "restored"),
+                "--execute",
+            ]
+        )
+        self.assertEqual(exit_code, 1)
+
+    def test_restore_rejects_duplicate_members(self):
+        """The same member stored twice in the archive rejects it."""
+        archive_file_path = os.path.join(
+            self.temporary_directory.name, "duplicate-members.zip"
+        )
+        memory_content = "memory\n"
+        manifest_document = {
+            "format": 1,
+            "files": [
+                {
+                    "path": "MEMORY.md",
+                    "sha256": compute_bytes_sha256_hexdigest(
+                        memory_content.encode()
+                    ),
+                    "size": len(memory_content),
+                }
+            ],
+        }
+        with zipfile.ZipFile(archive_file_path, "w") as custom_archive:
+            custom_archive.writestr("MEMORY.md", memory_content)
+            # zipfile warns about the duplicate name instead of failing;
+            # the warning is expected here and silenced so the test
+            # output stays readable.
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                custom_archive.writestr("MEMORY.md", memory_content)
+            custom_archive.writestr(
+                MANIFEST_FILE_NAME, json.dumps(manifest_document)
+            )
+        exit_code, _, _ = run_restore_capturing_output(
+            [
+                "--archive",
+                archive_file_path,
+                "--destination-root",
+                os.path.join(self.temporary_directory.name, "restored"),
+                "--execute",
+            ]
+        )
+        self.assertEqual(exit_code, 1)
+
+    def test_restore_rejects_non_regular_destination(self):
+        """A directory sitting at a destination file path rejects the restore."""
+        archive_file_path = self.build_round_trip_archive()
+        destination_root_directory = os.path.join(
+            self.temporary_directory.name, "restored"
+        )
+        os.makedirs(os.path.join(destination_root_directory, "MEMORY.md"))
+        exit_code, _, _ = run_restore_capturing_output(
+            [
+                "--archive",
+                archive_file_path,
+                "--destination-root",
+                destination_root_directory,
+                "--execute",
+            ]
+        )
+        self.assertEqual(exit_code, 1)
+
+    def test_restore_rejects_size_mismatch(self):
+        """A manifest size that disagrees with the member rejects the archive."""
+        archive_file_path = os.path.join(
+            self.temporary_directory.name, "size-mismatch.zip"
+        )
+        memory_content = "memory\n"
+        build_custom_archive(
+            archive_file_path,
+            {"MEMORY.md": memory_content},
+            [
+                {
+                    "path": "MEMORY.md",
+                    "sha256": compute_bytes_sha256_hexdigest(
+                        memory_content.encode()
+                    ),
+                    "size": len(memory_content) + 10,
+                }
+            ],
+        )
+        exit_code, _, _ = run_restore_capturing_output(
+            [
+                "--archive",
+                archive_file_path,
+                "--destination-root",
+                os.path.join(self.temporary_directory.name, "restored"),
+            ]
+        )
+        self.assertEqual(exit_code, 1)
+
+    def test_restore_same_second_rerun_keeps_first_evacuation(self):
+        """A second restore in the same second keeps the first evacuation."""
+        archive_file_path = self.build_round_trip_archive()
+        destination_root_directory = os.path.join(
+            self.temporary_directory.name, "restored"
+        )
+        write_dummy_file(destination_root_directory, "MEMORY.md", "version one\n")
+        with mock.patch.object(muse_restore, "datetime", FixedDateTime):
+            first_exit_code, _, _ = run_restore_capturing_output(
+                [
+                    "--archive",
+                    archive_file_path,
+                    "--destination-root",
+                    destination_root_directory,
+                    "--execute",
+                ]
+            )
+            self.assertEqual(first_exit_code, 0)
+            write_dummy_file(
+                destination_root_directory, "MEMORY.md", "version two\n"
+            )
+            second_exit_code, _, _ = run_restore_capturing_output(
+                [
+                    "--archive",
+                    archive_file_path,
+                    "--destination-root",
+                    destination_root_directory,
+                    "--execute",
+                ]
+            )
+        self.assertEqual(second_exit_code, 1)
+        evacuated_memory_path = os.path.join(
+            destination_root_directory,
+            muse_restore.EVACUATION_DIRECTORY_NAME,
+            "20260101T000000Z",
+            "MEMORY.md",
+        )
+        with open(evacuated_memory_path, encoding="utf-8") as evacuated_file:
+            self.assertEqual(evacuated_file.read(), "version one\n")
+        with open(
+            os.path.join(destination_root_directory, "MEMORY.md"),
+            encoding="utf-8",
+        ) as destination_file:
+            self.assertEqual(destination_file.read(), "version two\n")
 
 
 if __name__ == "__main__":

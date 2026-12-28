@@ -22,7 +22,13 @@ file's preserved copy cannot be written outside the destination either.
 Existing destination files that are not ordinary single-link files are
 rejected, and each file is replaced through a verified temporary file
 in the same directory, so a restore never modifies an existing inode
-in place or leaves a truncated file behind.
+in place or leaves a truncated file behind. The restored file receives
+the basic permission bits stored in its archive entry (special bits
+such as setuid are never restored), so an executable record stays
+executable instead of silently coming back unreadable for its owner.
+The evacuation directory for one restore is created exclusively: when
+the same second's directory already exists, the restore aborts instead
+of overwriting the copies an earlier restore preserved there.
 """
 
 import argparse
@@ -399,15 +405,48 @@ def find_destination_path_problems(destination_root_directory, manifest_entries)
     return destination_path_problems
 
 
+def find_restored_file_mode(backup_archive, relative_path, destination_file_path):
+    """Decide the permission bits a restored file should receive.
+
+    The archive entry stores the Unix mode of the file as it was backed
+    up. Only the basic permission bits are taken from it: setuid,
+    setgid, and sticky bits are dropped, so a crafted archive cannot
+    plant a privileged file. When the stored value carries no
+    permission bits at all (an archive written without Unix
+    attributes), an existing destination file keeps its current bits,
+    and a new file falls back to the conventional 0644.
+
+    Args:
+        backup_archive: An open ``zipfile.ZipFile`` for reading.
+        relative_path: Archive member name being restored.
+        destination_file_path: Final path the member is written to.
+
+    Returns:
+        The permission bits to apply, between 0 and 0o777.
+    """
+    stored_mode = backup_archive.getinfo(relative_path).external_attr >> 16
+    stored_permission_bits = stat.S_IMODE(stored_mode) & 0o777
+    if stored_permission_bits:
+        return stored_permission_bits
+    if os.path.lexists(destination_file_path):
+        existing_permission_bits = (
+            stat.S_IMODE(os.lstat(destination_file_path).st_mode) & 0o777
+        )
+        if existing_permission_bits:
+            return existing_permission_bits
+    return 0o644
+
+
 def write_restored_file(
     backup_archive, relative_path, destination_file_path, manifest_entry
 ):
     """Write one archived file onto its destination path via a temp file.
 
     The member is streamed into a temporary file in the destination's
-    own directory, verified there against the manifest, and only then
-    moved over the destination with ``os.replace``. Until the replace,
-    the existing destination file is untouched, so a read failure or a
+    own directory, verified there against the manifest, given the
+    permission bits stored in the archive entry, and only then moved
+    over the destination with ``os.replace``. Until the replace, the
+    existing destination file is untouched, so a read failure or a
     content mismatch can never truncate or corrupt the current file,
     and the replace itself never modifies an existing inode in place.
 
@@ -439,6 +478,16 @@ def write_restored_file(
             raise RuntimeError(
                 "restored content does not match the manifest: " + relative_path
             )
+        # The temporary file starts out owner-only (mkstemp), so the
+        # archived permission bits are applied explicitly; without this
+        # step every restored file would come back as mode 0600 and an
+        # executable record would stop running after a restore.
+        os.chmod(
+            temporary_file_path,
+            find_restored_file_mode(
+                backup_archive, relative_path, destination_file_path
+            ),
+        )
         os.replace(temporary_file_path, destination_file_path)
     except BaseException:
         # The temporary file is this run's own creation at an exact
@@ -505,18 +554,30 @@ def restore_archive(archive_file_path, destination_root_directory):
         )
         if evacuation_link_problems:
             raise RuntimeError("; ".join(evacuation_link_problems))
+        if evacuation_relative_paths:
+            evacuation_directory = os.path.join(
+                destination_root_directory,
+                EVACUATION_DIRECTORY_NAME,
+                timestamp_text,
+            )
+            try:
+                # The evacuation directory is created without exist_ok
+                # on purpose: if this timestamp's directory already
+                # exists, an earlier restore in the same second already
+                # preserved originals there, and writing into it would
+                # overwrite those preserved copies.
+                os.makedirs(evacuation_directory)
+            except FileExistsError:
+                raise RuntimeError(
+                    "evacuation directory already exists for this "
+                    "timestamp; aborting"
+                ) from None
         for manifest_entry in manifest_entries:
             relative_path = manifest_entry["path"]
             destination_file_path = os.path.join(
                 destination_root_directory, relative_path
             )
             if os.path.isfile(destination_file_path):
-                if evacuation_directory is None:
-                    evacuation_directory = os.path.join(
-                        destination_root_directory,
-                        EVACUATION_DIRECTORY_NAME,
-                        timestamp_text,
-                    )
                 evacuated_file_path = os.path.join(
                     evacuation_directory, relative_path
                 )
