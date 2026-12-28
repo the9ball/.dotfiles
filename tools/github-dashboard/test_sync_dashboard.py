@@ -1401,6 +1401,27 @@ class ParseReadyTest(unittest.TestCase):
             state, _ = sd.parse_ready(body, HEAD_A, "成功")
             self.assertEqual(state, "review_wait", word)
 
+    def test_reference_marker_with_non_result_status_is_evidence(self):
+        # Muse re-review of ba85917 (P2-1 residual): the
+        # sent-back statuses above were missing from the
+        # evidence vocabulary, so a later section combining a
+        # cross-reference marker with one of them was misread
+        # as reference-only and the earlier satisfaction
+        # section stayed in force. The last case is Dot's P3
+        # form (a reference word inside the ready check line
+        # itself), which the same sharing covers.
+        for line in ("前節参照。Ready check: 取り消し",
+                     "上記のレビュー差し戻し。Ready check: pending",
+                     "詳細は前節参照。Ready check: NG",
+                     "前述のとおり差し戻し。Ready check: やり直し",
+                     "前節の成立を取り消します",
+                     "Ready check: 再レビュー待ち（上記修正反映後）"):
+            body = body_a() + ("\n## 状態\n"
+                               f"- 対象 head: `{HEAD_A}`\n"
+                               f"- {line}\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", line)
+
     def test_non_result_status_for_other_head_does_not_displace(self):
         # The same non-result section aimed at a different
         # head is not the current head's record at all: the

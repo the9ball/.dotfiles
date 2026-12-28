@@ -666,6 +666,42 @@ def has_blocked_satisfaction(region):
                 if SATISFIED_NEGATED_RE.match(after):
                     return True
     return False
+
+
+# Non-result statuses a ready check can be sent back to after a
+# satisfaction was recorded (再レビュー待ち / レビュー待ち /
+# やり直し / 取り消し / pending / NG). Unlike the 保留-class
+# markers above, these carry no veto of their own in parse_ready:
+# a section recording one is simply the latest state, with no
+# satisfaction of its own. They still have to count as evidence
+# for section selection (see _section_has_evidence): a section
+# that records one is a state record, not a mere
+# cross-reference, however many pointers it also contains.
+NON_RESULT_STATUS_MARKERS = ("再レビュー待ち", "レビュー待ち",
+                             "やり直し", "取り消し")
+NON_RESULT_PENDING_RE = re.compile(r"(?<![A-Za-z])pending"
+                                   r"(?![A-Za-z])", re.I)
+NON_RESULT_NG_RE = re.compile(r"(?<![A-Za-z])NG(?![A-Za-z])")
+
+
+def has_non_result_status(text):
+    """Whether the text records a non-result ready check status.
+
+    Two shapes count: a ready check line carrying one of the
+    NON_RESULT_STATUS_MARKERS (or the Latin "pending" / "NG"),
+    and a sentence that applies 取り消し to a recorded 成立
+    ("前節の成立を取り消します"), which cancels the satisfaction
+    without ever naming a ready check line.
+    """
+    for line in text.split("\n"):
+        if READY_CHECK_LINE_RE.search(line) and (
+                any(k in line for k in NON_RESULT_STATUS_MARKERS)
+                or NON_RESULT_PENDING_RE.search(line)
+                or NON_RESULT_NG_RE.search(line)):
+            return True
+        if "成立" in line and "取り消し" in line:
+            return True
+    return False
 # A CI-success statement inside the ready check section. The CI
 # verdict itself never comes from body text; this only recognises
 # the complete-record form of a ready check (head + both seats +
@@ -1039,14 +1075,16 @@ def _section_has_evidence(text):
     A satisfaction statement, a seat verdict (CLEAR or its
     approval-equivalent wording), an unresolved HOLD, or a
     ready check line / satisfaction recorded as a non-result
-    (a 保留-class status, or a negated or planned 成立) all
-    count as evidence.
+    (a 保留-class status, a sent-back status such as
+    再レビュー待ち / 取り消し / pending / NG, or a negated or
+    planned 成立) all count as evidence.
     """
     return any(r.search(text) for r in SATISFIED_RES) \
         or "CLEAR" in text \
         or APPROVAL_EQUIV_RE.search(text) \
         or has_unresolved_hold(text) \
         or has_non_affirmative_ready_line(text) \
+        or has_non_result_status(text) \
         or has_blocked_satisfaction(text)
 
 
