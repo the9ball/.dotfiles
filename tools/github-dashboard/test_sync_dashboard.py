@@ -1335,9 +1335,14 @@ class ParseReadyTest(unittest.TestCase):
         state, _ = sd.parse_ready(body, HEAD_A, "成功")
         self.assertEqual(state, "ready_gate")
         # The check's own negated satisfaction still vetoes,
-        # including a bare statement and one whose clause
-        # subject is a seat.
+        # including a bare statement, one whose clause
+        # subject is a seat, and the check's other name
+        # ("Ready判定は成立していない" — the natural negation
+        # of "Ready判定: PASS"; Dot review of 610b9c1, P2-2,
+        # where the other-subject exception briefly covered
+        # it because its subject names no seat or CI).
         for line in ("- ready check は成立していない\n",
+                     "- Ready判定は成立していない\n",
                      "- Dot は CLEAR したが成立していない\n",
                      "- 成立していない\n"):
             state, _ = sd.parse_ready(body_a() + line, HEAD_A,
@@ -1501,12 +1506,13 @@ class ParseReadyTest(unittest.TestCase):
     def test_superseded_hold_before_complete_record_is_history(self):
         # PR #22 / #27 shape (local review of f8ed97e, P3-3):
         # one section recounts an earlier round's HOLD and
-        # then records the current head's complete record
-        # (both seats' re-review CLEARs and satisfaction)
-        # after it. The later record supersedes the HOLD:
-        # within one section a round's record follows its
-        # verdicts, so a complete record after a HOLD is a
-        # later round, not the round the HOLD belongs to.
+        # then introduces the current head as the successor
+        # （修正 head) whose complete record (both seats'
+        # re-review CLEARs and satisfaction) follows. The
+        # successor introduction plus the complete record is
+        # the evidence the HOLD was superseded; ordering
+        # alone is not (see the control test below, Dot
+        # review of 610b9c1, P2-1).
         body = ("## レビュー記録\n"
                 "- ローカル側レビュー: HOLD (必須 1 件)。\n"
                 "Draft に戻して対応しました。\n"
@@ -1523,6 +1529,53 @@ class ParseReadyTest(unittest.TestCase):
         body = body_a() + "- ローカル側レビュー: HOLD（必須 1 件）\n"
         state, _ = sd.parse_ready(body, HEAD_A, "成功")
         self.assertEqual(state, "review_wait")
+
+    def test_current_hold_before_complete_record_still_vetoes(self):
+        # Dot review of 610b9c1 (P2-1): a current, unresolved
+        # HOLD does not become history merely because the
+        # same section goes on to list a complete record.
+        # Ordering alone proves no supersession: without an
+        # old-round attribution on the HOLD's own line, a
+        # successor-head introduction, or a fix statement
+        # naming it, the HOLD is the section's current state.
+        body = ("## レビュー記録（ready check）\n"
+                f"- 現行 head: `{HEAD_A}`\n"
+                "- ローカル側レビュー: HOLD（必須1件、修正待ち）\n"
+                "- Muse 独立レビュー: CLEAR\n"
+                "- Dot 独立レビュー: CLEAR\n"
+                "- CI: 全ジョブ success\n"
+                "- ready check: 成立\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+        # A fix statement for a different HOLD does not exempt
+        # an unrelated HOLD recorded before it either: the
+        # statement names the nearest preceding verdict, not
+        # any earlier one.
+        body = ("## ready check\n"
+                f"現行 head `{HEAD_A}` に対するレビュー結果:\n"
+                "- ローカル側レビュー: HOLD（必須 1 件、対応未定）\n"
+                "- Muse 独立レビュー: HOLD（P2-1）。"
+                "今回の新 head はこの HOLD への修正です。\n"
+                "- Muse 独立再レビュー: CLEAR（必須指摘なし）\n"
+                "- Dot 独立レビュー: CLEAR（必須 0 件）\n"
+                "- CI: 現行 head で全チェック success\n"
+                "ready check 成立: 両席 CLEAR が揃い、CI も "
+                "success のため。\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+        # The same flat list with the HOLD's own line tying
+        # it to the superseded round is history again: the
+        # attribution, not the ordering, does the work.
+        body = ("## レビュー記録（ready check）\n"
+                f"- 現行 head: `{HEAD_A}`\n"
+                "- 前 head へのローカル側レビュー: "
+                "HOLD（必須1件）。全件対応済みです。\n"
+                "- Muse 独立レビュー: CLEAR\n"
+                "- Dot 独立レビュー: CLEAR\n"
+                "- CI: 全ジョブ success\n"
+                "- ready check: 成立\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "ready_gate")
 
     def test_hold_named_by_fix_statement_is_history(self):
         # PR #29's shape (P3-3): the section records the

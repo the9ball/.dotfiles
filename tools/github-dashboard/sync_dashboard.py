@@ -596,7 +596,52 @@ def _complete_record_in(text):
              or has_ci_statement(text))
 
 
-def has_unresolved_hold(region):
+def _hold_has_old_round_attribution(line_before, head_sha):
+    """Whether the text before a HOLD on its own line ties the
+    HOLD to a superseded round: a superseded-round marker
+    (OLD_HEAD_MARKERS), a post-Ready review of the previous
+    cycle (Ready 後 / Ready化後 — a verdict recorded after an
+    earlier Ready, hence not one of the current round's seat
+    verdicts), or a head-bound SHA that is not the current
+    head."""
+    if any(marker in line_before for marker in OLD_HEAD_MARKERS):
+        return True
+    if "Ready 後" in line_before or "Ready化後" in line_before:
+        return True
+    return bool(head_sha
+                and _foreign_head_tokens(line_before, head_sha))
+
+
+SUCCESSOR_HEAD_RE = re.compile(
+    r"(?:修正|新)\s*head\s*`?\s*([0-9a-f]{7,40})")
+
+
+def _successor_record_introduced(text, head_sha):
+    """Whether the text introduces the current head as the
+    successor head （修正 head / 新 head) whose record follows:
+    the explicit claim that this head supersedes the round
+    before it. A plain current-head mention does not count —
+    a same-round record ("現行 head に対して CLEAR") introduces
+    no successor."""
+    if not head_sha:
+        return False
+    return any(head_sha.startswith(m.group(1))
+               for m in SUCCESSOR_HEAD_RE.finditer(text))
+
+
+def _fix_statement_names_hold(region, abs_end):
+    """Whether the first fix statement at or after abs_end
+    names the HOLD verdict ending at abs_end: no other HOLD
+    verdict is recorded between the two, so the statement's
+    "この HOLD" can only be that verdict."""
+    stmt = HOLD_FIX_STATEMENT_RE.search(region, abs_end)
+    if stmt is None:
+        return False
+    return HOLD_VERDICT_RE.search(region[abs_end:stmt.start()]) \
+        is None
+
+
+def has_unresolved_hold(region, head_sha=None):
     fix_spans = [(m.start(), m.end())
                  for m in HOLD_FIX_STATEMENT_RE.finditer(region)]
     offset = 0
@@ -625,22 +670,31 @@ def has_unresolved_hold(region):
                            for marker in CURRENT_HEAD_MARKERS) \
                             and CLEAR_VERDICT_RE.search(after):
                         continue
-                # A HOLD the same section itself supersedes is
-                # history, in two explicit shapes: the section
-                # goes on to record a later round's complete
-                # record after the HOLD (both seats' CLEARs and
-                # satisfaction — the reviews that superseded it),
-                # or the section states that the current head is
-                # the fix for this HOLD and records that head's
-                # complete record. A HOLD recorded after the
-                # complete record, or with neither shape, still
-                # vetoes: within one section the record of a
-                # round follows its verdicts, so a complete
-                # record after a HOLD can only be a later round
-                # re-clearing the PR, never the round the HOLD
-                # belongs to.
+                # A HOLD the section itself supersedes is
+                # history only with explicit evidence tying it
+                # to the superseded round (Dot review of
+                # 610b9c1, P2-1: ordering alone does not prove
+                # supersession — a current, unresolved HOLD
+                # merely followed in the same section by a
+                # complete record, "ローカル側レビュー:
+                # HOLD（必須1件、修正待ち）" above both seats'
+                # CLEARs, is the current state, not history).
+                # The evidence is one of: the HOLD's own line
+                # attributes it to a superseded round, or the
+                # text after it introduces the current head as
+                # the successor head （修正 head / 新 head)
+                # whose complete record follows — together
+                # with that complete record (both seats'
+                # CLEARs and satisfaction) after the HOLD. A
+                # HOLD recorded after the complete record, or
+                # with neither evidence, still vetoes.
                 after_region = region[abs_end:]
-                if _complete_record_in(after_region):
+                line_before = line[:start + m.start()]
+                if _complete_record_in(after_region) and (
+                        _hold_has_old_round_attribution(
+                            line_before, head_sha)
+                        or _successor_record_introduced(
+                            after_region, head_sha)):
                     continue
                 # The HOLD named inside the fix statement itself
                 # ("…はこの HOLD への修正です") is the statement's
@@ -648,7 +702,15 @@ def has_unresolved_hold(region):
                 if any(s <= abs_start < e for s, e in fix_spans) \
                         and _complete_record_in(region):
                     continue
-                if HOLD_FIX_STATEMENT_RE.search(after_region) \
+                # A fix statement exempts only the HOLD it
+                # names: the nearest HOLD verdict recorded
+                # before it, with no other verdict in between
+                # ("…: HOLD (…)。今回の新 head はこの HOLD への
+                # 修正です"). A statement about a different
+                # HOLD does not reach back past that HOLD to
+                # an unrelated one recorded earlier (Dot
+                # review of 610b9c1, P2-1).
+                if _fix_statement_names_hold(region, abs_end) \
                         and _complete_record_in(region):
                     continue
                 return True
@@ -712,12 +774,17 @@ def has_non_affirmative_ready_line(region):
 
 # Subjects a satisfaction mention may belong to besides the
 # ready check itself: the review seats and CI, whose results
-# the check is made of. A 成立 mention governed by any other
-# explicit subject ("Stage 2 が想定する境界確認は文章変更では
-# 成立しない", PR #531's mutation note) negates that subject's
-# establishment, not the check's satisfaction.
+# the check is made of, and the check's own other name
+# ("Ready判定", the natural negation target of "Ready判定:
+# PASS" — Dot review of 610b9c1, P2-2: "Ready判定は成立して
+# いない" negates the check itself and must keep vetoing).
+# A 成立 mention governed by any other explicit subject
+# ("Stage 2 が想定する境界確認は文章変更では成立しない",
+# PR #531's mutation note) negates that subject's
+# establishment, not the check's satisfaction. The head is
+# lowercased before comparison, so every entry is lowercase.
 _BLOCKED_SUBJECT_KEEP = ("check", "ci", "dot", "codex",
-                         "claude", "Muse")
+                         "claude", "muse", "ready")
 
 
 def _seiritsu_has_other_subject(frag, start):
@@ -1250,7 +1317,7 @@ def parse_ready(body, head_sha, ci):
     target = scope_section_to_head(target, head_sha)
     if "未成立" in target or "不成立" in target:
         return "review_wait", "レビュー待ち: ready check未成立"
-    if has_unresolved_hold(target):
+    if has_unresolved_hold(target, head_sha):
         return "review_wait", "レビュー待ち: ready check未成立（未解消のHOLD表記あり）"
     if CLEAR_NEGATION_RE.search(target):
         return "review_wait", "レビュー待ち: ready check未成立（CLEAR否定表記あり）"
