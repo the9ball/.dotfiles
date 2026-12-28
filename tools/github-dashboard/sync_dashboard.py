@@ -56,14 +56,19 @@ several review rounds for different heads side by side):
   starting with "# HISTORICAL" (older bodies keep superseded records).
 - Evaluation is per section: the current block is split at ATX
   heading lines, and only the latest section that targets the
-  current head is evaluated. A section that binds the head but
-  only points back at the record ("ready check は上記", e.g. a
-  trailing 状態 section) holds no evidence and does not displace
-  the latest evidence-bearing section. A section that records a
-  non-result status for the head （保留 / 未確認 / 未実施 /
-  未完了 on the ready check line, or a negated or planned 成立）
-  is evidence-bearing, so the latest one displaces an earlier
-  satisfaction record. A section targets a head when the
+  current head is evaluated. The one exception is a section
+  that only points back at the record ("ready check は上記",
+  e.g. a trailing 状態 section): a cross-reference-only
+  section never displaces the record it points at. Every other
+  section that targets the head — one recording a non-result
+  status （保留 / 未確認 / 未実施 / 未完了 on the ready check
+  line, a negated or planned 成立, a HOLD), or one holding no
+  verdict at all — is read as the latest state, so a later
+  section that supersedes the record is never skipped over in
+  favour of an earlier satisfaction. Markdown decoration is
+  stripped before sections are selected, so a decorated
+  verdict ("**HOLD**") is seen for what it is at selection
+  time too, not only after. A section targets a head when the
   SHA (a shortened prefix is enough) appears on the section's
   heading line or on a line that names it as a head ("対象 head:
   ...", "head `...`", "(head `...`)", "Head: ..."). A token made
@@ -143,8 +148,8 @@ several review rounds for different heads side by side):
   named just before it. Markdown decoration does not hide a verdict:
   emphasis asterisks ("**HOLD**", "*HOLD*"), backquotes
   ("`HOLD`") and underscore emphasis ("_HOLD_") are normalised
-  away before judging (underscores inside an identifier are
-  not emphasis and stay).
+  away before sections are selected and judged (underscores
+  inside an identifier are not emphasis and stay).
 - CI is never read from the body. It comes from the API helper's
   read-only `checks` command (check-runs of the current head SHA).
   CI success requires required check names configured for the
@@ -1007,65 +1012,96 @@ def section_binds_head(text, head_sha):
     return False
 
 
+def strip_decoration(text):
+    """Remove Markdown decoration that can hide a verdict word.
+
+    Emphasis asterisks ("**HOLD**", "*HOLD*") and backquotes
+    ("`HOLD`") are stripped, and underscore emphasis around a
+    verdict word ("_HOLD_") is unwrapped. Underscores inside an
+    identifier (snake_case) are not emphasis and are left alone:
+    an underscore that touches a word character on its outer
+    side never starts or ends an emphasis span here.
+    """
+    text = text.replace("**", "").replace("*", "") \
+        .replace("`", "")
+    text = re.sub(r"(?<![\w])_+(HOLD|CLEAR)_+(?![\w])",
+                  r"\1", text)
+    text = re.sub(r"(?<![\w])_+(HOLD|CLEAR)(?![\w])",
+                  r"\1", text)
+    text = re.sub(r"(?<![\w])(HOLD|CLEAR)_+(?![\w])",
+                  r"\1", text)
+    return text
+
+
+def _section_has_evidence(text):
+    """Whether a section records ready check evidence.
+
+    A satisfaction statement, a seat verdict (CLEAR or its
+    approval-equivalent wording), an unresolved HOLD, or a
+    ready check line / satisfaction recorded as a non-result
+    (a 保留-class status, or a negated or planned 成立) all
+    count as evidence.
+    """
+    return any(r.search(text) for r in SATISFIED_RES) \
+        or "CLEAR" in text \
+        or APPROVAL_EQUIV_RE.search(text) \
+        or has_unresolved_hold(text) \
+        or has_non_affirmative_ready_line(text) \
+        or has_blocked_satisfaction(text)
+
+
+# Phrases that point back at a record written elsewhere
+# ("ready check は上記", "上記を参照"). A section whose only
+# relation to the check is such a pointer holds no record of
+# its own.
+REFERENCE_MARKERS = ("上記", "参照", "前述", "前節")
+
+
+def _is_reference_only(text):
+    """Whether a section only points back at the record.
+
+    Such a section (e.g. a trailing 状態 section recording
+    "ready check は上記", PR #497's shape) binds the head but
+    holds no evidence; it must not displace the section that
+    records the verdicts. A section that carries evidence is
+    never reference-only, however many pointers it also has.
+    """
+    return any(m in text for m in REFERENCE_MARKERS) \
+        and not _section_has_evidence(text)
+
+
 def parse_ready(body, head_sha, ci):
     """Return (state, detail) for a non-draft PR.
 
-    Only the latest evidence-bearing section targeting the
-    current head is evaluated (a later section that binds the
-    head but only cross-references the record does not displace
-    it, while a later section recording a non-result status for
-    the head is evidence and does); records for older heads
-    are ignored. ci is the
+    Only the latest section targeting the current head is
+    evaluated. The one exception is a cross-reference-only
+    section, which never displaces the record it points at;
+    every other head-binding section — evidence-bearing or
+    not — is the latest state and displaces what came before
+    it, because the vetoes below only ever see the selected
+    section. Records for older heads are ignored. Markdown
+    decoration is stripped before sections are selected, so a
+    decorated verdict ("**HOLD**") counts at selection time
+    too, not only after. ci is the
     check-runs verdict from ci_status(); ready_gate also requires
     ci == "成功" (fail-closed on unknown/failed/pending CI).
     """
-    cur = current_block(body or "")
+    cur = strip_decoration(current_block(body or ""))
     target = None
     fallback = None
     for text in split_sections(cur):
         if not section_binds_head(text, head_sha):
             continue
-        if any(r.search(text) for r in SATISFIED_RES) \
-                or "CLEAR" in text \
-                or APPROVAL_EQUIV_RE.search(text) \
-                or has_unresolved_hold(text) \
-                or has_non_affirmative_ready_line(text) \
-                or has_blocked_satisfaction(text):
-            target = text
-        elif "ready check" in text.lower():
-            # A section that only points at the record ("ready
-            # check は上記", e.g. a trailing 状態 section) binds
-            # the head but holds no evidence; it must not displace
-            # the section that records the verdicts. A section
-            # recording a non-result status instead （保留 /
-            # 未確認 / 未実施 / 未完了 on the ready check line,
-            # or a negated/planned 成立） is evidence, handled
-            # above: the vetoes below only ever see the selected
-            # section, so a later status section must displace
-            # an earlier satisfaction record.
+        if _is_reference_only(text):
             fallback = text
+        else:
+            target = text
     if target is None:
         target = fallback
     if target is None:
         return "review_wait", \
             "判定不能: 現行headを対象とするready checkセクションなし"
     target = scope_section_to_head(target, head_sha)
-    # Markdown decoration does not hide a verdict from any of
-    # the checks below: emphasis asterisks ("**HOLD**",
-    # "*HOLD*") and backquotes ("`HOLD`") are stripped, and
-    # underscore emphasis around a verdict word ("_HOLD_") is
-    # unwrapped. Underscores inside an identifier (snake_case)
-    # are not emphasis and are left alone: an underscore that
-    # touches a word character on its outer side never starts
-    # or ends an emphasis span here.
-    target = target.replace("**", "").replace("*", "") \
-        .replace("`", "")
-    target = re.sub(r"(?<![\w])_+(HOLD|CLEAR)_+(?![\w])",
-                    r"\1", target)
-    target = re.sub(r"(?<![\w])_+(HOLD|CLEAR)(?![\w])",
-                    r"\1", target)
-    target = re.sub(r"(?<![\w])(HOLD|CLEAR)_+(?![\w])",
-                    r"\1", target)
     if "未成立" in target or "不成立" in target:
         return "review_wait", "レビュー待ち: ready check未成立"
     if has_unresolved_hold(target):

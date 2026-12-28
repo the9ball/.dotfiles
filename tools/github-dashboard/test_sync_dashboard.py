@@ -1367,6 +1367,40 @@ class ParseReadyTest(unittest.TestCase):
             state, _ = sd.parse_ready(body, HEAD_A, "成功")
             self.assertEqual(state, "review_wait", word)
 
+    def test_later_decorated_hold_section_displaces_record(self):
+        # Local combined review of 41c7af5 (P2-1): a later
+        # section whose only verdict is a decorated HOLD
+        # ("**HOLD**", "`HOLD`", "_HOLD_") was judged with the
+        # decoration still on during section selection, so it
+        # looked like a cross-reference and the earlier
+        # satisfaction section stayed in force. Decoration is
+        # stripped before sections are selected, and only a
+        # cross-reference-only section is deferred, so the
+        # decorated HOLD section is the latest state.
+        for deco in ("**HOLD**", "`HOLD`", "_HOLD_", "*HOLD*"):
+            body = body_a() + ("\n## ready check（更新）\n"
+                               f"- 対象 head: `{HEAD_A}`\n"
+                               f"- Dot 独立レビュー: {deco}"
+                               "（P2 × 1）\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", deco)
+
+    def test_later_rereview_status_section_displaces_record(self):
+        # Local combined review of 41c7af5 (P3-1): a later
+        # section recording that the check went back to a
+        # non-result state ("Ready check: 再レビュー待ち" and
+        # its レビュー待ち / やり直し / 取り消し / pending / NG
+        # forms) holds no satisfaction evidence, but it is not
+        # a cross-reference either, so it is the latest state
+        # and the earlier satisfaction record no longer stands.
+        for word in ("再レビュー待ち", "レビュー待ち", "やり直し",
+                     "取り消し", "pending", "NG"):
+            body = body_a() + ("\n## 状態\n"
+                               f"- 対象 head: `{HEAD_A}`\n"
+                               f"- Ready check: {word}\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", word)
+
     def test_non_result_status_for_other_head_does_not_displace(self):
         # The same non-result section aimed at a different
         # head is not the current head's record at all: the

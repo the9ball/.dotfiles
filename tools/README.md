@@ -7,6 +7,7 @@
 | [token-meter](token-meter/) | ChatGPT（Codex）と Claude の利用枠（5時間枠・週間枠）の使用率を取得し、署名付きメールで送る | PC（Windows / Linux / macOS） | 各公式 CLI のログイン状態 | 署名付きメール |
 | [gmail-filters](gmail-filters/) | Bitwarden のラベル仕様から Gmail の既存フィルタへアドレスを追加する | Linux（WSL2 を含む） | Bitwarden の `gmail-label` 仕様 | Gmail フィルタの更新 |
 | [github-dashboard](github-dashboard/) | 対象リポジトリの Issue/PR の状態と担当を結合し、看板表示用の snapshot を生成する | Muse VM | GitHub API（読み取り）と監視台帳・委任台帳 | snapshot.json |
+| [muse-backup](muse-backup/) | Muse のメモリと常駐ファイルを災害復旧用にバックアップ／復元する | Muse VM（Linux） | Muse ホーム配下の常駐ファイル・メモリ | バックアップ zip とマニフェスト（ローカルファイル） |
 
 ## リポジトリに入れてよいもの・いけないもの
 
