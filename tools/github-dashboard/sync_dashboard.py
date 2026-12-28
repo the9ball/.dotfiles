@@ -89,7 +89,12 @@ several review rounds for different heads side by side):
   ready check section), and inside a line, sentence fragments
   citing a different head SHA are dropped while the rest of the
   line stays (a line can record the current head's verdicts and
-  quote an older head in a later sentence). A SHA counts as
+  quote an older head in a later sentence). One exception:
+  on a line that itself claims a resolution, a fragment
+  carrying a HOLD verdict is not dropped — the withdrawn
+  exemption paired exactly those two signals, so a HOLD
+  next to a resolution claim reaches the verdict check
+  and vetoes, fail-closed. A SHA counts as
   another head's only when the fragment itself binds it to a
   head (the word "head" before it); a SHA cited in another role
   — a base object attached to a verdict ("HOLD（base
@@ -124,9 +129,13 @@ several review rounds for different heads side by side):
   and so does a ready check line that records a non-result
   status ("Ready check: 保留" / 未確認 / 未実施 / 未完了). (Scenario labels such
   as "〜時HOLD" / "懸念HOLD" in tabletop descriptions are not
-  verdicts and do not veto. A HOLD that its own sentence
-  attributes to a superseded head and records as resolved —
-  fixed, or CLEAR on the current head — is not unresolved.)
+  verdicts and do not veto. A HOLD verdict is never exempted
+  by wording inside the section — neither an attribution to
+  a superseded head nor a recorded resolution: every such
+  exemption also matched text whose HOLD was current and
+  unresolved, so HOLD mentions veto in principle, and the
+  only exclusion of another head's records is the section
+  selection and scoping above.)
   The record of satisfaction is either an explicit statement
   ("Ready check: 成立", "Ready判定: PASS", "Ready check
   satisfied", "Ready check: PASS", or a prose "ready check ...
@@ -542,14 +551,12 @@ HOLD_VERDICT_RE = re.compile(
     r"(?:^|[\s:：・、。(（「『はが])HOLD(?![A-Za-z])", re.M)
 # Wording that attributes a mention to a superseded round.
 # It still scopes satisfaction mentions (has_blocked_
-# satisfaction) and CI statements, but it no longer exempts
-# a HOLD verdict by itself: two review rounds (Dot reviews
-# of 610b9c1 and a85c9ae) showed every attribution word —
-# 前回 / 初回 / 前 head / Ready 後 — also occurs in text
-# whose HOLD is current and unresolved ("前回と同様 HOLD、
-# 修正待ち"; a post-Ready review runs on the same head
-# too). See has_unresolved_hold for the one exemption that
-# remains.
+# satisfaction) and CI statements, but it never exempts
+# a HOLD verdict: every attribution word — 前回 / 初回 /
+# 前 head / Ready 後 — also occurs in text whose HOLD is
+# current and unresolved ("前回と同様 HOLD、修正待ち"; a
+# post-Ready review runs on the same head too). See
+# has_unresolved_hold: no verdict-level exemption remains.
 OLD_HEAD_MARKERS = ("初版", "初回", "旧 head", "旧head", "前 head", "前head",
                     "前回", "以前の", "従来の", "earlier head",
                     "previous head", "old head", "superseded")
@@ -558,6 +565,13 @@ OLD_HEAD_MARKERS = ("初版", "初回", "旧 head", "旧head", "前 head", "前h
 # (未解消 / 未だ解消 / 解消はしていない / 解消していません /
 # 解消しなかった / 解消できていない / 解消する予定 / 修正して
 # いない / 修正しなかった / 修正しかけ / 修正済みじゃありません).
+# These patterns no longer exempt anything: they only mark a
+# line as claiming a resolution somewhere, and on such a line
+# scope_section_to_head does not drop a fragment carrying a
+# HOLD verdict (see there). A false positive — a resolution
+# that in fact belongs to a different item on the line —
+# only keeps the HOLD in scope, fail-closed; a false
+# negative leaves the pre-existing scoping untouched.
 HOLD_RESOLUTION_RES = [
     re.compile(r"(?<!未)(?<!未だ)(?<!未だに)(?<!不)解消"
                r"(?!" + NEG_TAIL + r")"
@@ -595,32 +609,36 @@ def _complete_record_in(text):
 def has_unresolved_hold(region, head_sha=None):
     """Whether the region records a HOLD that is not history.
 
-    A HOLD verdict is exempted as a superseded round's only
-    when BOTH hold: the fragment carrying the verdict is
-    bound, via the word "head", to a SHA that is not the
-    current head (the same binding _foreign_head_tokens
-    recognises), and the verdict's own line records the
-    resolution in a completed form (HOLD_RESOLUTION_RES).
-    Every weaker signal was rejected in review (Dot reviews
-    of 610b9c1 and a85c9ae): ordering (a complete record
-    listed after the HOLD), attribution words （前回 / 初回 /
-    前 head / Ready 後), a successor-head introduction
-    （修正 head), and a fix statement naming the HOLD — each
-    also occurs in text whose HOLD is current and
-    unresolved, so none of them exempts. Mentions bound to a
-    superseded head are normally removed earlier still, by
-    scope_section_to_head; this is the same doctrine at the
-    verdict level. The HOLD token inside a fix statement
-    ("…はこの HOLD への修正です") is the statement's object,
-    not a verdict, provided the section records a complete
-    record. Everything else vetoes, fail-closed.
+    Fail-closed: every HOLD verdict in the region vetoes,
+    with no verdict-level exemption. The superseded-round
+    exemptions tried across the P3-3 rounds — attribution
+    words, ordering after a complete record, a successor-
+    head introduction, a fix statement naming the HOLD, and
+    finally a binding to another head's SHA together with
+    a completed-form resolution marker on the same line —
+    each also occurred in text whose HOLD was current and
+    unresolved; three review rounds in a row found a new
+    bypassing shape, and the last one (Muse review of
+    2f268e6, P2-1) showed the SHA binding and the resolution
+    marker need not refer to the HOLD itself (a current
+    head's HOLD next to another item's resolution, and a
+    HOLD recorded as 修正待ち whose line resolves a
+    different item). The exemption was therefore withdrawn
+    entirely. Records of another head are removed earlier,
+    by section selection and scope_section_to_head; that
+    scoping is the only exclusion, and on a line claiming
+    a resolution it does not drop a fragment carrying a
+    HOLD verdict either (see scope_section_to_head). The
+    HOLD token inside
+    a fix statement ("…はこの HOLD への修正です") is the
+    statement's object, not a verdict, provided the section
+    records a complete record. head_sha is kept for
+    call-site compatibility and no longer consulted.
     """
     fix_spans = [(m.start(), m.end())
                  for m in HOLD_FIX_STATEMENT_RE.finditer(region)]
     offset = 0
     for line in region.split("\n"):
-        line_resolved = any(r.search(line)
-                            for r in HOLD_RESOLUTION_RES)
         frag_pos = 0
         for frag in _fragments(line):
             start = line.find(frag, frag_pos)
@@ -632,9 +650,6 @@ def has_unresolved_hold(region, head_sha=None):
                 abs_end = offset + start + m.end()
                 if any(s <= abs_start < e for s, e in fix_spans) \
                         and _complete_record_in(region):
-                    continue
-                if head_sha and line_resolved \
-                        and _foreign_head_tokens(frag, head_sha):
                     continue
                 return True
         offset += len(line) + 1
@@ -986,7 +1001,20 @@ def scope_section_to_head(text, head_sha):
       line stays, because a line can record the current head's
       verdicts and quote an older head in a later sentence
       ("... CLEAR on this head. Post-Ready reviews on the
-      earlier head `abc...` were also CLEAR").
+      earlier head `abc...` were also CLEAR"). One exception:
+      on a line that itself claims a resolution (a
+      completed-form resolution marker anywhere on the line,
+      HOLD_RESOLUTION_RES), a fragment carrying a HOLD
+      verdict is not dropped. The withdrawn verdict-level
+      exemption paired exactly those two signals — a foreign
+      binding plus a line-level resolution — and the review
+      shapes that defeated it (a current head's HOLD next to
+      another item's resolution; a HOLD recorded as 修正待ち
+      whose line resolves a different item) must reach
+      has_unresolved_hold and veto, fail-closed. A plain
+      historical recount with no resolution claim on the
+      line (PR #512's per-round lines) is scoped away as
+      before.
 
     Heading lines are kept: they bind the section and carry no
     verdicts.
@@ -1004,11 +1032,17 @@ def scope_section_to_head(text, head_sha):
         if line.lstrip().startswith("#"):
             kept.append(line)
             continue
-        frags = [f for f in _fragments(line)
-                 if not _foreign_head_tokens(f, head_sha)]
+        raw_frags = _fragments(line)
+        foreign = [bool(_foreign_head_tokens(f, head_sha))
+                   for f in raw_frags]
+        line_resolved = any(r.search(line)
+                            for r in HOLD_RESOLUTION_RES)
+        frags = [f for f, fo in zip(raw_frags, foreign)
+                 if not fo
+                 or (line_resolved and HOLD_VERDICT_RE.search(f))]
         if frags:
             kept.extend(frags)
-        else:
+        elif raw_frags:
             # Nothing of this line belongs to the current head:
             # it heads a foreign record block, so its indented
             # children are that head's evidence too.
