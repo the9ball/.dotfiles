@@ -17,48 +17,53 @@ HEAD_A = "aaaaaaa1111111" + "0" * 26
 HEAD_B = "bbbbbbb2222222" + "0" * 26
 HEAD_C = "ccccccc3333333" + "0" * 26
 
-# The real body of PR #528 (head 803544b...), whose Muse
-# CLEAR line cites the conflict-resolution tree SHA.
-BODY_528 = """## 概要
+# A synthetic body preserving the structure of PR #528's real
+# body (the case that motivated keeping a full-body fixture):
+# the Muse CLEAR line cites the conflict-resolution tree
+# SHA, the record is completed by the complete-record path
+# (no explicit satisfaction line), and the 経緯 paragraph
+# recounts superseded rounds by their short heads. All names,
+# numbers and SHAs are dummy values.
+HEAD_TREE_SHA = "ddddddd4444444" + "0" * 26
+TREE_TREE_SHA = "eeeeeee5555555" + "0" * 26
+BASE_TREE_SHA = "fffffff6666666" + "0" * 26
+BODY_TREE_SHA = f"""## 概要
 
-Closes #506
+Closes #9999
 
-自律エージェント共通指示 `autonomous-agents/custom-instructions.md` に新節「コマンド出力の読み方」を追加します。
+サンプルドキュメントに新節「サンプルの読み方」を追加します。
 
-- task_id: `MUSE-506-20261227`
+- task_id: `EXAMPLE-9999-00000000`
 - 実装担当: Muse
-- 依頼元: ユーザー（Issue #506、着手承認 2026-12-27）
+- 依頼元: ユーザー（Issue #9999）
 - レビュー担当: Muse 独立レビュー（Advisor 最終評価席）＋ Dot 独立レビュー（独立詳細レビュー席）。Gemini サブレビューは必須席に数えません。
 
 ## 変更内容
 
-- 長くなることが見込まれるコマンドやスクリプトの実行（テスト一式、ビルド、CI ログの取得など）では、出力をそのまま全行読まず、一旦ログファイルへ保存してから、grep、対象行の抽出、先頭や末尾の確認で、必要な部分だけを読む。
+- 長くなることが見込まれるサンプル実行では、結果をそのまま全行読まず、一旦ファイルへ保存してから、必要な部分だけを読む。
 - 失敗したときは、まずエラー行とその前後、末尾のサマリから当たりを付け、必要になった範囲だけを追加で読む。
-- 短い出力で完結するコマンドは対象としない。この読み方のために過剰な手順を増やさない。
-- ログはリポジトリの外の一時領域に置き、標準エラーも保存し、不要になったら削除する。成否は、抽出した行ではなく、元のコマンドの終了コードと失敗を示す行で判断する。（Ready 後の Claude Code＋Codex 統合レビューの任意指摘 P3-1 / P3-2 への対応として、レビュアー提示の修正案文をそのまま追加）
-- 認証情報などの秘密情報を出力するコマンドでは、出力を抑えるかマスクしてから保存する。（第2ラウンド: 同統合レビューの再レビューで出た任意指摘 P3「秘密情報を含む出力の扱いがない」への対応として、レビュアー提示の修正案文をそのまま追加）
+- 短い出力で完結するサンプルは対象としない。この読み方のために過剰な手順を増やさない。
 
-置き場所は共通指示としました。トークン効率の一般原則であり、リポジトリ README が同ファイルを自律型 AI 向け共通指示の正本と定めているためです。各エージェント向けガイドへの複製はしていません。ローカルLLM向け規定の原文はこのリポジトリ内にないため、文言は Issue の提案に寄せ、対象範囲と例外の定義を揃えました。
+置き場所はサンプルドキュメントとしました。一般原則であり、対象範囲と例外の定義を揃えています。
 
-pin テスト: `link-targets/agents/tools/test-instructions.py` は本ファイルを参照しておらず、固定文言はないため、テストの追加・更新はしていません。
+pin テスト: 参照している固定文言はないため、テストの追加・更新はしていません。
 
 ## 検証
 
-- push 前チェック（隔離 Linux 向け承認済み代替手順）: `prek run --all-files --stage manual` 成功（exit 0）、`sh scripts/check-instructions.sh test` 成功（144 tests OK, skipped=2 は想定内の Windows skip）。GitHub Actions の全ジョブとコミット範囲の秘密情報スキャンはこの代替手順では未検証で、CI で確認します。
-- 規定文書全体を通読し、変更箇所とほかの箇所の矛盾、用語の不統一、文のつながりの崩れがないことを確認済みです。
+- push 前チェック: 成功（exit 0）。GitHub Actions の全ジョブは CI で確認します。
+- 文書全体を通読し、変更箇所とほかの箇所の矛盾、用語の不統一、文のつながりの崩れがないことを確認済みです。
 
 ## Ready check
 
-- head: `803544be3dcdbc74109015b2e24b78e3a6718a24`（tree `4ff431e15688d4c9ff0e9cebe33d2f0a8c5c83a3`、base / merge-base: master `72c19a468aa7a19d884c1faec3a7bc16add8443c`、実比較は1ファイル +4行のみ）
-- CI: 全3ジョブ成功（ci-required / docker-router-regression / syntax-and-secrets、いずれも上記 head、run 52128662778）
-- Muse 独立レビュー: CLEAR（競合解消ツリー `4ff431e` を対象に全文確認。上記 head のツリーと同一。両節の全文残存、本 PR の節の内容不変、master 側変更の取りこぼしなし、文書全体の整合を確認。指摘なし）
-- Dot 独立レビュー: CLEAR（競合解消後の再レビュー、PR コメント 8123599582、the9ball-dot-agent[bot]、上記 head。P1/P2 なし、必須修正なし。2親マージ・merge-base・両節の完全一致・CI 全3ジョブ成功を確認済み）
+- head: `{HEAD_TREE_SHA}`（tree `{TREE_TREE_SHA}`、base / merge-base: master `{BASE_TREE_SHA}`、実比較は1ファイル +4行のみ）
+- CI: 全3ジョブ成功（ci-required / docker-router-regression / syntax-and-secrets、いずれも上記 head、run 00000000000）
+- Muse 独立レビュー: CLEAR（競合解消ツリー `eeeeeee` を対象に全文確認。上記 head のツリーと同一。両節の全文残存、本 PR の節の内容不変、master 側変更の取りこぼしなし、文書全体の整合を確認。指摘なし）
+- Dot 独立レビュー: CLEAR（競合解消後の再レビュー、PR コメント 0000000000、上記 head。P1/P2 なし、必須修正なし。2親マージ・merge-base・両節の完全一致・CI 全3ジョブ成功を確認済み）
 - Gemini サブレビュー: 初回 head で CLEAR。以後の差分はレビュアー提示文の追加と競合解消のみのため省略（必須席ではありません）
-- 経緯: 初回 Ready（head `9cecf7d`）後に Claude Code＋Codex 統合レビュー CLEAR（任意 P3-1 / P3-2、修正推奨）が届いたため、Draft に戻して修正し、通常の再レビュー（Draft 化・全文レビュー・現行 CI）で揃え直した。限定再レビュー経路は使っていない。第2ラウンドは、同統合レビューの再レビュー（head `a327184` 対象、CLEAR・必須なし）で新規の任意指摘 P3（秘密情報を含む出力の扱い）が出たため、再度 Draft に戻して修正案文を追加し、同じ通常ループで揃え直した。第3ラウンドは、同統合レビューの再レビュー（head `dc978dc` 対象、CLEAR・指摘なし）で #529 のマージによる master との競合が判明したため、Draft に戻し、「作業文脈の分離」と「コマンド出力の読み方」の両節を残して競合を解消し、master を第2親とするマージコミットで新 head とし、同じ通常ループで揃え直した。
+- 経緯: 初回 Ready（head `111aaaa`）後に統合レビュー CLEAR（任意指摘2件、修正推奨）が届いたため、Draft に戻して修正し、通常の再レビュー（Draft 化・全文レビュー・現行 CI）で揃え直した。限定再レビュー経路は使っていない。第2ラウンドは、同統合レビューの再レビュー（head `222bbbb` 対象、CLEAR・必須なし）で新規の任意指摘が出たため、再度 Draft に戻して修正文を追加し、同じ通常ループで揃え直した。第3ラウンドは、同統合レビューの再レビュー（head `333cccc` 対象、CLEAR・指摘なし）で別の PR のマージによる master との競合が判明したため、Draft に戻し、両節を残して競合を解消し、master を第2親とするマージコミットで新 head とし、同じ通常ループで揃え直した。
 
 上記が同一 head で揃ったため Ready 化します。マージは最終ゲートとしてユーザーの判断に残します。
 """
-HEAD_528 = "803544be3dcdbc74109015b2e24b78e3a6718a24"
 
 
 def body_a(head=HEAD_A):
@@ -1253,13 +1258,14 @@ class ParseReadyTest(unittest.TestCase):
         state, _ = sd.parse_ready(body, HEAD_A, "成功")
         self.assertEqual(state, "review_wait")
 
-    def test_pr528_tree_sha_body_is_ready_gate(self):
-        # P2-2c: the real PR #528 body. Its Muse CLEAR line
-        # cites the conflict-resolution tree SHA `4ff431e`,
-        # which is the current head's own tree, not another
-        # head; the seat must not be discarded as a foreign
-        # head's record.
-        state, detail = sd.parse_ready(BODY_528, HEAD_528, "成功")
+    def test_tree_sha_body_is_ready_gate(self):
+        # P2-2c, with the synthetic BODY_TREE_SHA fixture
+        # (PR #528's shape, dummy data): its Muse CLEAR line
+        # cites the conflict-resolution tree SHA, which is the
+        # current head's own tree, not another head; the seat
+        # must not be discarded as a foreign head's record.
+        state, detail = sd.parse_ready(BODY_TREE_SHA,
+                                       HEAD_TREE_SHA, "成功")
         self.assertEqual(state, "ready_gate")
         self.assertIn("成立", detail)
 
@@ -1292,6 +1298,51 @@ class ParseReadyTest(unittest.TestCase):
                     "- CI: success\n")
             state, _ = sd.parse_ready(body, HEAD_A, "成功")
             self.assertEqual(state, "review_wait", word)
+
+    def test_non_result_status_in_record_section_vetoes(self):
+        # Local combined review of f8ed97e (P3-1): a non-result
+        # status on a ready check line inside the record
+        # section itself （再レビュー待ち / レビュー待ち /
+        # やり直し / 取り消し / pending / NG) states the
+        # check's current result; the section's own complete
+        # record (both seats' CLEARs, a CI-success statement
+        # and an earlier 成立 line) must not override it. The
+        # vocabulary was already shared with section
+        # selection; the final judgement now applies it too.
+        for word in ("再レビュー待ち", "レビュー待ち", "やり直し",
+                     "取り消し", "pending", "NG"):
+            body = ("## レビュー記録\n"
+                    f"- 対象 head: `{HEAD_A}`\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    "- Dot 独立レビュー: CLEAR\n"
+                    "- CI: 全ジョブ success\n"
+                    "- ready check: 成立\n"
+                    f"- Ready check: {word}\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", word)
+
+    def test_other_subject_satisfaction_negation_does_not_veto(self):
+        # PR #531's second cause: a note inside the record
+        # section negates a different subject's establishment
+        # (the mutation Stage 2 boundary confirmation "は
+        # 文章変更では成立しない"), not the ready check's
+        # satisfaction. The blocked-satisfaction veto only
+        # judges mentions the check owns.
+        body = body_a() + (
+            "- 理由: 実行コードの変更がなく（mutation 判定 "
+            "NO_TARGET）、Stage 2 が想定する実行による境界確認は"
+            "文章変更では成立しないこと。\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "ready_gate")
+        # The check's own negated satisfaction still vetoes,
+        # including a bare statement and one whose clause
+        # subject is a seat.
+        for line in ("- ready check は成立していない\n",
+                     "- Dot は CLEAR したが成立していない\n",
+                     "- 成立していない\n"):
+            state, _ = sd.parse_ready(body_a() + line, HEAD_A,
+                                      "成功")
+            self.assertEqual(state, "review_wait", line)
 
     def test_hold_continuation_variants_veto(self):
         # Local review of cafa1a7: a HOLD verdict counts
@@ -1431,6 +1482,89 @@ class ParseReadyTest(unittest.TestCase):
                            "- Ready check: 保留\n")
         state, _ = sd.parse_ready(body, HEAD_A, "成功")
         self.assertEqual(state, "ready_gate")
+
+    def test_trailing_bookkeeping_section_does_not_displace(self):
+        # Local combined review of f8ed97e (P3-2): a later
+        # section that binds the head but records no verdict
+        # at all (a 検証 / 変更履歴 section that merely
+        # mentions the head, e.g. "head `...` で単体テスト
+        # 成功") is bookkeeping, not a state change; it must
+        # not displace the record section. Displacement is
+        # reserved for evidence-bearing sections, and the
+        # cross-reference fallback is unchanged.
+        for section in ("## 検証\n\n- head `{h}` で単体テスト成功\n",
+                        "## 変更履歴\n\n- head `{h}` に修正を反映\n"):
+            body = body_a() + "\n" + section.format(h=HEAD_A)
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "ready_gate", section)
+
+    def test_superseded_hold_before_complete_record_is_history(self):
+        # PR #22 / #27 shape (local review of f8ed97e, P3-3):
+        # one section recounts an earlier round's HOLD and
+        # then records the current head's complete record
+        # (both seats' re-review CLEARs and satisfaction)
+        # after it. The later record supersedes the HOLD:
+        # within one section a round's record follows its
+        # verdicts, so a complete record after a HOLD is a
+        # later round, not the round the HOLD belongs to.
+        body = ("## レビュー記録\n"
+                "- ローカル側レビュー: HOLD (必須 1 件)。\n"
+                "Draft に戻して対応しました。\n"
+                f"- 修正 head `{HEAD_A}`: 指摘に対応しました。\n"
+                "- Muse 独立再レビュー: CLEAR（指摘なし）\n"
+                "- Dot 独立再レビュー: CLEAR（指摘なし）\n"
+                "- CI: 全ジョブ success\n"
+                f"- 現行 head `{HEAD_A}` に対する ready check が"
+                "成立しました。\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "ready_gate")
+        # Control: the same HOLD recorded after the complete
+        # record is the current state and still vetoes.
+        body = body_a() + "- ローカル側レビュー: HOLD（必須 1 件）\n"
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+
+    def test_hold_named_by_fix_statement_is_history(self):
+        # PR #29's shape (P3-3): the section records the
+        # current head's complete record first, then recounts
+        # the previous round, naming its HOLD and stating
+        # that the new head is the fix for it ("今回の新 head
+        # はこの HOLD への修正です"). The named HOLD is the
+        # statement's object, not a verdict, and the earlier
+        # HOLD mention is superseded by the fix statement
+        # together with the complete record.
+        body = ("## ready check\n"
+                f"現行 head `{HEAD_A}` に対するレビュー結果:\n"
+                "- Muse 独立再レビュー: CLEAR（必須指摘なし）\n"
+                "- Dot 独立再レビュー: CLEAR（必須 0 件）\n"
+                "- CI: 現行 head で全チェック success\n"
+                "ready check 成立: 現行 head に対する両席の"
+                "再レビュー CLEAR が揃い、CI も success のため、"
+                "Ready 化します。\n"
+                "- Muse 独立レビュー: CLEAR（指摘なし）\n"
+                "- Dot 独立レビュー: CLEAR（P1/P2 なし）\n"
+                "- ローカル側レビュー: HOLD（必須 1 件）。\n"
+                "今回の新 head はこの HOLD への修正です。\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "ready_gate")
+
+    def test_first_round_hold_with_resolution_is_history(self):
+        # PR #531's shape (P3-3): a HOLD from the first round
+        # （初回, a superseded-round attribution of the same
+        # class as 前回） recorded together with its
+        # resolution （解消） in the same fragment is history.
+        # 初回 was missing from the attribution vocabulary,
+        # so the mention vetoed before its resolution was
+        # ever read.
+        body = body_a() + ("- 初回は計画本文が読めず条件付き "
+                           "HOLD、追加確認で解消。\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "ready_gate")
+        # The attribution alone, with no recorded resolution
+        # and no later complete record, still vetoes.
+        body = body_a() + "- 初回は HOLD でした\n"
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
 
     def test_approval_equivalent_counts_as_seat_verdict(self):
         # PR #497 records its Muse seat as

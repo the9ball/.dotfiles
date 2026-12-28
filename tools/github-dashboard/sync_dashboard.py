@@ -76,7 +76,7 @@ several review rounds for different heads side by side):
   review records must not make a line look like another head's
   record. A token whose immediate preceding context names it as
   a tree object ("ツリー" / "tree", e.g. "競合解消ツリー
-  `4ff431e`") is a tree SHA, not a head SHA, and never binds or
+  `eeeeeee`") is a tree SHA, not a head SHA, and never binds or
   scopes a section either: the tree is the object the current
   head itself points at (PR #528). CLEARs and HOLDs recorded in sections for older heads
   belong to superseded review rounds and are ignored. When no
@@ -551,7 +551,7 @@ HOLD_VERDICT_RE = re.compile(
 # forms ("前回と同様 HOLD、修正待ち", "HOLD、未解消",
 # "HOLD、修正していない", "HOLD、現行 head でも未対応" are all
 # current, unresolved HOLDs).
-OLD_HEAD_MARKERS = ("初版", "旧 head", "旧head", "前 head", "前head",
+OLD_HEAD_MARKERS = ("初版", "初回", "旧 head", "旧head", "前 head", "前head",
                     "前回", "以前の", "従来の", "earlier head",
                     "previous head", "old head", "superseded")
 # Completed-form resolution markers only: each pattern refuses
@@ -574,25 +574,85 @@ HOLD_RESOLUTION_RES = [
 CURRENT_HEAD_MARKERS = ("現行 head", "現行head", "新 head", "新head")
 
 
+# A statement that the current head exists to fix a named HOLD
+# ("今回の新 head はこの HOLD への修正です", PR #29's shape):
+# the HOLD it names belongs to the round the current head
+# superseded, provided the section also records the current
+# head's own complete record (see has_unresolved_hold).
+HOLD_FIX_STATEMENT_RE = re.compile(
+    r"(?:新\s*head|現行\s*head|今回の\s*head)[^\n]{0,40}?"
+    r"(?:この|その)\s*HOLD\s*への\s*(?:修正|対応)")
+
+
+def _complete_record_in(text):
+    """Whether the text records a complete ready check record.
+
+    Both seats' CLEARs plus a satisfaction record: an explicit
+    statement, or a CI-success statement completing the record
+    the same way parse_ready accepts it.
+    """
+    return len(clear_seats(text)) >= 2 \
+        and (any(r.search(text) for r in SATISFIED_RES)
+             or has_ci_statement(text))
+
+
 def has_unresolved_hold(region):
+    fix_spans = [(m.start(), m.end())
+                 for m in HOLD_FIX_STATEMENT_RE.finditer(region)]
+    offset = 0
     for line in region.split("\n"):
+        frag_pos = 0
         for frag in _fragments(line):
+            start = line.find(frag, frag_pos)
+            if start < 0:
+                start = frag_pos
+            frag_pos = start + len(frag)
             for m in HOLD_VERDICT_RE.finditer(frag):
                 before, after = frag[:m.start()], frag[m.end():]
-                if not any(marker in before
-                           for marker in OLD_HEAD_MARKERS):
-                    return True
-                if any(r.search(after) for r in HOLD_RESOLUTION_RES):
+                abs_start = offset + start + m.start()
+                abs_end = offset + start + m.end()
+                if any(marker in before
+                       for marker in OLD_HEAD_MARKERS):
+                    if any(r.search(after)
+                           for r in HOLD_RESOLUTION_RES):
+                        continue
+                    # A current-head mention counts as a
+                    # resolution only together with a CLEAR
+                    # verdict recorded in the same fragment
+                    # ("現行 head で CLEAR"); the mention alone
+                    # ("現行 head でも未対応") does not.
+                    if any(marker in after
+                           for marker in CURRENT_HEAD_MARKERS) \
+                            and CLEAR_VERDICT_RE.search(after):
+                        continue
+                # A HOLD the same section itself supersedes is
+                # history, in two explicit shapes: the section
+                # goes on to record a later round's complete
+                # record after the HOLD (both seats' CLEARs and
+                # satisfaction — the reviews that superseded it),
+                # or the section states that the current head is
+                # the fix for this HOLD and records that head's
+                # complete record. A HOLD recorded after the
+                # complete record, or with neither shape, still
+                # vetoes: within one section the record of a
+                # round follows its verdicts, so a complete
+                # record after a HOLD can only be a later round
+                # re-clearing the PR, never the round the HOLD
+                # belongs to.
+                after_region = region[abs_end:]
+                if _complete_record_in(after_region):
                     continue
-                # A current-head mention counts as a resolution
-                # only together with a CLEAR verdict recorded in
-                # the same fragment ("現行 head で CLEAR"); the
-                # mention alone ("現行 head でも未対応") does not.
-                if any(marker in after
-                       for marker in CURRENT_HEAD_MARKERS) \
-                        and CLEAR_VERDICT_RE.search(after):
+                # The HOLD named inside the fix statement itself
+                # ("…はこの HOLD への修正です") is the statement's
+                # object, not a verdict.
+                if any(s <= abs_start < e for s, e in fix_spans) \
+                        and _complete_record_in(region):
+                    continue
+                if HOLD_FIX_STATEMENT_RE.search(after_region) \
+                        and _complete_record_in(region):
                     continue
                 return True
+        offset += len(line) + 1
     return False
 
 
@@ -650,6 +710,40 @@ def has_non_affirmative_ready_line(region):
     return False
 
 
+# Subjects a satisfaction mention may belong to besides the
+# ready check itself: the review seats and CI, whose results
+# the check is made of. A 成立 mention governed by any other
+# explicit subject ("Stage 2 が想定する境界確認は文章変更では
+# 成立しない", PR #531's mutation note) negates that subject's
+# establishment, not the check's satisfaction.
+_BLOCKED_SUBJECT_KEEP = ("check", "ci", "dot", "codex",
+                         "claude", "Muse")
+
+
+def _seiritsu_has_other_subject(frag, start):
+    """Whether the 成立 at frag[start] belongs to another subject.
+
+    Only the clause holding the mention is judged (the text
+    after the last 、 before it). A は-marked subject in that
+    clause whose head names none of the check's own subjects
+    owns the mention. No は subject, a mention that names the
+    ready check, or one of the check's own subjects leaves the
+    mention with the check (fail-closed).
+    """
+    if READY_CHECK_LINE_RE.search(frag):
+        return False
+    clause = frag[:start].rsplit("、", 1)[-1]
+    idx = clause.rfind("は")
+    if idx < 0:
+        return False
+    head = re.split(r"[\s:：・/／(（]", clause[:idx])[-1]
+    head = head.rstrip("でにとの")
+    if not head:
+        return False
+    low = head.lower()
+    return not any(k in low for k in _BLOCKED_SUBJECT_KEEP)
+
+
 def has_blocked_satisfaction(region):
     """Whether the region records satisfaction as negated/planned."""
     for line in region.split("\n"):
@@ -658,6 +752,8 @@ def has_blocked_satisfaction(region):
                 before, after = frag[:m.start()], frag[m.end():]
                 if any(marker in before
                        for marker in OLD_HEAD_MARKERS):
+                    continue
+                if _seiritsu_has_other_subject(frag, m.start()):
                     continue
                 if m.start() > 0 and frag[m.start() - 1] in "未不":
                     return True
@@ -670,13 +766,14 @@ def has_blocked_satisfaction(region):
 
 # Non-result statuses a ready check can be sent back to after a
 # satisfaction was recorded (再レビュー待ち / レビュー待ち /
-# やり直し / 取り消し / pending / NG). Unlike the 保留-class
-# markers above, these carry no veto of their own in parse_ready:
-# a section recording one is simply the latest state, with no
-# satisfaction of its own. They still have to count as evidence
-# for section selection (see _section_has_evidence): a section
-# that records one is a state record, not a mere
-# cross-reference, however many pointers it also contains.
+# やり直し / 取り消し / pending / NG). A ready check line
+# recording one vetoes satisfaction in parse_ready just like
+# the 保留-class markers above: the line states the check's
+# current result, whatever else the section records. They
+# also count as evidence for section selection (see
+# _section_has_evidence): a section that records one is a
+# state record, not a mere cross-reference, however many
+# pointers it also contains.
 NON_RESULT_STATUS_MARKERS = ("再レビュー待ち", "レビュー待ち",
                              "やり直し", "取り消し")
 NON_RESULT_PENDING_RE = re.compile(r"(?<![A-Za-z])pending"
@@ -798,12 +895,12 @@ def sha_tokens(text):
 
     A token whose immediate preceding context (the last dozen or
     so characters) names it as a tree object ("ツリー" / "tree",
-    e.g. "競合解消ツリー `4ff431e`" or "(tree `4ff431e`...)") is a
+    e.g. "競合解消ツリー `eeeeeee`" or "(tree `eeeeeee`...)") is a
     tree SHA, not a head SHA: the tree of the current head is the
     same object the head points at, so mistaking it for a
     different head would discard the very verdict lines that
     cite it (PR #528). The head token next to it ("head:
-    `803544b`（tree `4ff431e`...)") has no such context and
+    `ddddddd`（tree `eeeeeee`...)") has no such context and
     still binds as before.
     """
     out = []
@@ -1111,13 +1208,19 @@ def _is_reference_only(text):
 def parse_ready(body, head_sha, ci):
     """Return (state, detail) for a non-draft PR.
 
-    Only the latest section targeting the current head is
-    evaluated. The one exception is a cross-reference-only
-    section, which never displaces the record it points at;
-    every other head-binding section — evidence-bearing or
-    not — is the latest state and displaces what came before
-    it, because the vetoes below only ever see the selected
-    section. Records for older heads are ignored. Markdown
+    Only the latest evidence-bearing section targeting the
+    current head is evaluated. A cross-reference-only section
+    never displaces the record it points at, and neither does
+    a section that binds the head but records no verdict at
+    all (a 検証 / 変更履歴 section that merely mentions the
+    head): displacement is reserved for sections carrying
+    evidence, because the vetoes below only ever see the
+    selected section, so a state change recorded with no
+    judgement vocabulary cannot be honoured either way — and
+    the observed no-evidence sections are bookkeeping, not
+    state changes. When no section carries evidence, the
+    latest head-binding section is used as before.
+    Records for older heads are ignored. Markdown
     decoration is stripped before sections are selected, so a
     decorated verdict ("**HOLD**") counts at selection time
     too, not only after. ci is the
@@ -1126,14 +1229,19 @@ def parse_ready(body, head_sha, ci):
     """
     cur = strip_decoration(current_block(body or ""))
     target = None
+    plain = None
     fallback = None
     for text in split_sections(cur):
         if not section_binds_head(text, head_sha):
             continue
         if _is_reference_only(text):
             fallback = text
-        else:
+        elif _section_has_evidence(text):
             target = text
+        else:
+            plain = text
+    if target is None:
+        target = plain
     if target is None:
         target = fallback
     if target is None:
@@ -1150,6 +1258,8 @@ def parse_ready(body, head_sha, ci):
         return "review_wait", "レビュー待ち: ready check未成立（成立の否定・保留表記あり）"
     if has_non_affirmative_ready_line(target):
         return "review_wait", "レビュー待ち: ready check未成立（保留・未確認等の表記あり）"
+    if has_non_result_status(target):
+        return "review_wait", "レビュー待ち: ready check未成立（再レビュー待ち等の差し戻し表記あり）"
     seats = clear_seats(target)
     if len(seats) < 2:
         return "review_wait", "レビュー待ち: ready check未成立（CLEAR席不足）"
