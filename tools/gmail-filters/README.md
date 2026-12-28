@@ -13,8 +13,16 @@ desktop OAuth client JSON there with mode 600. Windows `/mnt/c` files are refuse
 Enable Gmail API and configure yourself as a test user of the desktop OAuth
 client. The requested scopes are `gmail.settings.basic` and `gmail.labels`.
 Authorization uses a loopback callback with state and PKCE, waits at most 180
-seconds, and prints a URL for your Windows browser. With no cache configured,
-tokens stay in memory and revocation is attempted at exit.
+seconds, and prints a URL for your Windows browser. The settings template enables
+an [access-token cache](#access-token-cache); with no cache configured, tokens stay
+in memory and revocation is attempted at exit.
+
+The commands below use `SCRIPT_PATH` for the directory of these tools. Set it to your
+checkout in every new terminal.
+
+```sh
+SCRIPT_PATH=~/.dotfiles/tools/gmail-filters
+```
 
 Create a private settings file from the template in your working directory.
 All three keys are optional.
@@ -24,23 +32,25 @@ Command-line options override settings. Supply `--domain` and `--client-secret`
 when the file does not provide them. Pass `--confirm` on the command line.
 
 If `gmail-filters.toml` already holds a legacy token cache, follow the
-[cache migration instructions](#optional-access-token-cache) first. The setup
+[cache migration instructions](#access-token-cache) first. The setup
 command refuses an existing regular file or a dangling symlink.
 
 ```sh
-(umask 077; set -C; cat /path/to/gmail-filters.toml.example > gmail-filters.toml)
+(umask 077; set -C; cat "$SCRIPT_PATH/gmail-filters.toml.example" > gmail-filters.toml)
 ```
 
 Edit `domain` and `client-secret` in `gmail-filters.toml`, then run `plan`.
+The template also saves the access token in `token-cache.json`, so `apply` can reuse
+the authorization from `plan`. Remove the `token-cache` line to keep tokens in memory.
 
 ```sh
-uv run --script /path/to/sync_filters.py plan
+uv run --script "$SCRIPT_PATH/sync_filters.py" plan
 ```
 
 With an already unlocked Bitwarden CLI, `plan` and `apply` run `bw sync` and then
 `bw list items`. The commands inherit the environment, including `BW_SESSION`.
-The 120-second limit (`bitwarden.COMMAND_TIMEOUT`) starts after launch and
-excludes the wait for the killed child to exit. On timeout or interruption by
+Each command has its own 120-second limit (`bitwarden.COMMAND_TIMEOUT`), which
+starts after launch and excludes the wait for the killed child to exit. On timeout or interruption by
 Ctrl-C (SIGINT), SIGTERM, or SIGHUP, the tool kills the process group and waits
 for the child to exit. Interruptions report `INTERRUPTED` with exit 2 after
 cleanup. An already ignored SIGHUP stays ignored. If the OS stalls launch or
@@ -58,7 +68,7 @@ bypasses Bitwarden. To use the built-in Bitwarden read without a terminal,
 redirect stdin from `/dev/null` (`</dev/null`).
 
 ```sh
-bw sync && bw list items | uv run --script /path/to/sync_filters.py plan --stdin \
+bw sync && bw list items | uv run --script "$SCRIPT_PATH/sync_filters.py" plan --stdin \
   --domain example.com --client-secret client_secret.json --report report-01.txt
 ```
 
@@ -66,6 +76,11 @@ Read the private report and retain an independent Gmail XML export before applyi
 Repeat the command with `apply`, a fresh report filename, and `--confirm` followed
 by the full SHA-256 value printed after `PLAN`. Any snapshot change invalidates it.
 Run `plan` again after applying; successful completion should require no operations.
+When you have finished, revoke and remove the cached token:
+
+```sh
+uv run --script "$SCRIPT_PATH/sync_filters.py" logout
+```
 
 For routine additions, run `apply` without `--confirm` instead of the two runs. It
 prints the same counts and codes, writes the report, and then asks
@@ -124,13 +139,14 @@ confirmation values, filter IDs, generated report names, and the authorization U
 to owner-only report files. `add_label_fields.py` retains XML input for optional
 Bitwarden field maintenance; the XML update and verify commands are removed.
 
-## Optional access-token cache
+## Access-token cache
 
-Set `token-cache` in the settings file or use
+The settings template sets `token-cache = "token-cache.json"`, a file in the working
+directory. An existing settings file needs this line added by hand. You can also use
 `--token-cache /private/linux/path/token.json` with `plan` or `apply`.
-A configured cache automatically applies to every run. Pass `--token-cache ''`
-to disable caching for one `plan` or `apply`. With caching enabled, exit leaves
-the saved access token valid.
+Without either, nothing is cached. A configured cache automatically applies to every
+run. Pass `--token-cache ''` to disable caching for one `plan` or `apply`. With
+caching enabled, exit leaves the saved access token valid.
 Keep the plaintext cache outside the repository. Its parent must be owned by you,
 not writable by group/others, and on supported Linux storage outside `/mnt/c`.
 Existing files must be private regular files; links and tool/client collisions
@@ -144,10 +160,9 @@ validity; otherwise authorization replaces the cache. This margin does not
 ensure that a long apply finishes before expiry.
 
 A leaked token permits filter and label changes until expiry (about one hour).
-After finishing, run `uv run --script /path/to/sync_filters.py logout --token-cache /private/linux/path/token.json`.
-Logout requires no stdin, domain, client JSON, report, lock or journal.
-Omit `--token-cache` to use the settings file's cache path. An explicit
-`--token-cache` bypasses the settings file.
+After finishing, run `logout`. It uses the settings file's cache path; pass
+`--token-cache /private/linux/path/token.json` for another cache, which bypasses the
+settings file. Logout requires no stdin, domain, client JSON, report, lock or journal.
 It attempts revocation then removes the validated cache. Failed revocation leaves
 the token valid until expiry even after local deletion. Logout can interrupt an
 apply in another directory using the same token; its journal remains for recovery.
@@ -363,11 +378,11 @@ Use the shared [gmail-label format](#gmail-label-の書き方) for the fields ma
 作業はリポジトリの外にある、所有者だけがアクセスできるディレクトリで行います。
 Linux の ext4・xfs・tmpfs・overlay を使い、`/mnt/c` 以下には置かないでください。
 journal にも出力と同じ条件が必要です。実データ・出力をコミットしないでください。
-新しいターミナルを開くたび、以下の `scripts` の設定、`umask 077`、`cd` を実行します。
+新しいターミナルを開くたび、以下の `SCRIPT_PATH` の設定、`umask 077`、`cd` を実行します。
 最初のパスは実際のチェックアウトに合わせてください。`mkdir` は初回だけ実行します。
 
 ```sh
-scripts=/path/to/checkout/tools/gmail-filters
+SCRIPT_PATH=~/.dotfiles/tools/gmail-filters
 umask 077
 mkdir -m 700 "$HOME/gmail-filter-work"  # 初回だけ
 cd "$HOME/gmail-filter-work"
@@ -388,7 +403,7 @@ cd "$HOME/gmail-filter-work"
 
 ```sh
 bw sync &&
-python3 "$scripts/add_label_fields.py" --domain example.com --filters mailFilters-01.xml
+python3 "$SCRIPT_PATH/add_label_fields.py" --domain example.com --filters mailFilters-01.xml
 ```
 
 4. UNSAFE_ITEM は、非空名の Hidden フィールドで、非空値が同名の最初の Hidden 値と違う項目です。
@@ -400,7 +415,7 @@ python3 "$scripts/add_label_fields.py" --domain example.com --filters mailFilter
 
 ```sh
 bw sync &&
-python3 "$scripts/add_label_fields.py" --domain example.com --filters mailFilters-01.xml \
+python3 "$SCRIPT_PATH/add_label_fields.py" --domain example.com --filters mailFilters-01.xml \
   --apply --limit 1 --journal pending-item.txt
 ```
 
@@ -431,7 +446,7 @@ ASCII 識別子でないキーは `?` で示します。
 バックアップ全体の取り込みは重複になる可能性があります。
 
 ```sh
-python3 "$scripts/add_label_fields.py" --journal pending-item.txt --confirm-item 項目ID
+python3 "$SCRIPT_PATH/add_label_fields.py" --journal pending-item.txt --confirm-item 項目ID
 ```
 
 ### 一括追加の終了コードと結果コード
@@ -460,7 +475,7 @@ completion timing also remain unconfirmed, as described above.
 Use synthetic data only. From the checkout, run:
 
 ```sh
-cd /path/to/checkout/tools/gmail-filters
+cd ~/.dotfiles/tools/gmail-filters
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s . -p 'test_*.py'
 ```
 

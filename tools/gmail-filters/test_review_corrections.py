@@ -58,7 +58,7 @@ class ReviewCorrections(unittest.TestCase):
         self.assertIn('## gmail-label の書き方', text)
         self.assertEqual(text.count('[gmail-label format](#gmail-label-の書き方)'), 2)
         section = text.split('## Bitwarden label-field maintenance (`add_label_fields.py`)', 1)[1]
-        self.assertIn('bw sync &&\npython3 "$scripts/add_label_fields.py"', section)
+        self.assertIn('bw sync &&\npython3 "$SCRIPT_PATH/add_label_fields.py"', section)
         self.assertIn('--apply --limit 1 --journal pending-item.txt', section)
         self.assertIn('--journal pending-item.txt --confirm-item', section)
         self.assertIn("毎回の preview と `--apply` の直前に必須", section)

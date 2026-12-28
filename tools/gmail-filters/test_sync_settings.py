@@ -53,7 +53,8 @@ class SettingsTests(unittest.TestCase):
         """Read the private template, accept exactly 64 KiB and reject one more byte."""
         contents = self.example.read_bytes().ljust(SETTINGS_LIMIT, b' ')
         self.write_settings(contents)
-        self.assertEqual(read_settings(), {'domain': 'example.com', 'client-secret': 'client_secret.json'})
+        self.assertEqual(read_settings(), {'domain': 'example.com', 'client-secret': 'client_secret.json',
+                                           'token-cache': 'token-cache.json'})
         self.write_settings(contents + b' ')
         with self.assertRaisesRegex(InputError, '^INVALID_SETTINGS$'):
             read_settings()
