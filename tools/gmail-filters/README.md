@@ -13,11 +13,52 @@ desktop OAuth client JSON there with mode 600. Windows `/mnt/c` files are refuse
 Enable Gmail API and configure yourself as a test user of the desktop OAuth
 client. The requested scopes are `gmail.settings.basic` and `gmail.labels`.
 Authorization uses a loopback callback with state and PKCE, waits at most 180
-seconds, and prints a URL for your Windows browser. By default tokens are not saved and revocation is attempted at exit.
-With `--token-cache`, only access tokens are saved and exit does not revoke them.
+seconds, and prints a URL for your Windows browser. With no cache configured,
+tokens stay in memory and revocation is attempted at exit.
+
+Create a private settings file from the template in your working directory.
+All three keys are optional.
+`client-secret` is the path to the OAuth client JSON. Relative paths are based on
+the working directory. The tool uses paths literally, including `~` and variables.
+Command-line options override settings. Supply `--domain` and `--client-secret`
+when the file does not provide them. Pass `--confirm` on the command line.
+
+If `gmail-filters.toml` already holds a legacy token cache, follow the
+[cache migration instructions](#optional-access-token-cache) first. The setup
+command refuses an existing regular file or a dangling symlink.
 
 ```sh
-bw sync && bw list items | uv run --script /path/to/sync_filters.py plan \
+(umask 077; set -C; cat /path/to/gmail-filters.toml.example > gmail-filters.toml)
+```
+
+Edit `domain` and `client-secret` in `gmail-filters.toml`, then run `plan`.
+
+```sh
+uv run --script /path/to/sync_filters.py plan
+```
+
+With an already unlocked Bitwarden CLI, `plan` and `apply` run `bw sync` and then
+`bw list items`. The commands inherit the environment, including `BW_SESSION`.
+The 120-second limit (`bitwarden.COMMAND_TIMEOUT`) starts after launch and
+excludes the wait for the killed child to exit. On timeout or interruption by
+Ctrl-C (SIGINT), SIGTERM, or SIGHUP, the tool kills the process group and waits
+for the child to exit. Interruptions report `INTERRUPTED` with exit 2 after
+cleanup. An already ignored SIGHUP stays ignored. If the OS stalls launch or
+the exit wait, for example on unavailable storage, timeout and interrupt
+handling can proceed only after that step returns. The working-directory lock
+stays held meanwhile.
+
+Omit `--report` to publish a new
+`report-<command>-<UTC timestamp>.txt` and print its name after `REPORT`.
+Reports are never overwritten.
+
+A pipe or redirected input file without `--stdin` is refused with
+`STDIN_OPTION_REQUIRED`. With `--stdin`, the tool reads item-list JSON and
+bypasses Bitwarden. To use the built-in Bitwarden read without a terminal,
+redirect stdin from `/dev/null` (`</dev/null`).
+
+```sh
+bw sync && bw list items | uv run --script /path/to/sync_filters.py plan --stdin \
   --domain example.com --client-secret client_secret.json --report report-01.txt
 ```
 
@@ -79,13 +120,17 @@ behavior in WSL, and delayed completion timing require user verification.
 Exit codes: 0 success; 1 requires confirmation or recovery, or the prompt was declined;
 2 input, authorization, transport, or internal failure, including `CONFIRM_REQUIRED`
 when terminal confirmation is unavailable. Public output contains only codes, counts,
-confirmation values, filter IDs, and the authorization URL. All other details go
+confirmation values, filter IDs, generated report names, and the authorization URL. All other details go
 to owner-only report files. `add_label_fields.py` retains XML input for optional
 Bitwarden field maintenance; the XML update and verify commands are removed.
 
 ## Optional access-token cache
 
-Use `--token-cache /private/linux/path/token.json` with `plan` or `apply`.
+Set `token-cache` in the settings file or use
+`--token-cache /private/linux/path/token.json` with `plan` or `apply`.
+A configured cache automatically applies to every run. Pass `--token-cache ''`
+to disable caching for one `plan` or `apply`. With caching enabled, exit leaves
+the saved access token valid.
 Keep the plaintext cache outside the repository. Its parent must be owned by you,
 not writable by group/others, and on supported Linux storage outside `/mnt/c`.
 Existing files must be private regular files; links and tool/client collisions
@@ -101,12 +146,20 @@ ensure that a long apply finishes before expiry.
 A leaked token permits filter and label changes until expiry (about one hour).
 After finishing, run `uv run --script /path/to/sync_filters.py logout --token-cache /private/linux/path/token.json`.
 Logout requires no stdin, domain, client JSON, report, lock or journal.
+Omit `--token-cache` to use the settings file's cache path. An explicit
+`--token-cache` bypasses the settings file.
 It attempts revocation then removes the validated cache. Failed revocation leaves
 the token valid until expiry even after local deletion. Logout can interrupt an
 apply in another directory using the same token; its journal remains for recovery.
 HTTP 401 and refresh failures stop without retries or reauthorization, preserving
 journals. A 401 removes only the cache inode used by this invocation; replaced
 files remain. Run plan to recover.
+
+If an existing cache in the working directory is named `gmail-filters.toml`,
+move it to a fresh private path such as `/private/linux/path/token.json`, keeping
+mode 600. Run `logout --token-cache` with the new path to revoke and remove it,
+or point `token-cache` at the relocated file to keep using it. The old name is
+reserved for settings, and hard links to that entry are refused as caches.
 
 Cache exit codes: 0 for `LOGGED_OUT`, `NO_TOKEN_CACHE` and `REVOKE_FAILED`
 after successful local deletion; 2 for `UNSAFE_TOKEN_CACHE`, `INVALID_TOKEN_CACHE`,
@@ -193,8 +246,8 @@ exit handling and recovery actions. Label-field maintenance has its own table be
 
 ## API-tool code reference
 
-This table covers `sync_filters.py` plan/apply, including reachable helper errors,
-planner decisions, recovery results, and output markers. `INVALID_QUERY` is included
+This table covers `sync_filters.py` plan/apply and settings errors shared with logout,
+including reachable helper errors, planner decisions, recovery results, and output markers. `INVALID_QUERY` is included
 as an internal, remapped code so the source inventory stays conservative. The XML-only
 `read_bounded` helper and XML parser diagnostics are outside this API path.
 
@@ -247,29 +300,39 @@ creation or a failure after a completed operation).
 | `INVALID_QUERY` | Internal query parser refusal; normally remapped to INVALID_VALUE, UNSUPPORTED_FILTER or SELF_CHECK_FAILED. | Both (internal) | Mapped 1/2; escaping InputError 2 | Existing only | Correct malformed specifications or inspect unsupported filter conditions; report unexpected direct emission. |
 | `SELF_CHECK_FAILED` | Independent planner/conversion verification failed before operations. | Both | 2 | Existing only | Stop and report the code; do not apply this candidate. |
 | `LIMIT_EXCEEDED` | Capacity including temporary replacement would exceed 1000 filters; operations suppressed. | Both | 1* | No new journal | Reconsider filter layout; plan again before applying. |
-| `INVALID_ARGUMENTS` | Shared Parser rejected CLI arguments. | Both | 2 | Existing only | Correct command/options without posting private arguments. |
-| `INVALID_DOMAIN` | Domain is not a valid bounded ASCII domain. | Both | 2 | Existing only | Correct --domain and replan. |
-| `INVALID_VAULT` | Input JSON is not a vault item list. | Both | 2 | Existing only | Supply the synchronized item-list JSON stream, not another export shape. |
-| `INVALID_ITEM` | An item is not an object or lacks a valid name. | Both | 2 | Existing only | Inspect the private input structure; correct it before retrying. |
-| `INVALID_FIELDS` | Custom-field list/name/Text value has an invalid structure. | Both | 2 | Existing only | Inspect the item's field structure privately, correct and synchronize it. |
-| `INVALID_LOGIN` | Login object or username has an invalid structure. | Both | 2 | Existing only | Correct the private input's login structure and replan. |
-| `DUPLICATE_JSON_KEY` | JSON object repeats a key. | Both | 2 | May remain | Inspect stdin, client JSON or journal privately. Preserve an existing journal; do not hand-edit it to force recovery. |
-| `NONFINITE_JSON_NUMBER` | JSON contains NaN, Infinity or overflowing numeric value. | Both | 2 | May remain | Use valid finite JSON; preserve and investigate any existing journal. |
-| `JSON_TOO_DEEP` | JSON nesting exceeds the input limit. | Both | 2 | May remain | Inspect the private input source and reduce unsupported nesting; preserve journal evidence. |
-| `INVALID_JSON` | Malformed/non-UTF-8 JSON or invalid JSON input type. | Both | 2 | May remain | Inspect stdin/client/journal privately; correct the source, preserve any pending journal. |
-| `INPUT_TOO_LARGE` | Bounded stdin or journal input exceeds its size limit. | Both | 2 | May remain | Check the private input size/source; preserve any oversized journal for investigation. |
+| `INVALID_ARGUMENTS` | CLI arguments were invalid or a required value was absent from both arguments and settings. | Both, logout | 2 | Existing only | Correct command/options without posting private arguments. |
+| `STDIN_OPTION_REQUIRED` | A pipe or file is supplied without `--stdin`. | Both | 2 | Existing only | Add `--stdin` for item-list JSON. Redirect stdin from `/dev/null` for the built-in Bitwarden read without a terminal. |
+| `UNSAFE_SETTINGS` | The settings entry could not be read as an owner-only regular file. | Both, logout | 2 | Existing only | Use a regular file you own with mode 600. |
+| `INVALID_SETTINGS` | Settings exceed 64 KiB or contain invalid UTF-8, TOML, keys or values. | Both, logout | 2 | Existing only | Check the file privately against the template. |
+| `BW_SYNC` | Built-in Bitwarden synchronization is starting. | Both | Progress | Existing only | Wait for the result. |
+| `BW_LIST` | Built-in Bitwarden item listing is starting. | Both | Progress | Existing only | Wait for the result. |
+| `BW_NOT_FOUND` | Bitwarden CLI executable was missing. | Both | 2 | Existing only | Make `bw` available on the command path. |
+| `BW_SYNC_FAILED` | Bitwarden synchronization failed. | Both | 2 | Existing only | Check the unlocked Bitwarden session privately and retry. |
+| `BW_LIST_FAILED` | Bitwarden item listing failed. | Both | 2 | Existing only | Check the unlocked Bitwarden session privately and retry. |
+| `BW_TIMEOUT` | A Bitwarden command exceeded its post-launch time limit. Reported after cleanup. | Both | 2 | Existing only | Check Bitwarden connectivity and retry. |
+| `REPORT` | The automatically named report was published. | Both | Marker | Existing only | Read the report at the printed filename. |
+| `INVALID_DOMAIN` | Domain is not a valid bounded ASCII domain. | Both | 2 | Existing only | Correct `--domain` or `domain` in the settings file and replan. |
+| `INVALID_VAULT` | Bitwarden output or JSON supplied with `--stdin` is not a vault item list. | Both | 2 | Existing only | Check the built-in Bitwarden listing or supply item-list JSON with `--stdin`. |
+| `INVALID_ITEM` | An item is not an object or lacks a valid name. | Both | 2 | Existing only | Check the item in Bitwarden or the JSON supplied with `--stdin` privately. |
+| `INVALID_FIELDS` | Custom-field list/name/Text value has an invalid structure. | Both | 2 | Existing only | Correct the field in Bitwarden or the JSON supplied with `--stdin`. |
+| `INVALID_LOGIN` | Login object or username has an invalid structure. | Both | 2 | Existing only | Correct the login in Bitwarden or the JSON supplied with `--stdin` and replan. |
+| `DUPLICATE_JSON_KEY` | JSON object repeats a key. | Both | 2 | May remain | Check Bitwarden output, stdin, client JSON or journal privately. Preserve any existing journal for recovery. |
+| `NONFINITE_JSON_NUMBER` | JSON contains NaN, Infinity or overflowing numeric value. | Both | 2 | May remain | Check Bitwarden output, stdin, client JSON or journal for nonfinite values. Preserve any existing journal. |
+| `JSON_TOO_DEEP` | JSON nesting exceeds the input limit. | Both | 2 | May remain | Check Bitwarden output, stdin, client JSON or journal for deep nesting. Preserve any existing journal. |
+| `INVALID_JSON` | Malformed/non-UTF-8 JSON or invalid JSON input type. | Both | 2 | May remain | Check Bitwarden output, stdin, client JSON or journal privately. Preserve any existing journal. |
+| `INPUT_TOO_LARGE` | Bitwarden item output, stdin or journal input exceeds its size limit. | Both | 2 | May remain | Check the private input size/source; preserve any oversized journal for investigation. |
 | `INPUT_UNREADABLE` | Stream input could not be read. | Both | 2 | May remain | Fix the input stream; preserve any existing journal and plan again. |
 | `INVALID_OUTPUT_PATH` | Report path is not a permitted filename, conflicts with fixed paths, or publication destination invalid. | Both | 2 | May remain | Use a fresh report basename in the private working directory; preserve journal files. |
 | `OUTPUT_EXISTS` | Report, backup or temporary journal publication name already exists. | Both | 2 | May remain | Preserve existing files; use a fresh report name. Investigate a journal/backup collision before further writes. |
 | `OUTPUT_FAILED` | Private file publication failed; some earlier API operations may already have completed on apply. | Both | 2 | May remain | Stop; inspect backups and journal durability. Resolve storage failure, then plan recovery; never assume no API write occurred. |
 | `UNSAFE_OUTPUT_DIRECTORY` | Publication parent ownership, permissions or accessibility failed. | Both | 2 | May remain | Use an owner-controlled private Linux directory; preserve pending journal and backups. |
-| `UNSUPPORTED_FILESYSTEM` | Directory filesystem not allowed or could not be established. | Both | 2 | Existing only | Use supported Linux ext4/xfs/tmpfs/overlay storage; keep journal and backups together. |
-| `UNSUPPORTED_PLATFORM` | Runtime is not Linux. | Both | 2 | Existing only | Run in Linux/WSL, using the intended private working directory. |
-| `UNSAFE_WORK_DIRECTORY` | Working directory owner or private mode check failed. | Both | 2 | Existing only | Verify directory ownership and chmod 700; preserve its journal. |
+| `UNSUPPORTED_FILESYSTEM` | Directory filesystem not allowed or could not be established. | Both, logout settings | 2 | Existing only | Use supported Linux ext4/xfs/tmpfs/overlay storage; keep journal and backups together. |
+| `UNSUPPORTED_PLATFORM` | Runtime is not Linux. | Both, logout | 2 | Existing only | Run in Linux/WSL, using the intended private working directory. |
+| `UNSAFE_WORK_DIRECTORY` | Working directory could not be opened or failed its ownership or mode check. | Both, logout settings | 2 | Existing only | Verify directory ownership and chmod 700; preserve its journal. |
 | `UNSAFE_LOCK` | Lock is not a private regular file owned by the user. | Both | 2 | Existing only | Stop; investigate ownership/type without bypassing a running instance. |
 | `LOCKED` | Another instance holds the working-directory lock. | Both | 2 | Existing only | Wait for it to finish; do not delete the lock to bypass it. |
 | `UNSAFE_JOURNAL` | Journal is not a private regular file owned by the user. | Both | 2 | Yes | Stop; preserve the journal and investigate its origin/permissions before recovery. |
-| `CLIENT_NOT_FOUND` | The `--client-secret` path, resolved from the current working directory when relative, does not exist. | Both | 2 | Existing only | Run from the private working directory or give the correct path to the Desktop client JSON. |
+| `CLIENT_NOT_FOUND` | The client path from `--client-secret` or `client-secret` in the settings file does not exist. Relative paths use the working directory. | Both | 2 | Existing only | Run from the private working directory or correct the path to the Desktop client JSON. |
 | `UNSAFE_CLIENT` | OAuth JSON is not private/owned/regular, it or its directory cannot be opened, or it is under /mnt/c. | Both | 2 | Existing only | Use the intended Desktop client JSON, mode 600, in private Linux storage. |
 | `INVALID_CLIENT` | OAuth JSON is not a desktop-client object or lacks required fields or expected Google endpoints. | Both | 2 | Existing only | Obtain the correct Desktop app client JSON; do not edit endpoints to bypass validation. |
 | `AUTHORIZATION_FAILED` | OAuth flow/session setup failed, or a requested permission was not granted. | Both | 2 | Existing only | Check the configured client/test user and retry authorization only when ready; preserve pending journal. |
@@ -284,7 +347,7 @@ creation or a failure after a completed operation).
 | `NO_TOKEN_CACHE` | No cache file exists at the validated location. | Cache | 0 | Existing only | No local cache cleanup is needed; this does not prove previously issued tokens were revoked. |
 | `REVOKE_FAILED` | Logout removed the local cache, but token revocation failed; the token may remain valid until expiry. | Cache | 0 | Existing only | Treat any retained copy as usable until expiry, up to about one hour; local deletion alone does not revoke it. |
 | `API_ERROR` | HTTP/transport/response parsing failed; apply may have an uncertain mutation. | Both | 2 | May remain | Stop; preserve backup/journal. Plan recovery before retrying mutations. |
-| `INTERRUPTED` | Keyboard interruption caught by main. | Both | 2 | May remain | Stop; inspect journal and backup, then plan recovery. Do not assume no write occurred. |
+| `INTERRUPTED` | Ctrl-C (SIGINT), or SIGTERM or non-ignored SIGHUP during Bitwarden. Bitwarden interruptions are reported after cleanup. | Both | 2 | May remain | Inspect the journal and backup if present, then plan recovery. |
 | `INTERNAL_ERROR` | Unexpected exception was redacted. | Both | 2 | May remain | Stop; report the code without private values; inspect journal/backup and plan recovery before writes. |
 | `FILTER_ID` | Associated filter identifier, printed with a status or error. | Both | 0/1/2* | May remain | Use the ID with the private report to identify the filter; do not delete blindly. |
 | `PLAN` | Full snapshot confirmation hash; printed before the apply prompt or result. | Both | 0/1/2* | May remain | Retain privately; confirm only the reviewed snapshot. Replan after changes. |

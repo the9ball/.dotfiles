@@ -1,0 +1,3 @@
+domain = "example.com"
+client-secret = "client_secret.json"
+# token-cache = "/private/linux/path/token.json"

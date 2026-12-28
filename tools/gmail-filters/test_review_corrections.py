@@ -25,7 +25,8 @@ class ReviewCorrections(unittest.TestCase):
         """Require a dedicated API table row for each source-derived diagnostic or status."""
         root = Path(__file__).parent
         modules = ('sync_engine', 'sync_filters', 'gmail_api', 'api_model',
-                   'safe_io', 'vault', 'planner', 'selfcheck', 'gmail_filters')
+                   'safe_io', 'vault', 'planner', 'selfcheck', 'gmail_filters',
+                   'sync_settings', 'bitwarden')
         non_codes = {'DELETE', 'GET', 'POST', 'CATEGORY_', 'IMPORTANT', 'INBOX',
                      'SPAM', 'STARRED', 'TRASH', 'UNREAD', 'AND', 'OR',
                      'O_BINARY', 'O_CLOEXEC', 'O_NONBLOCK'}

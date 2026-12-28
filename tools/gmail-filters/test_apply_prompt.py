@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 
 import sync_filters
 from test_sync_engine import FakeConnection, MemoryStore, OLD, candidate
+from test_sync_filters import isolated_sync_inputs
 
 PROMPT = b'[y/N]: '
 TIME_LIMIT = 10
@@ -33,14 +34,14 @@ def refuse_terminal():
 
 def arguments(confirm=None):
     """Build apply arguments, adding an explicit confirmation only when given."""
-    values = ['apply', '--domain', 'example.com', '--client-secret', 'client.json', '--report', 'report.txt']
+    values = ['apply', '--stdin', '--domain', 'example.com', '--client-secret', 'client.json', '--report', 'report.txt']
     return values + (['--confirm', confirm] if confirm is not None else [])
 
 
 def run_apply(planned, connection, store, output, confirm=None, error=None):
     """Run the CLI apply path against synthetic Gmail state and an in-memory journal store."""
     connection.primary_address = Mock(return_value='owner@example.com')
-    with patch.object(sync_filters, 'locked', return_value=nullcontext()), patch.object(
+    with isolated_sync_inputs(), patch.object(sync_filters, 'locked', return_value=nullcontext()), patch.object(
             sync_filters, 'authorized', return_value=nullcontext(connection)), patch.object(
             sync_filters, 'Store', return_value=store), patch.object(
             store, 'read', return_value=None, create=True), patch.object(
