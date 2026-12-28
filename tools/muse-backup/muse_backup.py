@@ -227,6 +227,16 @@ def collect_candidate_relative_paths(source_root_directory, extra_source_paths):
                 # its GOAL.md belongs to the link target, not to a goal.
                 skipped_file_count += 1
                 continue
+            absolute_goal_directory_path = os.path.join(
+                goals_directory, goal_directory_name
+            )
+            if probe_path_kind(absolute_goal_directory_path) != "directory":
+                # Only directories can hold a GOAL.md. Probing the
+                # GOAL.md of a stray regular file would fail with
+                # ENOTDIR, which the probe treats as an access failure,
+                # so non-directories are skipped here instead; a genuine
+                # access failure on the entry itself still aborts.
+                continue
             goal_file_relative_path = goal_directory_relative_path + "/GOAL.md"
             absolute_goal_file_path = os.path.join(
                 goals_directory, goal_directory_name, "GOAL.md"

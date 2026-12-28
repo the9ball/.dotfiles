@@ -405,6 +405,17 @@ class BackupAndRestore(unittest.TestCase):
         )
         self.assertNotIn("workspace/goals/linked-goal/GOAL.md", collected_paths)
 
+    def test_regular_file_under_goals_directory_is_skipped(self):
+        """A stray regular file under goals does not abort collection."""
+        write_dummy_file(
+            self.source_root_directory, "workspace/goals/README.md", "stray\n"
+        )
+        collected_paths, _ = muse_backup.collect_candidate_relative_paths(
+            self.source_root_directory, []
+        )
+        self.assertIn("workspace/goals/example/GOAL.md", collected_paths)
+        self.assertNotIn("workspace/goals/README.md", collected_paths)
+
     def test_symlinked_extra_source_directory_is_not_collected(self):
         """An extra source whose root is a symbolic link is never followed."""
         outside_tree_directory = os.path.join(
