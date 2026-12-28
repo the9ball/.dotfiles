@@ -114,3 +114,10 @@ repos:
         stages: [manual]
         pass_filenames: false
         files: '^(tools/token-meter/|\.pre-commit-config\.yaml$)'
+      - id: muse-backup-tests
+        name: Muse backup unit tests
+        language: system
+        entry: sh -c 'cd tools/muse-backup && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s . -p "test_*.py"'
+        stages: [manual]
+        pass_filenames: false
+        files: '^(tools/muse-backup/|\.pre-commit-config\.yaml$)'
