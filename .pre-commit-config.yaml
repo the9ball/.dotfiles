@@ -71,6 +71,13 @@ repos:
         stages: [manual]
         pass_filenames: false
         files: '^(scripts/(ci-gitleaks-range|test-ci-gitleaks-range)\.sh|\.pre-commit-config\.yaml)$'
+      - id: test-claude-delegation
+        name: Claude delegation gate regression
+        language: system
+        entry: python3 -B scripts/test-claude-delegation.py
+        stages: [manual]
+        pass_filenames: false
+        files: '^(scripts/(claude-delegation|test-claude-delegation)\.py|\.github/workflows/(claude\.yml|ci\.yaml)|docs/claude-delegation-runbook\.md|\.pre-commit-config\.yaml)$'
       - id: test-winget-versions
         name: Pinned winget version regression
         language: system
