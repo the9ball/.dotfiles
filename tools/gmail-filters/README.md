@@ -8,8 +8,8 @@ It does not remove addresses. Forwarding filters are blocked.
 For `sync_filters.py`, read the shared [gmail-label format](#gmail-label-の書き方)
 before preparing Bitwarden input.
 
-Use a private working directory on a Linux filesystem (`chmod 700`). Keep the
-desktop OAuth client JSON there with mode 600. Windows `/mnt/c` files are refused.
+Use a private working directory (`chmod 700`) outside the repository, on a Linux
+filesystem. Keep the desktop OAuth client JSON there with mode 600. Windows `/mnt/c` files are refused.
 Enable Gmail API and configure yourself as a test user of the desktop OAuth
 client. The requested scopes are `gmail.settings.basic` and `gmail.labels`.
 Authorization uses a loopback callback with state and PKCE, waits at most 180
@@ -17,11 +17,13 @@ seconds, and prints a URL for your Windows browser. The settings template enable
 an [access-token cache](#access-token-cache); with no cache configured, tokens stay
 in memory and revocation is attempted at exit.
 
-The commands below use `SCRIPT_PATH` for the directory of these tools. Set it to your
-checkout in every new terminal.
+For the first setup, set `SCRIPT_PATH` to the directory of these tools in your checkout
+and link the launcher into your working directory. The link keeps later commands short;
+the tool still runs in, and reads its settings from, the directory you start it in.
 
 ```sh
 SCRIPT_PATH=~/.dotfiles/tools/gmail-filters
+ln -sT -- "$SCRIPT_PATH/gmail-filters.sh" gmail-filters
 ```
 
 Create a private settings file from the template in your working directory.
@@ -41,18 +43,19 @@ command refuses an existing regular file or a dangling symlink.
 
 Edit `domain` and `client-secret` in `gmail-filters.toml`, then run `plan`.
 The template also saves the access token in `token-cache.json`, so `apply` can reuse
-the authorization from `plan`. Remove the `token-cache` line to keep tokens in memory.
+the authorization from `plan`. To keep tokens in memory instead, run `logout` if a
+cache exists, then remove the `token-cache` line.
 
 ```sh
-uv run --script "$SCRIPT_PATH/sync_filters.py" plan
+./gmail-filters plan
 ```
 
 With an already unlocked Bitwarden CLI, `plan` and `apply` run `bw sync` and then
 `bw list items`. The commands inherit the environment, including `BW_SESSION`.
 Each command has its own 120-second limit (`bitwarden.COMMAND_TIMEOUT`), which
-starts after launch and excludes the wait for the killed child to exit. On timeout or interruption by
-Ctrl-C (SIGINT), SIGTERM, or SIGHUP, the tool kills the process group and waits
-for the child to exit. Interruptions report `INTERRUPTED` with exit 2 after
+starts after launch and excludes the wait for the killed child to exit. On timeout
+or interruption by Ctrl-C (SIGINT), SIGTERM, or SIGHUP, the tool kills the process
+group and waits for the child to exit. Interruptions report `INTERRUPTED` with exit 2 after
 cleanup. An already ignored SIGHUP stays ignored. If the OS stalls launch or
 the exit wait, for example on unavailable storage, timeout and interrupt
 handling can proceed only after that step returns. The working-directory lock
@@ -68,7 +71,7 @@ bypasses Bitwarden. To use the built-in Bitwarden read without a terminal,
 redirect stdin from `/dev/null` (`</dev/null`).
 
 ```sh
-bw sync && bw list items | uv run --script "$SCRIPT_PATH/sync_filters.py" plan --stdin \
+bw sync && bw list items | ./gmail-filters plan --stdin \
   --domain example.com --client-secret client_secret.json --report report-01.txt
 ```
 
@@ -76,10 +79,12 @@ Read the private report and retain an independent Gmail XML export before applyi
 Repeat the command with `apply`, a fresh report filename, and `--confirm` followed
 by the full SHA-256 value printed after `PLAN`. Any snapshot change invalidates it.
 Run `plan` again after applying; successful completion should require no operations.
-When you have finished, revoke and remove the cached token:
+When you have finished and `token-cache` is configured, run `logout`. It attempts to
+revoke the token and removes the cache; `REVOKE_FAILED` means that the token may
+remain valid until it expires.
 
 ```sh
-uv run --script "$SCRIPT_PATH/sync_filters.py" logout
+./gmail-filters logout
 ```
 
 For routine additions, run `apply` without `--confirm` instead of the two runs. It
@@ -472,10 +477,10 @@ completion timing also remain unconfirmed, as described above.
 
 ## Development
 
-Use synthetic data only. From the checkout, run:
+Use synthetic data only. With `SCRIPT_PATH` set to the directory of these tools, run:
 
 ```sh
-cd ~/.dotfiles/tools/gmail-filters
+cd "$SCRIPT_PATH"
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s . -p 'test_*.py'
 ```
 
