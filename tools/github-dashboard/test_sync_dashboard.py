@@ -400,15 +400,21 @@ class ParseReadyTest(unittest.TestCase):
         state, _ = sd.parse_ready(body, HEAD_A, "成功")
         self.assertEqual(state, "review_wait")
 
-    def test_resolved_old_head_hold_does_not_veto(self):
+    def test_resolved_old_head_hold_still_vetoes(self):
         # An auxiliary review's HOLD on the first head, recorded
         # in the current section together with its resolution,
-        # is history (the PR #527 form).
+        # used to be history (the PR #527 form: 初版 attribution
+        # plus "現行 head で CLEAR" in the same sentence). The
+        # Dot reviews of 610b9c1 and a85c9ae rejected every
+        # exemption short of an explicit binding to another
+        # head's SHA (see test_head_bound_resolved_hold), so
+        # this form now vetoes, fail-closed — including for
+        # PR #527 itself, whose mention carries no SHA.
         body = body_a() + (
             "- Gemini サブレビュー: 初版 head で HOLD（P2: 例）"
             "→ 修正し、現行 head で CLEAR\n")
         state, _ = sd.parse_ready(body, HEAD_A, "成功")
-        self.assertEqual(state, "ready_gate")
+        self.assertEqual(state, "review_wait")
         # A bare historical mention with no recorded resolution
         # still vetoes (fail-closed).
         body = body_a() + "- 前回は HOLD でした\n"
@@ -673,10 +679,17 @@ class ParseReadyTest(unittest.TestCase):
 
     def test_positive_controls_survive_paradigm_widening(self):
         # Affirmative forms that share prefixes with the new
-        # negation branches must keep counting.
-        for line in ("- 前回 Dot 独立レビュー: HOLD、解消した",
-                     "- 前回 Dot 独立レビュー: HOLD、解消できている",
-                     "- 前回 Dot 独立レビュー: HOLD、修正済みで対応した"):
+        # negation branches must keep counting. The HOLD forms
+        # are bound to a superseded head: attribution wording
+        # alone （前回） no longer exempts a HOLD (Dot reviews
+        # of 610b9c1 / a85c9ae), but a head-bound mention with
+        # a completed-form resolution is history.
+        for line in ("- Dot 独立レビュー: head `bbbbbbb` で "
+                     "HOLD、解消した",
+                     "- Dot 独立レビュー: head `bbbbbbb` で "
+                     "HOLD、解消できている",
+                     "- Dot 独立レビュー: head `bbbbbbb` で "
+                     "HOLD、修正済みで対応した"):
             body = body_a() + line + "\n"
             state, _ = sd.parse_ready(body, HEAD_A, "成功")
             self.assertEqual(state, "ready_gate", line)
@@ -763,7 +776,8 @@ class ParseReadyTest(unittest.TestCase):
                     "- ready check: 成立\n")
             state, _ = sd.parse_ready(body, HEAD_A, "成功")
             self.assertEqual(state, "ready_gate", line)
-        body = body_a() + "- 前回 Dot 独立レビュー: HOLD、解消された\n"
+        body = body_a() + ("- Dot 独立レビュー: head `bbbbbbb` で "
+                           "HOLD、解消された\n")
         state, _ = sd.parse_ready(body, HEAD_A, "成功")
         self.assertEqual(state, "ready_gate")
 
@@ -1503,16 +1517,17 @@ class ParseReadyTest(unittest.TestCase):
             state, _ = sd.parse_ready(body, HEAD_A, "成功")
             self.assertEqual(state, "ready_gate", section)
 
-    def test_superseded_hold_before_complete_record_is_history(self):
+    def test_successor_introduction_does_not_exempt_hold(self):
         # PR #22 / #27 shape (local review of f8ed97e, P3-3):
         # one section recounts an earlier round's HOLD and
         # then introduces the current head as the successor
-        # （修正 head) whose complete record (both seats'
-        # re-review CLEARs and satisfaction) follows. The
-        # successor introduction plus the complete record is
-        # the evidence the HOLD was superseded; ordering
-        # alone is not (see the control test below, Dot
-        # review of 610b9c1, P2-1).
+        # （修正 head) whose complete record follows. This
+        # exempted the HOLD at 610b9c1; the Dot reviews of
+        # 610b9c1 and a85c9ae rejected successor introductions
+        # as proof of supersession along with every other
+        # signal short of a SHA binding, so the HOLD vetoes
+        # now, fail-closed (the mentions in #22 / #27 carry
+        # no SHA binding either).
         body = ("## レビュー記録\n"
                 "- ローカル側レビュー: HOLD (必須 1 件)。\n"
                 "Draft に戻して対応しました。\n"
@@ -1523,7 +1538,7 @@ class ParseReadyTest(unittest.TestCase):
                 f"- 現行 head `{HEAD_A}` に対する ready check が"
                 "成立しました。\n")
         state, _ = sd.parse_ready(body, HEAD_A, "成功")
-        self.assertEqual(state, "ready_gate")
+        self.assertEqual(state, "review_wait")
         # Control: the same HOLD recorded after the complete
         # record is the current state and still vetoes.
         body = body_a() + "- ローカル側レビュー: HOLD（必須 1 件）\n"
@@ -1563,29 +1578,72 @@ class ParseReadyTest(unittest.TestCase):
                 "success のため。\n")
         state, _ = sd.parse_ready(body, HEAD_A, "成功")
         self.assertEqual(state, "review_wait")
-        # The same flat list with the HOLD's own line tying
-        # it to the superseded round is history again: the
-        # attribution, not the ordering, does the work.
-        body = ("## レビュー記録（ready check）\n"
-                f"- 現行 head: `{HEAD_A}`\n"
+        # Attribution wording on the HOLD's own line does
+        # not exempt it either (Dot review of a85c9ae: a
+        # post-Ready review runs on the same head too, and
+        # "前回と同様 HOLD、修正待ち" is a current HOLD by
+        # the record's own wording). Without a binding to
+        # another head's SHA, every one of these is the
+        # section's current state.
+        for hold_line in (
+                "- Ready 後のローカル側レビュー: "
+                "HOLD（必須1件、修正待ち）",
+                "- 前回と同様 HOLD、修正待ち",
                 "- 前 head へのローカル側レビュー: "
-                "HOLD（必須1件）。全件対応済みです。\n"
-                "- Muse 独立レビュー: CLEAR\n"
-                "- Dot 独立レビュー: CLEAR\n"
-                "- CI: 全ジョブ success\n"
-                "- ready check: 成立\n")
+                "HOLD（必須1件）。全件対応済みです。"):
+            body = ("## レビュー記録（ready check）\n"
+                    f"- 現行 head: `{HEAD_A}`\n"
+                    f"{hold_line}\n"
+                    "- Muse 独立レビュー: CLEAR\n"
+                    "- Dot 独立レビュー: CLEAR\n"
+                    "- CI: 全ジョブ success\n"
+                    "- ready check: 成立\n")
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", hold_line)
+
+    def test_head_bound_resolved_hold_is_history(self):
+        # The one exemption the Dot reviews of 610b9c1 and
+        # a85c9ae left standing: the HOLD mention itself is
+        # bound to a different head's SHA and its own line
+        # records the resolution in a completed form. At the
+        # parse_ready level such fragments are normally
+        # removed by scope_section_to_head before the verdict
+        # check; the verdict-level rule (has_unresolved_hold)
+        # states the same doctrine for unscoped regions, so
+        # both levels are pinned here.
+        body = body_a() + (
+            "- Dot 独立レビュー: head `bbbbbbb` に対して "
+            "HOLD（P2×1）。その指摘は現行 head で修正済みです。\n")
         state, _ = sd.parse_ready(body, HEAD_A, "成功")
         self.assertEqual(state, "ready_gate")
+        record = ("- Muse 独立レビュー: CLEAR\n"
+                  "- Dot 独立レビュー: CLEAR\n"
+                  "- CI: 全ジョブ success\n"
+                  "- ready check: 成立\n")
+        bound = ("- Dot 独立レビュー: head `bbbbbbb` に対して "
+                 "HOLD（P2×1）。その指摘は修正済みです。\n")
+        self.assertFalse(
+            sd.has_unresolved_hold(bound + record, HEAD_A))
+        # Bound but recorded as unresolved: vetoes.
+        bound_open = ("- Dot 独立レビュー: head `bbbbbbb` に"
+                      "対して HOLD（P2×1、未解消）。\n")
+        self.assertTrue(
+            sd.has_unresolved_hold(bound_open + record, HEAD_A))
+        # Resolved but not bound to another head: vetoes.
+        unbound = ("- Dot 独立レビュー: HOLD（P2×1）。"
+                   "その指摘は修正済みです。\n")
+        self.assertTrue(
+            sd.has_unresolved_hold(unbound + record, HEAD_A))
 
-    def test_hold_named_by_fix_statement_is_history(self):
+    def test_hold_named_by_fix_statement_still_vetoes(self):
         # PR #29's shape (P3-3): the section records the
         # current head's complete record first, then recounts
         # the previous round, naming its HOLD and stating
         # that the new head is the fix for it ("今回の新 head
-        # はこの HOLD への修正です"). The named HOLD is the
-        # statement's object, not a verdict, and the earlier
-        # HOLD mention is superseded by the fix statement
-        # together with the complete record.
+        # はこの HOLD への修正です"). This exempted the named
+        # HOLD at 610b9c1 / a85c9ae; the Dot reviews rejected
+        # fix statements as supersession proof too, so the
+        # named verdict vetoes now, fail-closed.
         body = ("## ready check\n"
                 f"現行 head `{HEAD_A}` に対するレビュー結果:\n"
                 "- Muse 独立再レビュー: CLEAR（必須指摘なし）\n"
@@ -1599,20 +1657,35 @@ class ParseReadyTest(unittest.TestCase):
                 "- ローカル側レビュー: HOLD（必須 1 件）。\n"
                 "今回の新 head はこの HOLD への修正です。\n")
         state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+        # The HOLD token that is only a fix statement's
+        # object — with no verdict recorded anywhere — is
+        # not itself a verdict and does not veto.
+        body = ("## ready check\n"
+                f"現行 head `{HEAD_A}` に対するレビュー結果:\n"
+                "- Muse 独立再レビュー: CLEAR（必須指摘なし）\n"
+                "- Dot 独立再レビュー: CLEAR（必須 0 件）\n"
+                "- CI: 現行 head で全チェック success\n"
+                "ready check 成立: 現行 head に対する両席の"
+                "再レビュー CLEAR が揃い、CI も success のため、"
+                "Ready 化します。\n"
+                "今回の新 head はこの HOLD への修正です。\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
         self.assertEqual(state, "ready_gate")
 
-    def test_first_round_hold_with_resolution_is_history(self):
+    def test_first_round_hold_with_resolution_still_vetoes(self):
         # PR #531's shape (P3-3): a HOLD from the first round
-        # （初回, a superseded-round attribution of the same
-        # class as 前回） recorded together with its
-        # resolution （解消） in the same fragment is history.
-        # 初回 was missing from the attribution vocabulary,
-        # so the mention vetoed before its resolution was
-        # ever read.
+        # （初回） recorded together with its resolution
+        # （解消） in the same fragment. This was history at
+        # 610b9c1 (attribution plus resolution in one
+        # fragment); the Dot reviews of 610b9c1 and a85c9ae
+        # rejected attribution wording as supersession proof,
+        # so without a SHA binding the mention vetoes now,
+        # fail-closed — for PR #531 itself as well.
         body = body_a() + ("- 初回は計画本文が読めず条件付き "
                            "HOLD、追加確認で解消。\n")
         state, _ = sd.parse_ready(body, HEAD_A, "成功")
-        self.assertEqual(state, "ready_gate")
+        self.assertEqual(state, "review_wait")
         # The attribution alone, with no recorded resolution
         # and no later complete record, still vetoes.
         body = body_a() + "- 初回は HOLD でした\n"

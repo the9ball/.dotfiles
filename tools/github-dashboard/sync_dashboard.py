@@ -540,17 +540,16 @@ NEG_TAIL = (
     r")")
 HOLD_VERDICT_RE = re.compile(
     r"(?:^|[\s:：・、。(（「『はが])HOLD(?![A-Za-z])", re.M)
-# A HOLD that its own sentence attributes to a superseded head
-# (初版 / 旧 head / 前 head / 前回 / an earlier head) and records
-# as resolved there — fixed (in a completed form only), or
-# superseded by a CLEAR on the current head in the same
-# sentence — is history, not an unresolved verdict on the
-# current head. Both parts are required: the attribution alone
-# (a bare "前回は HOLD でした" with no recorded resolution)
-# still vetoes, fail-closed, and so do pending or negated
-# forms ("前回と同様 HOLD、修正待ち", "HOLD、未解消",
-# "HOLD、修正していない", "HOLD、現行 head でも未対応" are all
-# current, unresolved HOLDs).
+# Wording that attributes a mention to a superseded round.
+# It still scopes satisfaction mentions (has_blocked_
+# satisfaction) and CI statements, but it no longer exempts
+# a HOLD verdict by itself: two review rounds (Dot reviews
+# of 610b9c1 and a85c9ae) showed every attribution word —
+# 前回 / 初回 / 前 head / Ready 後 — also occurs in text
+# whose HOLD is current and unresolved ("前回と同様 HOLD、
+# 修正待ち"; a post-Ready review runs on the same head
+# too). See has_unresolved_hold for the one exemption that
+# remains.
 OLD_HEAD_MARKERS = ("初版", "初回", "旧 head", "旧head", "前 head", "前head",
                     "前回", "以前の", "従来の", "earlier head",
                     "previous head", "old head", "superseded")
@@ -571,14 +570,11 @@ HOLD_RESOLUTION_RES = [
     re.compile(r"対応済み(?!\s*(?:では|じゃ|で)\s*"
                r"(?:ない|ありません|なかった))"),
 ]
-CURRENT_HEAD_MARKERS = ("現行 head", "現行head", "新 head", "新head")
-
-
-# A statement that the current head exists to fix a named HOLD
-# ("今回の新 head はこの HOLD への修正です", PR #29's shape):
-# the HOLD it names belongs to the round the current head
-# superseded, provided the section also records the current
-# head's own complete record (see has_unresolved_hold).
+# A statement that the current head exists to fix a named
+# HOLD ("今回の新 head はこの HOLD への修正です", PR #29's
+# shape). The HOLD token inside such a statement is its
+# object, not a verdict (see has_unresolved_hold); the
+# statement no longer exempts the verdict it names.
 HOLD_FIX_STATEMENT_RE = re.compile(
     r"(?:新\s*head|現行\s*head|今回の\s*head)[^\n]{0,40}?"
     r"(?:この|その)\s*HOLD\s*への\s*(?:修正|対応)")
@@ -596,56 +592,35 @@ def _complete_record_in(text):
              or has_ci_statement(text))
 
 
-def _hold_has_old_round_attribution(line_before, head_sha):
-    """Whether the text before a HOLD on its own line ties the
-    HOLD to a superseded round: a superseded-round marker
-    (OLD_HEAD_MARKERS), a post-Ready review of the previous
-    cycle (Ready 後 / Ready化後 — a verdict recorded after an
-    earlier Ready, hence not one of the current round's seat
-    verdicts), or a head-bound SHA that is not the current
-    head."""
-    if any(marker in line_before for marker in OLD_HEAD_MARKERS):
-        return True
-    if "Ready 後" in line_before or "Ready化後" in line_before:
-        return True
-    return bool(head_sha
-                and _foreign_head_tokens(line_before, head_sha))
-
-
-SUCCESSOR_HEAD_RE = re.compile(
-    r"(?:修正|新)\s*head\s*`?\s*([0-9a-f]{7,40})")
-
-
-def _successor_record_introduced(text, head_sha):
-    """Whether the text introduces the current head as the
-    successor head （修正 head / 新 head) whose record follows:
-    the explicit claim that this head supersedes the round
-    before it. A plain current-head mention does not count —
-    a same-round record ("現行 head に対して CLEAR") introduces
-    no successor."""
-    if not head_sha:
-        return False
-    return any(head_sha.startswith(m.group(1))
-               for m in SUCCESSOR_HEAD_RE.finditer(text))
-
-
-def _fix_statement_names_hold(region, abs_end):
-    """Whether the first fix statement at or after abs_end
-    names the HOLD verdict ending at abs_end: no other HOLD
-    verdict is recorded between the two, so the statement's
-    "この HOLD" can only be that verdict."""
-    stmt = HOLD_FIX_STATEMENT_RE.search(region, abs_end)
-    if stmt is None:
-        return False
-    return HOLD_VERDICT_RE.search(region[abs_end:stmt.start()]) \
-        is None
-
-
 def has_unresolved_hold(region, head_sha=None):
+    """Whether the region records a HOLD that is not history.
+
+    A HOLD verdict is exempted as a superseded round's only
+    when BOTH hold: the fragment carrying the verdict is
+    bound, via the word "head", to a SHA that is not the
+    current head (the same binding _foreign_head_tokens
+    recognises), and the verdict's own line records the
+    resolution in a completed form (HOLD_RESOLUTION_RES).
+    Every weaker signal was rejected in review (Dot reviews
+    of 610b9c1 and a85c9ae): ordering (a complete record
+    listed after the HOLD), attribution words （前回 / 初回 /
+    前 head / Ready 後), a successor-head introduction
+    （修正 head), and a fix statement naming the HOLD — each
+    also occurs in text whose HOLD is current and
+    unresolved, so none of them exempts. Mentions bound to a
+    superseded head are normally removed earlier still, by
+    scope_section_to_head; this is the same doctrine at the
+    verdict level. The HOLD token inside a fix statement
+    ("…はこの HOLD への修正です") is the statement's object,
+    not a verdict, provided the section records a complete
+    record. Everything else vetoes, fail-closed.
+    """
     fix_spans = [(m.start(), m.end())
                  for m in HOLD_FIX_STATEMENT_RE.finditer(region)]
     offset = 0
     for line in region.split("\n"):
+        line_resolved = any(r.search(line)
+                            for r in HOLD_RESOLUTION_RES)
         frag_pos = 0
         for frag in _fragments(line):
             start = line.find(frag, frag_pos)
@@ -653,65 +628,13 @@ def has_unresolved_hold(region, head_sha=None):
                 start = frag_pos
             frag_pos = start + len(frag)
             for m in HOLD_VERDICT_RE.finditer(frag):
-                before, after = frag[:m.start()], frag[m.end():]
                 abs_start = offset + start + m.start()
                 abs_end = offset + start + m.end()
-                if any(marker in before
-                       for marker in OLD_HEAD_MARKERS):
-                    if any(r.search(after)
-                           for r in HOLD_RESOLUTION_RES):
-                        continue
-                    # A current-head mention counts as a
-                    # resolution only together with a CLEAR
-                    # verdict recorded in the same fragment
-                    # ("現行 head で CLEAR"); the mention alone
-                    # ("現行 head でも未対応") does not.
-                    if any(marker in after
-                           for marker in CURRENT_HEAD_MARKERS) \
-                            and CLEAR_VERDICT_RE.search(after):
-                        continue
-                # A HOLD the section itself supersedes is
-                # history only with explicit evidence tying it
-                # to the superseded round (Dot review of
-                # 610b9c1, P2-1: ordering alone does not prove
-                # supersession — a current, unresolved HOLD
-                # merely followed in the same section by a
-                # complete record, "ローカル側レビュー:
-                # HOLD（必須1件、修正待ち）" above both seats'
-                # CLEARs, is the current state, not history).
-                # The evidence is one of: the HOLD's own line
-                # attributes it to a superseded round, or the
-                # text after it introduces the current head as
-                # the successor head （修正 head / 新 head)
-                # whose complete record follows — together
-                # with that complete record (both seats'
-                # CLEARs and satisfaction) after the HOLD. A
-                # HOLD recorded after the complete record, or
-                # with neither evidence, still vetoes.
-                after_region = region[abs_end:]
-                line_before = line[:start + m.start()]
-                if _complete_record_in(after_region) and (
-                        _hold_has_old_round_attribution(
-                            line_before, head_sha)
-                        or _successor_record_introduced(
-                            after_region, head_sha)):
-                    continue
-                # The HOLD named inside the fix statement itself
-                # ("…はこの HOLD への修正です") is the statement's
-                # object, not a verdict.
                 if any(s <= abs_start < e for s, e in fix_spans) \
                         and _complete_record_in(region):
                     continue
-                # A fix statement exempts only the HOLD it
-                # names: the nearest HOLD verdict recorded
-                # before it, with no other verdict in between
-                # ("…: HOLD (…)。今回の新 head はこの HOLD への
-                # 修正です"). A statement about a different
-                # HOLD does not reach back past that HOLD to
-                # an unrelated one recorded earlier (Dot
-                # review of 610b9c1, P2-1).
-                if _fix_statement_names_hold(region, abs_end) \
-                        and _complete_record_in(region):
+                if head_sha and line_resolved \
+                        and _foreign_head_tokens(frag, head_sha):
                     continue
                 return True
         offset += len(line) + 1
