@@ -225,6 +225,15 @@ class HardExclusion(unittest.TestCase):
             "workspace/custom-connectors/custom.x/auth/refresh.json",
             "workspace/custom-connectors/custom.x/api_token.txt.bak",
             "workspace/custom-connectors/custom.x/client_secret.json.old",
+            # The exact credential-store name is judged after case
+            # normalization and backup-suffix stripping, like the
+            # patterns, and the SQLite sidecars of an auth database hold
+            # the same rows as the database itself.
+            "workspace/custom-connectors/custom.x/AUTH/refresh.json",
+            "workspace/custom-connectors/custom.x/auth.bak/refresh.json",
+            "workspace/custom-connectors/custom.x/auth.db-wal",
+            "workspace/custom-connectors/custom.x/auth.db-shm",
+            "workspace/custom-connectors/custom.x/auth.db-journal",
         ]
         for excluded_path in excluded_paths:
             self.assertTrue(is_hard_excluded(excluded_path), excluded_path)
@@ -1033,6 +1042,45 @@ class BackupAndRestore(unittest.TestCase):
         ) as blocking_file:
             self.assertEqual(blocking_file.read(), "blocking file\n")
 
+    def test_restore_rejects_conflicting_paths_separated_in_sorted_order(self):
+        """A prefix conflict is caught even when another name sorts between."""
+        archive_file_path = os.path.join(
+            self.temporary_directory.name, "conflict-separated.zip"
+        )
+        member_contents = {
+            "memory/a": "file\n",
+            "memory/a-": "separator\n",
+            "memory/a/b": "note\n",
+        }
+        build_custom_archive(
+            archive_file_path,
+            member_contents,
+            [
+                {
+                    "path": member_path,
+                    "sha256": compute_bytes_sha256_hexdigest(
+                        member_content.encode()
+                    ),
+                    "size": len(member_content),
+                }
+                for member_path, member_content in member_contents.items()
+            ],
+        )
+        destination_root_directory = os.path.join(
+            self.temporary_directory.name, "restored"
+        )
+        exit_code, _, _ = run_restore_capturing_output(
+            [
+                "--archive",
+                archive_file_path,
+                "--destination-root",
+                destination_root_directory,
+                "--execute",
+            ]
+        )
+        self.assertEqual(exit_code, 1)
+        self.assertFalse(os.path.exists(destination_root_directory))
+
     def test_restore_withholds_hard_excluded_manifest_path_in_errors(self):
         """A missing hard-excluded manifest entry is never named in errors."""
         archive_file_path = os.path.join(
@@ -1048,6 +1096,37 @@ class BackupAndRestore(unittest.TestCase):
                     "sha256": "0" * 64,
                     "size": 4,
                 },
+            ],
+        )
+        exit_code, _, captured_standard_error = run_restore_capturing_output(
+            [
+                "--archive",
+                archive_file_path,
+                "--destination-root",
+                os.path.join(self.temporary_directory.name, "restored"),
+                "--execute",
+            ]
+        )
+        self.assertEqual(exit_code, 1)
+        self.assertNotIn("api_token", captured_standard_error)
+
+    def test_restore_withholds_unlisted_hard_excluded_member_in_errors(self):
+        """An unlisted hard-excluded member is never named in errors."""
+        archive_file_path = os.path.join(
+            self.temporary_directory.name, "withheld-member.zip"
+        )
+        memory_content = "memory\n"
+        build_custom_archive(
+            archive_file_path,
+            {"MEMORY.md": memory_content, "memory/api_token.txt": "evil"},
+            [
+                {
+                    "path": "MEMORY.md",
+                    "sha256": compute_bytes_sha256_hexdigest(
+                        memory_content.encode()
+                    ),
+                    "size": len(memory_content),
+                }
             ],
         )
         exit_code, _, captured_standard_error = run_restore_capturing_output(

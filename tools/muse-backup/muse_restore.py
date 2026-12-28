@@ -100,9 +100,18 @@ def validate_archive_member_paths(member_names, manifest_entries):
             continue
         append_path_problems(member_name, "archive member")
         if member_name not in manifest_path_set:
-            validation_problems.append(
-                "archive member is missing from the manifest: " + member_name
-            )
+            if is_hard_excluded(member_name):
+                # Same withholding as the path-problem branch above: a
+                # hard-excluded path must not reach a log through a
+                # follow-on error either.
+                validation_problems.append(
+                    "archive member is missing from the manifest "
+                    "(path withheld)"
+                )
+            else:
+                validation_problems.append(
+                    "archive member is missing from the manifest: " + member_name
+                )
     for manifest_path in manifest_path_set:
         # Manifest paths are validated on their own, not only through
         # the member side: an entry naming the reserved manifest member
@@ -124,16 +133,24 @@ def validate_archive_member_paths(member_names, manifest_entries):
     # A stored file and a stored directory cannot share one name space:
     # when one manifest path is a prefix of another, the shorter one
     # would have to be both a file and a directory at restore time.
-    sorted_manifest_paths = sorted(manifest_path_set)
-    for shorter_path, longer_path in zip(
-        sorted_manifest_paths, sorted_manifest_paths[1:]
-    ):
-        if longer_path.startswith(shorter_path + "/"):
-            validation_problems.append(
-                "manifest contains conflicting paths: one path is a prefix "
-                "of another"
-            )
+    # Every component-wise ancestor is looked up in the path set, because
+    # comparing only neighbours in sorted order misses a conflict when an
+    # unrelated name sorts between the two conflicting paths.
+    has_conflicting_paths = False
+    for manifest_path in manifest_path_set:
+        path_components = manifest_path.split("/")
+        for ancestor_component_count in range(1, len(path_components)):
+            ancestor_path = "/".join(path_components[:ancestor_component_count])
+            if ancestor_path in manifest_path_set:
+                has_conflicting_paths = True
+                break
+        if has_conflicting_paths:
             break
+    if has_conflicting_paths:
+        validation_problems.append(
+            "manifest contains conflicting paths: one path is a prefix "
+            "of another"
+        )
     return validation_problems
 
 

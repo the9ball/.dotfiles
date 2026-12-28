@@ -58,7 +58,13 @@ HARD_EXCLUSION_PATTERNS = (
     "auth.toml",
     "auth.yaml",
     "auth.yml",
+    # The ``auth.db`` sidecar files are named explicitly because a SQLite
+    # write-ahead log or journal can hold the same credential rows as the
+    # database itself.
     "auth.db",
+    "auth.db-wal",
+    "auth.db-shm",
+    "auth.db-journal",
     "auth.sqlite",
     "auth.sqlite3",
     ".netrc",
@@ -188,10 +194,6 @@ def component_matches_hard_exclusion(component_name):
         credential-store name, or matches a hard-exclusion pattern,
         including after stripping a backup-copy suffix.
     """
-    if component_name in EXCLUDED_DIRECTORY_NAMES:
-        return True
-    if component_name in EXCLUDED_EXACT_COMPONENT_NAMES:
-        return True
     lowered_component = component_name.lower()
     candidate_names = [lowered_component]
     for backup_copy_suffix in BACKUP_COPY_SUFFIXES:
@@ -201,6 +203,14 @@ def component_matches_hard_exclusion(component_name):
             # ordinary record is not.
             candidate_names.append(lowered_component[: -len(backup_copy_suffix)])
     for candidate_name in candidate_names:
+        # The exact-name checks run on the same normalized candidates as
+        # the pattern checks: a credential-store directory stays excluded
+        # under a different case (``AUTH``) or as a backup copy
+        # (``auth.bak``), not only under its exact spelling.
+        if candidate_name in EXCLUDED_DIRECTORY_NAMES:
+            return True
+        if candidate_name in EXCLUDED_EXACT_COMPONENT_NAMES:
+            return True
         for exclusion_pattern in HARD_EXCLUSION_PATTERNS:
             if fnmatch.fnmatchcase(candidate_name, exclusion_pattern):
                 return True
