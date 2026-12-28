@@ -13,6 +13,7 @@ their paths are never printed or recorded in the manifest.
 import argparse
 import json
 import os
+import stat
 import sys
 import zipfile
 from datetime import datetime, timezone
@@ -56,6 +57,44 @@ def has_symbolic_link_component(source_root_directory, relative_path):
     return False
 
 
+def probe_path_kind(absolute_path):
+    """Classify a path without confusing absence with access failure.
+
+    ``os.path.isdir`` and ``os.path.isfile`` return False both when a
+    path is missing and when its metadata cannot be read at all, for
+    example when a parent directory denies traversal. Collection treats
+    the two differently: a missing optional tree is simply absent, but
+    an existing tree that cannot be reached would silently drop records
+    from the backup, so an access failure aborts the run instead.
+
+    Args:
+        absolute_path: Path to classify.
+
+    Returns:
+        "directory" for a directory, "file" for a regular file, "other"
+        for anything else that exists, and None when the path does not
+        exist.
+
+    Raises:
+        RuntimeError: When the path metadata cannot be read for a
+            reason other than absence. The message names no path, so an
+            inaccessible location is never written to a log.
+    """
+    try:
+        path_stat_result = os.stat(absolute_path)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise RuntimeError(
+            "a path could not be accessed during collection; aborting"
+        ) from None
+    if stat.S_ISDIR(path_stat_result.st_mode):
+        return "directory"
+    if stat.S_ISREG(path_stat_result.st_mode):
+        return "file"
+    return "other"
+
+
 def collect_candidate_relative_paths(source_root_directory, extra_source_paths):
     """Collect the in-scope relative paths under a source root directory.
 
@@ -70,11 +109,12 @@ def collect_candidate_relative_paths(source_root_directory, extra_source_paths):
         symbolic links. Skipped paths themselves are never returned.
 
     Raises:
-        RuntimeError: When the source root is not a directory, or when a
-            directory cannot be enumerated during the walk, so the run
-            fails instead of silently producing a partial backup.
+        RuntimeError: When the source root is not a directory, when a
+            directory cannot be enumerated during the walk, or when a
+            path's metadata cannot be read at all, so the run fails
+            instead of silently producing a partial backup.
     """
-    if not os.path.isdir(source_root_directory):
+    if probe_path_kind(source_root_directory) != "directory":
         raise RuntimeError("source root is not a directory; aborting")
     collected_relative_paths = set()
     skipped_file_count = 0
@@ -113,7 +153,7 @@ def collect_candidate_relative_paths(source_root_directory, extra_source_paths):
             skipped_file_count += 1
             return
         absolute_tree_root = os.path.join(source_root_directory, relative_tree_prefix)
-        if not os.path.isdir(absolute_tree_root):
+        if probe_path_kind(absolute_tree_root) != "directory":
             return
         if has_symbolic_link_component(source_root_directory, relative_tree_prefix):
             # os.walk follows a symbolic link given as its root, unlike
@@ -153,22 +193,32 @@ def collect_candidate_relative_paths(source_root_directory, extra_source_paths):
         absolute_standing_file_path = os.path.join(
             source_root_directory, standing_file_name
         )
-        if os.path.isfile(absolute_standing_file_path):
+        if probe_path_kind(absolute_standing_file_path) == "file":
             consider_file(absolute_standing_file_path, standing_file_name)
 
     for tree_prefix in INCLUDED_TREE_PREFIXES:
         walk_tree(tree_prefix)
 
     goals_directory = os.path.join(source_root_directory, "workspace", "goals")
-    if os.path.isdir(goals_directory) and has_symbolic_link_component(
+    goals_directory_kind = probe_path_kind(goals_directory)
+    if goals_directory_kind == "directory" and has_symbolic_link_component(
         source_root_directory, "workspace/goals"
     ):
         # Listing a linked goals directory would enumerate the link
         # target, so the whole goals section is skipped up front; the
         # per-goal check below covers a linked individual goal directory.
         skipped_file_count += 1
-    elif os.path.isdir(goals_directory):
-        for goal_directory_name in sorted(os.listdir(goals_directory)):
+    elif goals_directory_kind == "directory":
+        try:
+            goal_directory_names = sorted(os.listdir(goals_directory))
+        except OSError:
+            # The directory exists but cannot be listed; failing with a
+            # path-free message matches the walk's enumeration failure.
+            raise RuntimeError(
+                "a directory could not be enumerated during collection; "
+                "aborting"
+            ) from None
+        for goal_directory_name in goal_directory_names:
             goal_directory_relative_path = "workspace/goals/" + goal_directory_name
             if has_symbolic_link_component(
                 source_root_directory, goal_directory_relative_path
@@ -181,7 +231,7 @@ def collect_candidate_relative_paths(source_root_directory, extra_source_paths):
             absolute_goal_file_path = os.path.join(
                 goals_directory, goal_directory_name, "GOAL.md"
             )
-            if os.path.isfile(absolute_goal_file_path):
+            if probe_path_kind(absolute_goal_file_path) == "file":
                 consider_file(absolute_goal_file_path, goal_file_relative_path)
 
     for extra_source_path in extra_source_paths:
@@ -195,9 +245,10 @@ def collect_candidate_relative_paths(source_root_directory, extra_source_paths):
             skipped_file_count += 1
             continue
         absolute_extra_path = os.path.join(source_root_directory, normalized_extra_path)
-        if os.path.isfile(absolute_extra_path):
+        extra_path_kind = probe_path_kind(absolute_extra_path)
+        if extra_path_kind == "file":
             consider_file(absolute_extra_path, normalized_extra_path)
-        elif os.path.isdir(absolute_extra_path):
+        elif extra_path_kind == "directory":
             walk_tree(normalized_extra_path)
         else:
             print(
@@ -293,16 +344,21 @@ def verify_written_archive_contents(archive_file_path, manifest_entries):
         raise
 
 
-def write_text_file_exclusively(file_path, text_content):
+def write_text_file_exclusively(file_path, text_content, created_output_paths):
     """Write a new text file with owner-only permissions, or fail.
 
     The file is created with ``O_EXCL`` and mode 0600: an existing file
     is never overwritten, and the backup outputs (which name every
-    collected record) are not readable by other local users.
+    collected record) are not readable by other local users. The path
+    is recorded in ``created_output_paths`` as soon as the file exists,
+    so a failure while writing or closing it still leaves the partial
+    file tracked for the caller's cleanup.
 
     Args:
         file_path: Path of the file to create.
         text_content: Text to write into the new file.
+        created_output_paths: List collecting the paths one backup run
+            created, appended to here immediately after creation.
 
     Raises:
         FileExistsError: When the path already exists.
@@ -310,6 +366,7 @@ def write_text_file_exclusively(file_path, text_content):
     file_descriptor = os.open(
         file_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
     )
+    created_output_paths.append(file_path)
     with os.fdopen(file_descriptor, "w", encoding="utf-8") as output_file:
         output_file.write(text_content)
 
@@ -405,16 +462,17 @@ def write_backup_archive(
         verify_written_archive_contents(archive_file_path, manifest_entries)
         external_manifest_path = archive_file_path + ".manifest.json"
         write_text_file_exclusively(
-            external_manifest_path, manifest_json_text + "\n"
+            external_manifest_path,
+            manifest_json_text + "\n",
+            created_output_paths,
         )
-        created_output_paths.append(external_manifest_path)
         archive_sha256_hexdigest = compute_sha256_hexdigest(archive_file_path)
         archive_hash_file_path = archive_file_path + ".sha256"
         write_text_file_exclusively(
             archive_hash_file_path,
             archive_sha256_hexdigest + "  " + archive_file_name + "\n",
+            created_output_paths,
         )
-        created_output_paths.append(archive_hash_file_path)
     except FileExistsError:
         # A sidecar name was taken even though the archive name was
         # free (for example by a leftover from an interrupted run);

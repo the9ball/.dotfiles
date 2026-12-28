@@ -1244,6 +1244,62 @@ class BackupAndRestore(unittest.TestCase):
         # The failure message must not name the unreadable directory.
         self.assertNotIn("locked", captured_standard_error)
 
+    def test_inaccessible_tree_root_fails_the_backup_run(self):
+        """A tree that cannot even be probed fails the whole run."""
+        workspace_directory_path = os.path.join(
+            self.source_root_directory, "workspace"
+        )
+        real_stat = os.stat
+
+        def failing_stat(path_argument, *args, **kwargs):
+            """Raise PermissionError for anything under workspace.
+
+            Simulates a workspace directory that denies traversal, so
+            the trees below it cannot be probed at all, in a way that
+            also works when the test runs with privileges that ignore
+            permission bits.
+            """
+            if isinstance(path_argument, (str, os.PathLike)) and os.fspath(
+                path_argument
+            ).startswith(workspace_directory_path):
+                raise PermissionError("simulated inaccessible workspace")
+            return real_stat(path_argument, *args, **kwargs)
+
+        with mock.patch.object(os, "stat", failing_stat):
+            exit_code, _, captured_standard_error = run_backup_capturing_output(
+                ["--source-root", self.source_root_directory]
+            )
+        self.assertEqual(exit_code, 1)
+        # The failure message must not name the inaccessible tree.
+        self.assertNotIn("workspace", captured_standard_error)
+
+    def test_inaccessible_goal_file_fails_the_backup_run(self):
+        """A GOAL.md that cannot be probed fails the whole run."""
+        goal_file_path = os.path.join(
+            self.source_root_directory,
+            "workspace",
+            "goals",
+            "example",
+            "GOAL.md",
+        )
+        real_stat = os.stat
+
+        def failing_stat(path_argument, *args, **kwargs):
+            """Raise PermissionError for the goal file only."""
+            if isinstance(path_argument, (str, os.PathLike)) and (
+                os.fspath(path_argument) == goal_file_path
+            ):
+                raise PermissionError("simulated inaccessible goal file")
+            return real_stat(path_argument, *args, **kwargs)
+
+        with mock.patch.object(os, "stat", failing_stat):
+            exit_code, _, captured_standard_error = run_backup_capturing_output(
+                ["--source-root", self.source_root_directory]
+            )
+        self.assertEqual(exit_code, 1)
+        # The failure message must not name the inaccessible file.
+        self.assertNotIn("GOAL", captured_standard_error)
+
     def test_permission_bits_round_trip(self):
         """Restored files keep the permission bits they were backed up with."""
         executable_path = write_dummy_file(
@@ -1385,6 +1441,39 @@ class BackupAndRestore(unittest.TestCase):
             muse_backup, "is_hard_excluded", write_time_is_hard_excluded
         ):
             with self.assertRaises(RuntimeError):
+                muse_backup.write_backup_archive(
+                    self.source_root_directory,
+                    collected_paths,
+                    manifest_entries,
+                    output_directory,
+                )
+        self.assertEqual(os.listdir(output_directory), [])
+
+    def test_sidecar_write_failure_leaves_no_output(self):
+        """A failure while writing a sidecar removes the partial file."""
+        collected_paths, _ = muse_backup.collect_candidate_relative_paths(
+            self.source_root_directory, []
+        )
+        manifest_entries = muse_backup.build_manifest_entries(
+            self.source_root_directory, collected_paths
+        )
+        real_fdopen = os.fdopen
+
+        def failing_fdopen(file_descriptor, mode="r", *args, **kwargs):
+            """Fail text-mode opens, as a sidecar write failure would.
+
+            The sidecar file already exists when this is called because
+            it was created exclusively just before, so raising here
+            simulates a failure after creation.
+            """
+            if mode == "w":
+                os.close(file_descriptor)
+                raise OSError("simulated sidecar write failure")
+            return real_fdopen(file_descriptor, mode, *args, **kwargs)
+
+        output_directory = os.path.join(self.temporary_directory.name, "output")
+        with mock.patch.object(os, "fdopen", failing_fdopen):
+            with self.assertRaises(OSError):
                 muse_backup.write_backup_archive(
                     self.source_root_directory,
                     collected_paths,
