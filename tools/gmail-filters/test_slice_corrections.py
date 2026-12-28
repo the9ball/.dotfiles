@@ -14,6 +14,7 @@ import sync_engine
 import sync_filters
 from safe_io import InputError
 from test_sync_engine import FakeConnection, MemoryStore, OLD, candidate
+from test_sync_filters import isolated_sync_inputs
 
 
 class SliceCorrections(unittest.TestCase):
@@ -61,7 +62,7 @@ class SliceCorrections(unittest.TestCase):
                 planned = candidate(connection)
                 planned['status'] = status
                 self.assertTrue(planned['operations'])
-                with patch.object(sync_filters, 'locked', return_value=nullcontext()), patch.object(
+                with isolated_sync_inputs(), patch.object(sync_filters, 'locked', return_value=nullcontext()), patch.object(
                         sync_filters, 'authorized', return_value=nullcontext(connection)), patch.object(
                         sync_filters, 'Store', return_value=store), patch.object(
                         store, 'read', return_value=None, create=True), patch.object(
@@ -71,7 +72,7 @@ class SliceCorrections(unittest.TestCase):
                         sync_filters, 'publish_outputs'), patch.object(
                         sync_filters, 'apply_plan', side_effect=result if isinstance(result, Exception) else None,
                         return_value=result) as apply, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                    self.assertEqual(sync_filters.main(['apply', '--domain', 'example.com',
+                    self.assertEqual(sync_filters.main(['apply', '--stdin', '--domain', 'example.com',
                         '--client-secret', 'client.json', '--report', 'report.txt',
                         '--confirm', planned['confirmation']]), expected)
                 apply.assert_called_once()

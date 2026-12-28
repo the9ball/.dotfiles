@@ -1,6 +1,6 @@
 """CLI privacy checks runnable with the standard library on Windows."""
 
-from contextlib import nullcontext, redirect_stderr, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
 import io
 import os
 from pathlib import Path
@@ -9,8 +9,22 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import sync_filters
-from sync_filters import main
 from test_sync_engine import FakeConnection, MemoryStore, OLD, NEW
+
+
+@contextmanager
+def isolated_sync_inputs():
+    """Use empty settings and fail any unexpected attempt to invoke Bitwarden."""
+    with patch.object(sync_filters, 'read_settings', return_value={}), patch.object(
+            sync_filters, 'synchronized_items', side_effect=AssertionError('unexpected Bitwarden')) as synchronize:
+        yield
+        synchronize.assert_not_called()
+
+
+def main(arguments):
+    """Run the CLI without consulting working-directory settings or Bitwarden."""
+    with isolated_sync_inputs():
+        return sync_filters.main(arguments)
 
 
 class CommandTests(unittest.TestCase):
@@ -34,7 +48,7 @@ class CommandTests(unittest.TestCase):
         """Replace unexpected runtime exception values with a fixed public error."""
         output, error = io.StringIO(), io.StringIO()
         with patch.object(sync_filters, 'normalize_domain', side_effect=RuntimeError('secret@example.com')), redirect_stdout(output), redirect_stderr(error):
-            result = main(['plan', '--domain', 'example.com', '--client-secret', 'client.json', '--report', 'report.txt'])
+            result = main(['plan', '--stdin', '--domain', 'example.com', '--client-secret', 'client.json', '--report', 'report.txt'])
         self.assertEqual(result, 2)
         self.assertEqual(error.getvalue(), 'INTERNAL_ERROR\n')
         self.assertEqual(output.getvalue(), '')
@@ -58,7 +72,7 @@ class CommandTests(unittest.TestCase):
                 sync_filters, 'Store', return_value=store), patch.object(store, 'read', return_value=None, create=True), patch.object(
                 sync_filters, 'read_stream_bounded', return_value=b'[]'), patch.object(
                 sync_filters, 'publish_outputs') as publish, redirect_stdout(output), redirect_stderr(error):
-            result = main(['plan', '--domain', 'example.com', '--client-secret', 'client.json', '--report', 'report-01.txt'])
+            result = main(['plan', '--stdin', '--domain', 'example.com', '--client-secret', 'client.json', '--report', 'report-01.txt'])
         self.assertEqual(result, 0)
         self.assertEqual(publish.call_count, 1)
         for private in ('owner@example.com', 'Invented', 'a@example.com', 'client.json'):
@@ -77,7 +91,7 @@ class CommandTests(unittest.TestCase):
                 sync_filters, 'read_stream_bounded', return_value=b'[]'), patch.object(
                 sync_filters, 'publish_outputs') as publish, patch.object(
                 connection, 'get_filter', return_value=NEW) as get_filter, redirect_stdout(output), redirect_stderr(error):
-            self.assertEqual(main(['plan', '--domain', 'example.com', '--client-secret', 'client.json', '--report', 'report-02.txt']), 1)
+            self.assertEqual(main(['plan', '--stdin', '--domain', 'example.com', '--client-secret', 'client.json', '--report', 'report-02.txt']), 1)
         get_filter.assert_called_once_with('new')
         report = sync_filters.parse_json(publish.call_args.args[0][0][1])
         self.assertEqual(report['plan']['operations'][0]['kind'], 'delete_old')
@@ -132,7 +146,7 @@ class CacheCommandTests(unittest.TestCase):
                             sync_filters, 'read_stream_bounded', return_value=b'[]'), patch.object(
                             sync_filters, 'authorized', side_effect=AssertionError('authorization reached')) as authorize, patch.object(
                             sync_filters, 'publish_outputs') as publish, redirect_stdout(output), redirect_stderr(error):
-                        result = main(['plan', '--domain', 'example.com', '--client-secret', 'client.json',
+                        result = main(['plan', '--stdin', '--domain', 'example.com', '--client-secret', 'client.json',
                                        '--report', 'report.txt', '--token-cache', cache_name])
                     self.assertEqual(result, 2)
                     self.assertEqual(error.getvalue(), 'UNSAFE_TOKEN_CACHE\n')

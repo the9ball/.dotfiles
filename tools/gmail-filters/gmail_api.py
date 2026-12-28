@@ -1,6 +1,6 @@
 """Ephemeral OAuth and REST transport with value-free public errors."""
 
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, redirect_stdout, suppress
 from datetime import datetime, timedelta, timezone
 import json
 import secrets
@@ -11,6 +11,7 @@ import sys
 from urllib.parse import quote
 
 from safe_io import InputError, parse_json, require_supported_filesystem
+from sync_settings import SETTINGS_NAME
 
 SCOPES = ['https://www.googleapis.com/auth/gmail.settings.basic',
           'https://www.googleapis.com/auth/gmail.labels']
@@ -87,7 +88,7 @@ def token_cache(path, forbidden=()):
         require_supported_filesystem(directory)
         reserved = ['gmail-filters-journal.json', 'gmail-filters.lock', *forbidden]
         if (information.st_dev, information.st_ino) == (os.stat('.').st_dev, os.stat('.').st_ino):
-            if name.startswith(('gmail-filters-backup-', 'gmail-filters-journal-', '.')):
+            if name == SETTINGS_NAME or name.startswith(('gmail-filters-backup-', 'gmail-filters-journal-', '.')):
                 raise InputError('UNSAFE_TOKEN_CACHE')
         existing = None
         try:
@@ -99,6 +100,11 @@ def token_cache(path, forbidden=()):
                 existing = os.fstat(stream.fileno())
                 if not stat.S_ISREG(existing.st_mode) or existing.st_uid != os.geteuid() or existing.st_mode & 0o077:
                     raise InputError('UNSAFE_TOKEN_CACHE')
+                with suppress(FileNotFoundError):
+                    settings = os.lstat(SETTINGS_NAME)
+                    if (stat.S_ISREG(settings.st_mode)
+                            and (existing.st_dev, existing.st_ino) == (settings.st_dev, settings.st_ino)):
+                        raise InputError('UNSAFE_TOKEN_CACHE')
                 data = stream.read(65537)
                 if len(data) > 65536:
                     raise InputError('INVALID_TOKEN_CACHE')
