@@ -26,7 +26,7 @@ cron 定義がファイルとして存在しない環境では、その分はバ
 - 名前が `.env`、`.env.*`、`*.pem`、`*.key`、`*.p12`、`*.pfx`、`*.keystore`、`*.crt`、`*.cer` に当たるもの
 - 名前に `secret`、`token`、`credential`、`password`、`passwd`、`cookie`、`session`、`state` を含むもの
 - 名前に `api_key`、`apikey`、`api-key`、`access_key`、`access-key`、`private_key`、`private-key`、`oauth`、`jwt`、`service_account`、`service-account`、`serviceaccount`、`adminsdk` を含むもの
-- `auth.json`、`auth.toml`、`auth.yaml`、`auth.yml`、`auth.db`（SQLite のサイドカー `auth.db-wal`、`auth.db-shm`、`auth.db-journal` を含む）、`auth.sqlite`、`auth.sqlite3`、`key.json`、`.netrc`、`.npmrc`、`.envrc` の認証情報ファイル名に当たるもの
+- `auth.json`、`auth.toml`、`auth.yaml`、`auth.yml`、`auth.db`、`auth.sqlite`、`auth.sqlite3`（いずれも SQLite のサイドカー `-wal`、`-shm`、`-journal` を含む）、`key.json`、`.netrc`、`.npmrc`、`.envrc` の認証情報ファイル名に当たるもの
 - `auth` という名前のディレクトリ配下（認証情報ストアとして使われる正確名のディレクトリ。大文字小文字の違いや、`auth.bak` のようなバックアップコピーの形でも同様に扱う）
 - 排除対象ファイルのバックアップコピー（`.bak`、`.old`、`.orig`、`.save`、`~` を付けたもの。たとえば `auth.json.bak`。通常の記録のコピー、たとえば `notes.md.bak` は対象のまま）
 - `*.lock`、`.write-lock`、`context.json`、`id_rsa*` などの SSH 鍵名、`*.pyc`、`*.pyo`

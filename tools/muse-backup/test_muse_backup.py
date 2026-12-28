@@ -238,6 +238,17 @@ class HardExclusion(unittest.TestCase):
         for excluded_path in excluded_paths:
             self.assertTrue(is_hard_excluded(excluded_path), excluded_path)
 
+    def test_sqlite_sidecars_are_excluded_for_every_auth_database_name(self):
+        """Every SQLite sidecar of every auth database name is excluded."""
+        auth_database_names = ("auth.db", "auth.sqlite", "auth.sqlite3")
+        sqlite_sidecar_suffixes = ("-wal", "-shm", "-journal")
+        for auth_database_name in auth_database_names:
+            database_path = "workspace/custom-connectors/custom.x/" + auth_database_name
+            self.assertTrue(is_hard_excluded(database_path), database_path)
+            for sqlite_sidecar_suffix in sqlite_sidecar_suffixes:
+                sidecar_path = database_path + sqlite_sidecar_suffix
+                self.assertTrue(is_hard_excluded(sidecar_path), sidecar_path)
+
 
 class CanonicalRelativePath(unittest.TestCase):
     """Only canonical relative paths pass the shared path validation."""

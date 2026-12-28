@@ -58,15 +58,22 @@ HARD_EXCLUSION_PATTERNS = (
     "auth.toml",
     "auth.yaml",
     "auth.yml",
-    # The ``auth.db`` sidecar files are named explicitly because a SQLite
-    # write-ahead log or journal can hold the same credential rows as the
-    # database itself.
+    # The sidecar files of every credential database name above are
+    # named explicitly as well, because a SQLite write-ahead log or
+    # journal can hold the same credential rows as the database itself.
+    # The three suffixes apply uniformly to all three database names.
     "auth.db",
     "auth.db-wal",
     "auth.db-shm",
     "auth.db-journal",
     "auth.sqlite",
+    "auth.sqlite-wal",
+    "auth.sqlite-shm",
+    "auth.sqlite-journal",
     "auth.sqlite3",
+    "auth.sqlite3-wal",
+    "auth.sqlite3-shm",
+    "auth.sqlite3-journal",
     ".netrc",
     ".npmrc",
     ".envrc",
