@@ -6,21 +6,32 @@ destination root, first evacuating any existing file it would overwrite
 into ``.muse-backup-evacuated/<timestamp>/`` under the destination root,
 and finally verifies every restored file against the manifest.
 
-Validation is fail-closed for the whole archive: an absolute path, a
-path containing ``..``, a hard-excluded path, a path outside the backup
-scope, or a member missing from the manifest rejects the entire archive
-before anything is written. A symbolic link anywhere along a
+Validation is fail-closed for the whole archive: a non-canonical path
+(an absolute path, a ``..`` or ``.`` component, a backslash, a drive
+prefix), a hard-excluded path, a path outside the backup scope, the
+reserved manifest member listed as a regular file, or a member missing
+from the manifest rejects the entire archive before anything is
+written. Every member's size and SHA-256 are also verified against the
+manifest before anything is written, in dry-run and execute mode
+alike, so a damaged archive cannot overwrite current files and only
+then turn out to be broken. A symbolic link anywhere along a
 destination path likewise rejects the restore, so restored content can
 never be written through a link to somewhere outside the destination.
 The same link check covers the evacuation paths, so an overwritten
 file's preserved copy cannot be written outside the destination either.
+Existing destination files that are not ordinary single-link files are
+rejected, and each file is replaced through a verified temporary file
+in the same directory, so a restore never modifies an existing inode
+in place or leaves a truncated file behind.
 """
 
 import argparse
 import json
 import os
 import shutil
+import stat
 import sys
+import tempfile
 import zipfile
 from datetime import datetime, timezone
 
@@ -29,6 +40,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from backup_common import (  # noqa: E402
     MANIFEST_FILE_NAME,
     compute_sha256_hexdigest,
+    compute_stream_sha256_hexdigest_and_size,
+    find_canonical_relative_path_problems,
     is_allowed_archive_path,
     is_hard_excluded,
 )
@@ -52,31 +65,51 @@ def validate_archive_member_paths(member_names, manifest_entries):
     if len(manifest_paths) != len(set(manifest_paths)):
         validation_problems.append("manifest contains duplicate paths")
     manifest_path_set = set(manifest_paths)
+    member_name_set = set(member_names)
+    if len(member_names) != len(member_name_set):
+        validation_problems.append("archive contains duplicate members")
+
+    def append_path_problems(path_to_check, subject_description):
+        """Append the safety problems of one member or manifest path.
+
+        The canonical-form problems are reported without the path
+        itself, and hard-excluded paths are never echoed, so a rejected
+        path cannot reach a log through an error message.
+        """
+        canonical_problems = find_canonical_relative_path_problems(path_to_check)
+        for canonical_problem in canonical_problems:
+            validation_problems.append(
+                subject_description + " is not a canonical relative path: "
+                + canonical_problem
+            )
+        if canonical_problems:
+            return
+        if is_hard_excluded(path_to_check):
+            validation_problems.append(
+                subject_description + " is a hard-excluded path (path withheld)"
+            )
+            return
+        if not is_allowed_archive_path(path_to_check):
+            validation_problems.append(
+                subject_description + " is outside the backup scope: "
+                + path_to_check
+            )
+
     for member_name in member_names:
         if member_name == MANIFEST_FILE_NAME:
             continue
-        if member_name.startswith("/") or member_name.startswith("\\"):
-            validation_problems.append("archive contains an absolute path")
-            continue
-        if ".." in member_name.split("/"):
-            validation_problems.append("archive contains a parent-directory reference")
-            continue
-        if is_hard_excluded(member_name):
-            validation_problems.append(
-                "archive contains a hard-excluded path (path withheld)"
-            )
-            continue
-        if not is_allowed_archive_path(member_name):
-            validation_problems.append(
-                "archive contains an out-of-scope path: " + member_name
-            )
-            continue
+        append_path_problems(member_name, "archive member")
         if member_name not in manifest_path_set:
             validation_problems.append(
                 "archive member is missing from the manifest: " + member_name
             )
     for manifest_path in manifest_path_set:
-        if manifest_path not in member_names:
+        # Manifest paths are validated on their own, not only through
+        # the member side: an entry naming the reserved manifest member
+        # or a non-canonical path must be rejected even though the
+        # member-side loop skips the control member itself.
+        append_path_problems(manifest_path, "manifest entry")
+        if manifest_path not in member_name_set:
             if is_hard_excluded(manifest_path):
                 # Same withholding as the member-side branch above: a
                 # hard-excluded path must not reach a log through the
@@ -88,6 +121,19 @@ def validate_archive_member_paths(member_names, manifest_entries):
                 validation_problems.append(
                     "manifest entry is missing from the archive: " + manifest_path
                 )
+    # A stored file and a stored directory cannot share one name space:
+    # when one manifest path is a prefix of another, the shorter one
+    # would have to be both a file and a directory at restore time.
+    sorted_manifest_paths = sorted(manifest_path_set)
+    for shorter_path, longer_path in zip(
+        sorted_manifest_paths, sorted_manifest_paths[1:]
+    ):
+        if longer_path.startswith(shorter_path + "/"):
+            validation_problems.append(
+                "manifest contains conflicting paths: one path is a prefix "
+                "of another"
+            )
+            break
     return validation_problems
 
 
@@ -116,7 +162,70 @@ def load_manifest_entries(backup_archive):
             manifest_entry.get(field_name) for field_name in ("path", "sha256")
         ):
             raise ValueError("manifest contains a malformed entry")
+        sha256_hexdigest = manifest_entry["sha256"]
+        if (
+            not isinstance(manifest_entry["path"], str)
+            or not isinstance(sha256_hexdigest, str)
+            or len(sha256_hexdigest) != 64
+            or any(
+                hexdigit_character not in "0123456789abcdefABCDEF"
+                for hexdigit_character in sha256_hexdigest
+            )
+        ):
+            raise ValueError("manifest contains a malformed entry")
+        manifest_entry_size = manifest_entry.get("size")
+        if manifest_entry_size is not None and (
+            not isinstance(manifest_entry_size, int)
+            or isinstance(manifest_entry_size, bool)
+            or manifest_entry_size < 0
+        ):
+            raise ValueError("manifest contains a malformed entry")
     return manifest_entries
+
+
+def verify_archive_member_contents(backup_archive, manifest_entries):
+    """Verify every member's stored bytes against the manifest.
+
+    This runs before anything is written, in dry-run and execute mode
+    alike: a wrong size, a wrong digest, or an unreadable member (for
+    example a damaged archive failing its CRC check) rejects the whole
+    archive while the destination is still untouched.
+
+    Args:
+        backup_archive: An open ``zipfile.ZipFile`` for reading.
+        manifest_entries: Manifest entries parsed from the archive.
+
+    Returns:
+        A list of human-readable problems; empty when every member's
+        size and SHA-256 digest match its manifest entry.
+    """
+    content_problems = []
+    for manifest_entry in manifest_entries:
+        relative_path = manifest_entry["path"]
+        try:
+            with backup_archive.open(relative_path) as member_stream:
+                (
+                    actual_hexdigest,
+                    actual_size,
+                ) = compute_stream_sha256_hexdigest_and_size(member_stream)
+        except (zipfile.BadZipFile, RuntimeError, OSError):
+            content_problems.append(
+                "archive member cannot be read intact: " + relative_path
+            )
+            continue
+        expected_size = manifest_entry.get("size")
+        if expected_size is not None and actual_size != expected_size:
+            content_problems.append(
+                "archive member size does not match the manifest: "
+                + relative_path
+            )
+            continue
+        if actual_hexdigest != manifest_entry["sha256"].lower():
+            content_problems.append(
+                "archive member hash does not match the manifest: "
+                + relative_path
+            )
+    return content_problems
 
 
 def verify_archive_hash_sidecar(archive_file_path):
@@ -220,6 +329,109 @@ def find_evacuation_symbolic_link_problems(
     return symbolic_link_problems
 
 
+def find_destination_path_problems(destination_root_directory, manifest_entries):
+    """Find unusable destination paths before a restore writes anything.
+
+    A destination that already holds something the restore cannot safely
+    replace — a directory, a non-regular file, or a regular file with
+    additional hard links, whose in-place rewrite would also change the
+    other linked file — rejects the restore. The same applies when an
+    existing parent component of a destination path is not a directory,
+    because the file could not be placed under it at all.
+
+    Args:
+        destination_root_directory: Directory the restore writes under.
+        manifest_entries: Manifest entries whose paths would be written.
+
+    Returns:
+        A list of human-readable problems; empty when every destination
+        path is absent or holds an ordinary single-link regular file.
+    """
+    destination_path_problems = []
+    for manifest_entry in manifest_entries:
+        relative_path = manifest_entry["path"]
+        destination_file_path = os.path.join(
+            destination_root_directory, relative_path
+        )
+        parent_path = destination_root_directory
+        parent_conflict_found = False
+        # Each existing parent component must be a directory; a regular
+        # file in the middle of the path makes the destination unusable
+        # no matter what the final component holds.
+        for path_component in relative_path.split("/")[:-1]:
+            parent_path = os.path.join(parent_path, path_component)
+            if os.path.lexists(parent_path) and not os.path.isdir(parent_path):
+                destination_path_problems.append(
+                    "destination parent is not a directory: " + relative_path
+                )
+                parent_conflict_found = True
+                break
+        if parent_conflict_found:
+            continue
+        if not os.path.lexists(destination_file_path):
+            continue
+        destination_file_stat = os.lstat(destination_file_path)
+        if not stat.S_ISREG(destination_file_stat.st_mode):
+            destination_path_problems.append(
+                "destination is not a regular file: " + relative_path
+            )
+        elif destination_file_stat.st_nlink > 1:
+            destination_path_problems.append(
+                "destination file has additional hard links: " + relative_path
+            )
+    return destination_path_problems
+
+
+def write_restored_file(
+    backup_archive, relative_path, destination_file_path, manifest_entry
+):
+    """Write one archived file onto its destination path via a temp file.
+
+    The member is streamed into a temporary file in the destination's
+    own directory, verified there against the manifest, and only then
+    moved over the destination with ``os.replace``. Until the replace,
+    the existing destination file is untouched, so a read failure or a
+    content mismatch can never truncate or corrupt the current file,
+    and the replace itself never modifies an existing inode in place.
+
+    Args:
+        backup_archive: An open ``zipfile.ZipFile`` for reading.
+        relative_path: Archive member name to write.
+        destination_file_path: Final path the member is written to.
+        manifest_entry: Manifest entry the written bytes must match.
+
+    Raises:
+        RuntimeError: When the member cannot be read intact or the
+            temporary file does not match the manifest entry.
+    """
+    destination_directory = os.path.dirname(destination_file_path)
+    os.makedirs(destination_directory, exist_ok=True)
+    temporary_file_descriptor, temporary_file_path = tempfile.mkstemp(
+        dir=destination_directory, prefix=".muse-restore-", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(temporary_file_descriptor, "wb") as temporary_file:
+            with backup_archive.open(relative_path) as member_stream:
+                shutil.copyfileobj(member_stream, temporary_file)
+        temporary_hexdigest = compute_sha256_hexdigest(temporary_file_path)
+        expected_size = manifest_entry.get("size")
+        if (
+            expected_size is not None
+            and os.path.getsize(temporary_file_path) != expected_size
+        ) or temporary_hexdigest != manifest_entry["sha256"].lower():
+            raise RuntimeError(
+                "restored content does not match the manifest: " + relative_path
+            )
+        os.replace(temporary_file_path, destination_file_path)
+    except BaseException:
+        # The temporary file is this run's own creation at an exact
+        # recorded path; removing it on failure leaves no partial file
+        # behind at the destination.
+        if os.path.exists(temporary_file_path):
+            os.unlink(temporary_file_path)
+        raise
+
+
 def restore_archive(archive_file_path, destination_root_directory):
     """Restore every manifest file from an archive under a destination root.
 
@@ -235,19 +447,33 @@ def restore_archive(archive_file_path, destination_root_directory):
 
     Raises:
         RuntimeError: When any component of a destination path or an
-            evacuation path is a symbolic link, so nothing is written
-            through the link.
+            evacuation path is a symbolic link, when a member's stored
+            bytes do not match the manifest, or when a destination path
+            is unusable, so nothing is written at all.
     """
     timestamp_text = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     evacuation_directory = None
     restored_file_count = 0
     with zipfile.ZipFile(archive_file_path) as backup_archive:
         manifest_entries = load_manifest_entries(backup_archive)
+        # Every member is verified against the manifest before anything
+        # is written, so a damaged archive fails here instead of after
+        # some files have already been replaced.
+        content_problems = verify_archive_member_contents(
+            backup_archive, manifest_entries
+        )
+        if content_problems:
+            raise RuntimeError("; ".join(content_problems))
         symbolic_link_problems = find_destination_symbolic_link_problems(
             destination_root_directory, manifest_entries
         )
         if symbolic_link_problems:
             raise RuntimeError("; ".join(symbolic_link_problems))
+        destination_path_problems = find_destination_path_problems(
+            destination_root_directory, manifest_entries
+        )
+        if destination_path_problems:
+            raise RuntimeError("; ".join(destination_path_problems))
         # Evacuation paths are checked before anything is written, with
         # the same fail-closed rule as the destination paths themselves.
         evacuation_relative_paths = [
@@ -279,9 +505,17 @@ def restore_archive(archive_file_path, destination_root_directory):
                 )
                 os.makedirs(os.path.dirname(evacuated_file_path), exist_ok=True)
                 shutil.copy2(destination_file_path, evacuated_file_path)
-            os.makedirs(os.path.dirname(destination_file_path), exist_ok=True)
-            with open(destination_file_path, "wb") as destination_file:
-                destination_file.write(backup_archive.read(relative_path))
+            try:
+                write_restored_file(
+                    backup_archive,
+                    relative_path,
+                    destination_file_path,
+                    manifest_entry,
+                )
+            except (zipfile.BadZipFile, OSError) as write_error:
+                raise RuntimeError(
+                    "failed to write restored file: " + relative_path
+                ) from write_error
             restored_file_count += 1
     verification_problems = []
     for manifest_entry in manifest_entries:
@@ -300,7 +534,7 @@ def restore_archive(archive_file_path, destination_root_directory):
             )
             continue
         actual_hexdigest = compute_sha256_hexdigest(restored_file_path)
-        if actual_hexdigest != manifest_entry["sha256"]:
+        if actual_hexdigest != manifest_entry["sha256"].lower():
             verification_problems.append(
                 "hash mismatch after restore: " + manifest_entry["path"]
             )
@@ -358,10 +592,19 @@ def main(argument_list=None):
                 for member_name in backup_archive.namelist()
                 if not member_name.endswith("/")
             ]
-    except (ValueError, zipfile.BadZipFile) as archive_error:
+            validation_problems = validate_archive_member_paths(
+                member_names, manifest_entries
+            )
+            if not validation_problems:
+                # Content verification belongs to validation, not to
+                # the write phase: a damaged archive must fail here,
+                # in dry-run mode too, before any file is replaced.
+                validation_problems = verify_archive_member_contents(
+                    backup_archive, manifest_entries
+                )
+    except (ValueError, zipfile.BadZipFile, RuntimeError, OSError) as archive_error:
         print("error: " + str(archive_error), file=sys.stderr)
         return 1
-    validation_problems = validate_archive_member_paths(member_names, manifest_entries)
     if validation_problems:
         for validation_problem in validation_problems:
             print("error: " + validation_problem, file=sys.stderr)
@@ -377,8 +620,8 @@ def main(argument_list=None):
         restored_file_count, evacuation_directory, verification_problems = (
             restore_archive(archive_file_path, destination_root_directory)
         )
-    except RuntimeError as runtime_error:
-        print("error: " + str(runtime_error), file=sys.stderr)
+    except (RuntimeError, ValueError, zipfile.BadZipFile, OSError) as restore_error:
+        print("error: " + str(restore_error), file=sys.stderr)
         return 1
     print("restored files: " + str(restored_file_count))
     if evacuation_directory is not None:

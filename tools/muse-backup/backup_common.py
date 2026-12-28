@@ -8,6 +8,7 @@ callers may only report how many files were excluded.
 
 import fnmatch
 import hashlib
+import re
 
 # File-name patterns that mark credentials, secrets, or mutable runtime
 # state. Matching is case-insensitive and applies to every path component,
@@ -57,6 +58,9 @@ HARD_EXCLUSION_PATTERNS = (
     "auth.toml",
     "auth.yaml",
     "auth.yml",
+    "auth.db",
+    "auth.sqlite",
+    "auth.sqlite3",
     ".netrc",
     ".npmrc",
     ".envrc",
@@ -74,6 +78,20 @@ HARD_EXCLUSION_PATTERNS = (
 # Directory names that are never descended into: version-control internals,
 # interpreter caches, and dependency trees hold no hand-kept records.
 EXCLUDED_DIRECTORY_NAMES = frozenset({".git", "__pycache__", "node_modules", ".venv"})
+
+# A directory component with exactly this name is a credential store
+# (tools keep refresh tokens and client secrets under an ``auth``
+# directory), so the name is excluded on its own. This is an exact-name
+# match, not a substring match: ordinary names such as ``author`` are
+# unaffected.
+EXCLUDED_EXACT_COMPONENT_NAMES = frozenset({"auth", ".auth"})
+
+# Backup-copy suffixes editors and tools append to a file's name. A copy
+# of an excluded file keeps the excluded content, so exclusion is also
+# judged after stripping one of these suffixes; a copy of an ordinary
+# record (for example ``notes.md.bak``) stays collectable because its
+# base name matches nothing.
+BACKUP_COPY_SUFFIXES = (".bak", ".old", ".orig", ".save", "~")
 
 # Top-level files in the home directory that count as standing records.
 STANDING_FILE_NAMES = (
@@ -100,6 +118,94 @@ INCLUDED_TREE_PREFIXES = (
 
 MANIFEST_FILE_NAME = "manifest.json"
 
+# A Windows drive prefix such as ``C:`` at the start of a path.
+WINDOWS_DRIVE_PREFIX_PATTERN = re.compile(r"^[A-Za-z]:")
+
+
+def find_canonical_relative_path_problems(relative_path):
+    """Return the ways a relative path fails canonical relative form.
+
+    Both tools apply this check before any file access, so a path that
+    one platform would interpret differently (a backslash separator or a
+    drive prefix under Windows) or that escapes its root through ``..``
+    components can never reach the filesystem or an archive member.
+
+    Args:
+        relative_path: POSIX-style path relative to a backup root.
+
+    Returns:
+        A list of human-readable problems; empty when the path is a
+        canonical relative path. The reserved control member name
+        (``manifest.json`` at the root) is also rejected, because that
+        name belongs to the archive's own manifest and must never be
+        treated as a stored record file.
+    """
+    path_problems = []
+    if not relative_path:
+        path_problems.append("path is empty")
+        return path_problems
+    if relative_path == MANIFEST_FILE_NAME:
+        path_problems.append("path names the reserved manifest member")
+    if "\\" in relative_path:
+        path_problems.append("path contains a backslash")
+    if relative_path.startswith("/"):
+        path_problems.append("path is absolute")
+    if WINDOWS_DRIVE_PREFIX_PATTERN.match(relative_path):
+        path_problems.append("path starts with a drive prefix")
+    for path_component in relative_path.split("/"):
+        if path_component == "":
+            path_problems.append("path contains an empty component")
+            break
+        if path_component == ".":
+            path_problems.append("path contains a dot component")
+            break
+        if path_component == "..":
+            path_problems.append("path contains a parent-directory component")
+            break
+    return path_problems
+
+
+def is_canonical_relative_path(relative_path):
+    """Return whether a relative path is in canonical relative form.
+
+    Args:
+        relative_path: POSIX-style path relative to a backup root.
+
+    Returns:
+        True when the path passes every canonical-form check.
+    """
+    return not find_canonical_relative_path_problems(relative_path)
+
+
+def component_matches_hard_exclusion(component_name):
+    """Return whether one path component matches the hard-exclusion rules.
+
+    Args:
+        component_name: A single file or directory name (no separators).
+
+    Returns:
+        True when the component is an excluded directory name, an exact
+        credential-store name, or matches a hard-exclusion pattern,
+        including after stripping a backup-copy suffix.
+    """
+    if component_name in EXCLUDED_DIRECTORY_NAMES:
+        return True
+    if component_name in EXCLUDED_EXACT_COMPONENT_NAMES:
+        return True
+    lowered_component = component_name.lower()
+    candidate_names = [lowered_component]
+    for backup_copy_suffix in BACKUP_COPY_SUFFIXES:
+        if lowered_component.endswith(backup_copy_suffix):
+            # Judge the base name as well, so a backup copy of a
+            # credential file is excluded while a backup copy of an
+            # ordinary record is not.
+            candidate_names.append(lowered_component[: -len(backup_copy_suffix)])
+    for candidate_name in candidate_names:
+        for exclusion_pattern in HARD_EXCLUSION_PATTERNS:
+            if fnmatch.fnmatchcase(candidate_name, exclusion_pattern):
+                return True
+    return False
+
 
 def is_hard_excluded(relative_path):
     """Return whether any component of a relative path is hard-excluded.
@@ -111,15 +217,9 @@ def is_hard_excluded(relative_path):
         True when the file name or any parent directory name matches the
         hard-exclusion patterns or the excluded-directory list.
     """
-    path_components = relative_path.split("/")
-    for component in path_components[:-1]:
-        if component in EXCLUDED_DIRECTORY_NAMES:
+    for component in relative_path.split("/"):
+        if component_matches_hard_exclusion(component):
             return True
-    for component in path_components:
-        lowered_component = component.lower()
-        for exclusion_pattern in HARD_EXCLUSION_PATTERNS:
-            if fnmatch.fnmatchcase(lowered_component, exclusion_pattern):
-                return True
     return False
 
 
@@ -165,6 +265,27 @@ def compute_sha256_hexdigest(file_path):
         for data_chunk in iter(lambda: file_to_hash.read(1024 * 1024), b""):
             sha256_hasher.update(data_chunk)
     return sha256_hasher.hexdigest()
+
+
+def compute_stream_sha256_hexdigest_and_size(data_stream):
+    """Return the SHA-256 hex digest and byte size of a readable stream.
+
+    Args:
+        data_stream: A binary readable object, such as an open archive
+            member, consumed from its current position to its end.
+
+    Returns:
+        A tuple of the lowercase hex digest string and the number of
+        bytes read.
+    """
+    sha256_hasher = hashlib.sha256()
+    total_size = 0
+    # Chunked reading keeps memory use flat for large members, matching
+    # the file hasher above.
+    for data_chunk in iter(lambda: data_stream.read(1024 * 1024), b""):
+        sha256_hasher.update(data_chunk)
+        total_size += len(data_chunk)
+    return sha256_hasher.hexdigest(), total_size
 
 
 def compute_bytes_sha256_hexdigest(data_bytes):

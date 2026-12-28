@@ -17,7 +17,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import muse_backup
 import muse_restore
-from backup_common import MANIFEST_FILE_NAME, is_allowed_archive_path, is_hard_excluded
+from backup_common import (
+    MANIFEST_FILE_NAME,
+    compute_bytes_sha256_hexdigest,
+    is_allowed_archive_path,
+    is_canonical_relative_path,
+    is_hard_excluded,
+)
 
 
 def write_dummy_file(root_directory, relative_path, file_content):
@@ -100,6 +106,31 @@ def build_custom_archive(archive_file_path, member_contents, manifest_entries):
         custom_archive.writestr(MANIFEST_FILE_NAME, json.dumps(manifest_document))
 
 
+def run_backup_capturing_output(argument_list):
+    """Run the backup tool's main function with its output captured.
+
+    Args:
+        argument_list: Argument list excluding the program name.
+
+    Returns:
+        A tuple of the exit code, the captured standard output text, and
+        the captured standard error text.
+    """
+    captured_standard_output = io.StringIO()
+    captured_standard_error = io.StringIO()
+    with contextlib.ExitStack() as exit_stack:
+        exit_stack.enter_context(
+            contextlib.redirect_stdout(captured_standard_output)
+        )
+        exit_stack.enter_context(contextlib.redirect_stderr(captured_standard_error))
+        exit_code = muse_backup.main(argument_list)
+    return (
+        exit_code,
+        captured_standard_output.getvalue(),
+        captured_standard_error.getvalue(),
+    )
+
+
 def run_restore_capturing_output(argument_list):
     """Run the restore tool's main function with its output captured.
 
@@ -179,9 +210,54 @@ class HardExclusion(unittest.TestCase):
             # substrings, so ordinary records like these stay collectable.
             "memory/keyboard-shortcuts.md",
             "memory/author-notes.md",
+            # A backup copy of an ordinary record is not a credential
+            # copy, so the backup-suffix rule leaves it collectable.
+            "memory/notes.md.bak",
         ]
         for allowed_path in allowed_paths:
             self.assertFalse(is_hard_excluded(allowed_path), allowed_path)
+
+    def test_auth_store_forms_and_backup_copies_are_caught(self):
+        """Known auth-store shapes and credential backup copies are excluded."""
+        excluded_paths = [
+            "workspace/custom-connectors/custom.x/auth.json.bak",
+            "workspace/custom-connectors/custom.x/auth.db",
+            "workspace/custom-connectors/custom.x/auth/refresh.json",
+            "workspace/custom-connectors/custom.x/api_token.txt.bak",
+            "workspace/custom-connectors/custom.x/client_secret.json.old",
+        ]
+        for excluded_path in excluded_paths:
+            self.assertTrue(is_hard_excluded(excluded_path), excluded_path)
+
+
+class CanonicalRelativePath(unittest.TestCase):
+    """Only canonical relative paths pass the shared path validation."""
+
+    def test_non_canonical_paths_are_rejected(self):
+        """Traversal, absolute, backslash, and drive paths are rejected."""
+        rejected_paths = [
+            "",
+            "memory/../outside.txt",
+            "/absolute/path.txt",
+            "memory\\evil.md",
+            "C:/windows/path.txt",
+            "memory//double-slash.md",
+            "memory/./dot-component.md",
+            "manifest.json",
+        ]
+        for rejected_path in rejected_paths:
+            self.assertFalse(is_canonical_relative_path(rejected_path), rejected_path)
+
+    def test_canonical_paths_are_accepted(self):
+        """Ordinary in-scope relative paths are accepted."""
+        accepted_paths = [
+            "MEMORY.md",
+            "memory/2026-01-01.md",
+            "workspace/goals/example/GOAL.md",
+            "workspace/custom-connectors/custom.x/manifest.json",
+        ]
+        for accepted_path in accepted_paths:
+            self.assertTrue(is_canonical_relative_path(accepted_path), accepted_path)
 
 
 class AllowedArchivePath(unittest.TestCase):
@@ -655,6 +731,307 @@ class BackupAndRestore(unittest.TestCase):
         )
         self.assertEqual(exit_code, 1)
         self.assertIn("memory/missing.md", captured_standard_error)
+
+    def test_extra_source_parent_reference_is_not_collected(self):
+        """An extra source escaping through ``..`` is never collected."""
+        write_dummy_file(self.source_root_directory, "outside.txt", "outside\n")
+        collected_paths, _ = muse_backup.collect_candidate_relative_paths(
+            self.source_root_directory, ["memory/../outside.txt"]
+        )
+        self.assertNotIn("memory/../outside.txt", collected_paths)
+        self.assertNotIn("outside.txt", collected_paths)
+
+    def test_extra_source_warning_withholds_excluded_name(self):
+        """A missing excluded extra source is not named in the warning."""
+        exit_code, _, captured_standard_error = run_backup_capturing_output(
+            [
+                "--source-root",
+                self.source_root_directory,
+                "--extra-source",
+                "memory/secret_missing.txt",
+            ]
+        )
+        self.assertEqual(exit_code, 0)
+        self.assertNotIn("secret_missing", captured_standard_error)
+
+    def test_parent_symlink_swap_before_hashing_aborts(self):
+        """A parent directory swapped for a link aborts manifest building."""
+        collected_paths, _ = muse_backup.collect_candidate_relative_paths(
+            self.source_root_directory, []
+        )
+        self.assertIn("memory/people/INDEX.md", collected_paths)
+        outside_directory = os.path.join(self.temporary_directory.name, "outside")
+        write_dummy_file(outside_directory, "INDEX.md", "outside index\n")
+        people_directory = os.path.join(self.source_root_directory, "memory", "people")
+        os.rename(people_directory, people_directory + "-real")
+        os.symlink(outside_directory, people_directory)
+        with self.assertRaises(RuntimeError):
+            muse_backup.build_manifest_entries(
+                self.source_root_directory, ["memory/people/INDEX.md"]
+            )
+
+    def test_parent_symlink_swap_before_writing_aborts(self):
+        """A parent directory swapped for a link aborts archive writing."""
+        collected_paths, _ = muse_backup.collect_candidate_relative_paths(
+            self.source_root_directory, []
+        )
+        manifest_entries = muse_backup.build_manifest_entries(
+            self.source_root_directory, collected_paths
+        )
+        outside_directory = os.path.join(self.temporary_directory.name, "outside")
+        write_dummy_file(outside_directory, "INDEX.md", "outside index\n")
+        people_directory = os.path.join(self.source_root_directory, "memory", "people")
+        os.rename(people_directory, people_directory + "-real")
+        os.symlink(outside_directory, people_directory)
+        with self.assertRaises(RuntimeError):
+            muse_backup.write_backup_archive(
+                self.source_root_directory,
+                collected_paths,
+                manifest_entries,
+                os.path.join(self.temporary_directory.name, "output"),
+            )
+
+    def test_archive_write_detects_source_change_after_hashing(self):
+        """A source file changed after hashing fails the backup run."""
+        collected_paths, _ = muse_backup.collect_candidate_relative_paths(
+            self.source_root_directory, []
+        )
+        manifest_entries = muse_backup.build_manifest_entries(
+            self.source_root_directory, collected_paths
+        )
+        write_dummy_file(
+            self.source_root_directory, "memory/2026-01-01.md", "changed content\n"
+        )
+        output_directory = os.path.join(self.temporary_directory.name, "output")
+        with self.assertRaises(RuntimeError):
+            muse_backup.write_backup_archive(
+                self.source_root_directory,
+                collected_paths,
+                manifest_entries,
+                output_directory,
+            )
+        self.assertEqual(os.listdir(output_directory), [])
+
+    def test_restore_rejects_manifest_listing_reserved_member(self):
+        """A manifest listing manifest.json as a file rejects the archive."""
+        archive_file_path = os.path.join(self.temporary_directory.name, "reserved.zip")
+        memory_content = "memory\n"
+        build_custom_archive(
+            archive_file_path,
+            {"MEMORY.md": memory_content},
+            [
+                {
+                    "path": "MEMORY.md",
+                    "sha256": compute_bytes_sha256_hexdigest(
+                        memory_content.encode()
+                    ),
+                    "size": len(memory_content),
+                },
+                {"path": "manifest.json", "sha256": "0" * 64, "size": 1},
+            ],
+        )
+        destination_root_directory = os.path.join(
+            self.temporary_directory.name, "restored"
+        )
+        exit_code, _, _ = run_restore_capturing_output(
+            [
+                "--archive",
+                archive_file_path,
+                "--destination-root",
+                destination_root_directory,
+                "--execute",
+            ]
+        )
+        self.assertEqual(exit_code, 1)
+        self.assertFalse(
+            os.path.exists(os.path.join(destination_root_directory, "manifest.json"))
+        )
+
+    def test_restore_rejects_backslash_member(self):
+        """An archive member using backslash separators is rejected."""
+        archive_file_path = os.path.join(self.temporary_directory.name, "backslash.zip")
+        member_content = "evil"
+        build_custom_archive(
+            archive_file_path,
+            {"memory\\evil.md": member_content},
+            [
+                {
+                    "path": "memory\\evil.md",
+                    "sha256": compute_bytes_sha256_hexdigest(
+                        member_content.encode()
+                    ),
+                    "size": len(member_content),
+                }
+            ],
+        )
+        exit_code, _, _ = run_restore_capturing_output(
+            [
+                "--archive",
+                archive_file_path,
+                "--destination-root",
+                os.path.join(self.temporary_directory.name, "restored"),
+                "--execute",
+            ]
+        )
+        self.assertEqual(exit_code, 1)
+
+    def test_restore_rejects_wrong_hash_without_overwriting(self):
+        """A wrong manifest hash fails dry-run and never overwrites files."""
+        archive_file_path = os.path.join(self.temporary_directory.name, "badhash.zip")
+        replacement_content = "replacement\n"
+        build_custom_archive(
+            archive_file_path,
+            {"MEMORY.md": replacement_content},
+            [
+                {
+                    "path": "MEMORY.md",
+                    "sha256": "0" * 64,
+                    "size": len(replacement_content),
+                }
+            ],
+        )
+        destination_root_directory = os.path.join(
+            self.temporary_directory.name, "restored"
+        )
+        write_dummy_file(destination_root_directory, "MEMORY.md", "current\n")
+        dry_run_exit_code, _, _ = run_restore_capturing_output(
+            [
+                "--archive",
+                archive_file_path,
+                "--destination-root",
+                destination_root_directory,
+            ]
+        )
+        self.assertEqual(dry_run_exit_code, 1)
+        execute_exit_code, _, _ = run_restore_capturing_output(
+            [
+                "--archive",
+                archive_file_path,
+                "--destination-root",
+                destination_root_directory,
+                "--execute",
+            ]
+        )
+        self.assertEqual(execute_exit_code, 1)
+        with open(
+            os.path.join(destination_root_directory, "MEMORY.md"),
+            encoding="utf-8",
+        ) as destination_file:
+            self.assertEqual(destination_file.read(), "current\n")
+
+    def test_restore_rejects_corrupted_member_data(self):
+        """Member bytes damaged after archiving fail the restore dry-run."""
+        archive_file_path = os.path.join(self.temporary_directory.name, "corrupt.zip")
+        member_content = "restored content that will be damaged\n"
+        build_custom_archive(
+            archive_file_path,
+            {"MEMORY.md": member_content},
+            [
+                {
+                    "path": "MEMORY.md",
+                    "sha256": compute_bytes_sha256_hexdigest(
+                        member_content.encode()
+                    ),
+                    "size": len(member_content),
+                }
+            ],
+        )
+        with open(archive_file_path, "rb") as archive_file:
+            archive_bytes = bytearray(archive_file.read())
+        content_offset = archive_bytes.find(b"restored content")
+        self.assertGreater(content_offset, 0)
+        archive_bytes[content_offset] = ord("X")
+        with open(archive_file_path, "wb") as archive_file:
+            archive_file.write(archive_bytes)
+        exit_code, _, _ = run_restore_capturing_output(
+            [
+                "--archive",
+                archive_file_path,
+                "--destination-root",
+                os.path.join(self.temporary_directory.name, "restored"),
+            ]
+        )
+        self.assertEqual(exit_code, 1)
+
+    def test_restore_rejects_hardlinked_destination(self):
+        """A destination file with another hard link is never overwritten."""
+        archive_file_path = self.build_round_trip_archive()
+        destination_root_directory = os.path.join(
+            self.temporary_directory.name, "restored"
+        )
+        os.makedirs(destination_root_directory)
+        shared_file_path = write_dummy_file(
+            self.temporary_directory.name, "shared.txt", "shared original\n"
+        )
+        os.link(
+            shared_file_path, os.path.join(destination_root_directory, "MEMORY.md")
+        )
+        exit_code, _, _ = run_restore_capturing_output(
+            [
+                "--archive",
+                archive_file_path,
+                "--destination-root",
+                destination_root_directory,
+                "--execute",
+            ]
+        )
+        self.assertEqual(exit_code, 1)
+        with open(shared_file_path, encoding="utf-8") as shared_file:
+            self.assertEqual(shared_file.read(), "shared original\n")
+
+    def test_restore_rejects_conflicting_manifest_paths(self):
+        """Manifest paths where one prefixes another reject the archive."""
+        archive_file_path = os.path.join(self.temporary_directory.name, "conflict.zip")
+        file_content = "file\n"
+        note_content = "note\n"
+        build_custom_archive(
+            archive_file_path,
+            {"memory": file_content, "memory/note.md": note_content},
+            [
+                {
+                    "path": "memory",
+                    "sha256": compute_bytes_sha256_hexdigest(file_content.encode()),
+                    "size": len(file_content),
+                },
+                {
+                    "path": "memory/note.md",
+                    "sha256": compute_bytes_sha256_hexdigest(note_content.encode()),
+                    "size": len(note_content),
+                },
+            ],
+        )
+        exit_code, _, _ = run_restore_capturing_output(
+            [
+                "--archive",
+                archive_file_path,
+                "--destination-root",
+                os.path.join(self.temporary_directory.name, "restored"),
+                "--execute",
+            ]
+        )
+        self.assertEqual(exit_code, 1)
+
+    def test_restore_rejects_destination_parent_that_is_a_file(self):
+        """An existing regular file blocking a destination directory fails."""
+        archive_file_path = self.build_round_trip_archive()
+        destination_root_directory = os.path.join(
+            self.temporary_directory.name, "restored"
+        )
+        write_dummy_file(destination_root_directory, "memory", "blocking file\n")
+        exit_code, _, _ = run_restore_capturing_output(
+            [
+                "--archive",
+                archive_file_path,
+                "--destination-root",
+                destination_root_directory,
+                "--execute",
+            ]
+        )
+        self.assertEqual(exit_code, 1)
+        with open(
+            os.path.join(destination_root_directory, "memory"), encoding="utf-8"
+        ) as blocking_file:
+            self.assertEqual(blocking_file.read(), "blocking file\n")
 
     def test_restore_withholds_hard_excluded_manifest_path_in_errors(self):
         """A missing hard-excluded manifest entry is never named in errors."""

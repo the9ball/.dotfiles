@@ -24,7 +24,9 @@ from backup_common import (  # noqa: E402
     MANIFEST_FILE_NAME,
     STANDING_FILE_NAMES,
     compute_sha256_hexdigest,
+    compute_stream_sha256_hexdigest_and_size,
     is_allowed_archive_path,
+    is_canonical_relative_path,
     is_hard_excluded,
 )
 
@@ -73,6 +75,9 @@ def collect_candidate_relative_paths(source_root_directory, extra_source_paths):
     def consider_file(absolute_file_path, relative_path):
         """Record one candidate file, counting it as skipped when excluded."""
         nonlocal skipped_file_count
+        if not is_canonical_relative_path(relative_path):
+            skipped_file_count += 1
+            return
         if has_symbolic_link_component(source_root_directory, relative_path):
             skipped_file_count += 1
             return
@@ -84,6 +89,9 @@ def collect_candidate_relative_paths(source_root_directory, extra_source_paths):
     def walk_tree(relative_tree_prefix):
         """Walk one included tree, pruning excluded directories in place."""
         nonlocal skipped_file_count
+        if not is_canonical_relative_path(relative_tree_prefix):
+            skipped_file_count += 1
+            return
         absolute_tree_root = os.path.join(source_root_directory, relative_tree_prefix)
         if not os.path.isdir(absolute_tree_root):
             return
@@ -155,8 +163,16 @@ def collect_candidate_relative_paths(source_root_directory, extra_source_paths):
                 consider_file(absolute_goal_file_path, goal_file_relative_path)
 
     for extra_source_path in extra_source_paths:
-        absolute_extra_path = os.path.join(source_root_directory, extra_source_path)
-        normalized_extra_path = extra_source_path.replace(os.sep, "/").strip("/")
+        normalized_extra_path = extra_source_path.replace(os.sep, "/")
+        if not is_canonical_relative_path(normalized_extra_path) or is_hard_excluded(
+            normalized_extra_path
+        ):
+            # A non-canonical or hard-excluded extra source is skipped
+            # silently: echoing its name could put an excluded path in a
+            # log, which the exclusion rule forbids.
+            skipped_file_count += 1
+            continue
+        absolute_extra_path = os.path.join(source_root_directory, normalized_extra_path)
         if os.path.isfile(absolute_extra_path):
             consider_file(absolute_extra_path, normalized_extra_path)
         elif os.path.isdir(absolute_extra_path):
@@ -179,10 +195,19 @@ def build_manifest_entries(source_root_directory, collected_relative_paths):
 
     Returns:
         A list of dictionaries with ``path``, ``sha256``, and ``size``.
+
+    Raises:
+        RuntimeError: When a collected path has gained a symbolic-link
+            component since collection, so hashing it would read a file
+            outside the source root.
     """
     manifest_entries = []
     for relative_path in collected_relative_paths:
         absolute_file_path = os.path.join(source_root_directory, relative_path)
+        if has_symbolic_link_component(source_root_directory, relative_path):
+            raise RuntimeError(
+                "collected path gained a symbolic link before hashing; aborting"
+            )
         manifest_entries.append(
             {
                 "path": relative_path,
@@ -191,6 +216,59 @@ def build_manifest_entries(source_root_directory, collected_relative_paths):
             }
         )
     return manifest_entries
+
+
+def verify_written_archive_contents(archive_file_path, manifest_entries):
+    """Verify a written archive's members against the manifest entries.
+
+    Hashing and archiving read each source file at different moments, so
+    an ordinary update in between would otherwise leave a successfully
+    reported archive whose stored bytes do not match its manifest. The
+    stored bytes themselves are hashed here, and any mismatch fails the
+    run and removes the inconsistent archive.
+
+    Args:
+        archive_file_path: Path of the archive that was just written.
+        manifest_entries: Manifest entries the archive claims to hold.
+
+    Raises:
+        RuntimeError: When a member is missing, unexpected, or differs
+            from its manifest entry in size or SHA-256 digest.
+    """
+    manifest_entries_by_path = {
+        manifest_entry["path"]: manifest_entry for manifest_entry in manifest_entries
+    }
+    try:
+        with zipfile.ZipFile(archive_file_path) as written_archive:
+            stored_member_names = [
+                member_name
+                for member_name in written_archive.namelist()
+                if not member_name.endswith("/")
+            ]
+            expected_member_names = set(manifest_entries_by_path) | {
+                MANIFEST_FILE_NAME
+            }
+            if set(stored_member_names) != expected_member_names:
+                raise RuntimeError(
+                    "written archive members do not match the manifest; aborting"
+                )
+            for relative_path, manifest_entry in manifest_entries_by_path.items():
+                with written_archive.open(relative_path) as member_stream:
+                    (
+                        actual_hexdigest,
+                        actual_size,
+                    ) = compute_stream_sha256_hexdigest_and_size(member_stream)
+                if (
+                    actual_hexdigest != manifest_entry["sha256"]
+                    or actual_size != manifest_entry["size"]
+                ):
+                    raise RuntimeError(
+                        "written archive content does not match the manifest; "
+                        "aborting"
+                    )
+    except RuntimeError:
+        os.unlink(archive_file_path)
+        raise
 
 
 def write_backup_archive(
@@ -209,8 +287,10 @@ def write_backup_archive(
 
     Raises:
         RuntimeError: When a collected file turns out to be hard-excluded
-            or a symbolic link at write time, so the run fails closed
-            instead of archiving it.
+            or a symbolic link at write time, or when the written
+            archive's contents do not match the manifest, so the run
+            fails closed instead of reporting a success that does not
+            hold together.
     """
     timestamp_text = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     archive_file_name = "muse-backup-" + timestamp_text + ".zip"
@@ -234,7 +314,7 @@ def write_backup_archive(
                 source_root_directory, relative_path
             )
             if (
-                os.path.islink(absolute_collected_file_path)
+                has_symbolic_link_component(source_root_directory, relative_path)
                 or is_hard_excluded(relative_path)
                 or not is_allowed_archive_path(relative_path)
             ):
@@ -243,6 +323,7 @@ def write_backup_archive(
                 )
             backup_archive.write(absolute_collected_file_path, relative_path)
         backup_archive.writestr(MANIFEST_FILE_NAME, manifest_json_text)
+    verify_written_archive_contents(archive_file_path, manifest_entries)
     external_manifest_path = archive_file_path + ".manifest.json"
     with open(external_manifest_path, "w", encoding="utf-8") as external_manifest_file:
         external_manifest_file.write(manifest_json_text + "\n")
@@ -311,10 +392,10 @@ def main(argument_list=None):
     if not parsed_arguments.execute:
         print("dry-run: no files were written. Re-run with --execute to write the backup.")
         return 0
-    manifest_entries = build_manifest_entries(
-        source_root_directory, collected_relative_paths
-    )
     try:
+        manifest_entries = build_manifest_entries(
+            source_root_directory, collected_relative_paths
+        )
         archive_file_path = write_backup_archive(
             source_root_directory,
             collected_relative_paths,
