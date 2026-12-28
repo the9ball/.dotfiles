@@ -1331,33 +1331,58 @@ class ParseReadyTest(unittest.TestCase):
             state, _ = sd.parse_ready(body, HEAD_A, "成功")
             self.assertEqual(state, "review_wait", word)
 
-    def test_other_subject_satisfaction_negation_does_not_veto(self):
-        # PR #531's second cause: a note inside the record
-        # section negates a different subject's establishment
-        # (the mutation Stage 2 boundary confirmation "は
-        # 文章変更では成立しない"), not the ready check's
-        # satisfaction. The blocked-satisfaction veto only
-        # judges mentions the check owns.
-        body = body_a() + (
-            "- 理由: 実行コードの変更がなく（mutation 判定 "
-            "NO_TARGET）、Stage 2 が想定する実行による境界確認は"
-            "文章変更では成立しないこと。\n")
-        state, _ = sd.parse_ready(body, HEAD_A, "成功")
-        self.assertEqual(state, "ready_gate")
-        # The check's own negated satisfaction still vetoes,
-        # including a bare statement, one whose clause
-        # subject is a seat, and the check's other name
-        # ("Ready判定は成立していない" — the natural negation
-        # of "Ready判定: PASS"; Dot review of 610b9c1, P2-2,
-        # where the other-subject exception briefly covered
-        # it because its subject names no seat or CI).
-        for line in ("- ready check は成立していない\n",
+    def test_satisfaction_negation_vetoes_whatever_the_subject(self):
+        # Local combined review of bdf4669 (P2-1): the
+        # other-subject exception for satisfaction negations
+        # is removed. It was introduced for PR #531's second
+        # cause — a note inside the record section negating a
+        # different subject's establishment (the mutation
+        # Stage 2 boundary confirmation "は文章変更では成立
+        # しない") — but the subject test also excused the
+        # check's own negations whenever the subject was not
+        # spelled exactly as the exception expected: "Ready
+        # 判定は成立していない" (with a space), "現時点では
+        # 成立していない", "このチェックは成立していない"
+        # and "両席のレビューは成立していない" all read as
+        # satisfied at bdf4669, though they were review_wait
+        # at f8ed97e. Every negated satisfaction mention now
+        # vetoes, whatever subject the sentence gives it.
+        for line in ("- Ready 判定は成立していない\n",
+                     "- 現時点では成立していない\n",
+                     "- このチェックは成立していない\n",
+                     "- 両席のレビューは成立していない\n",
+                     "- ready check は成立していない\n",
                      "- Ready判定は成立していない\n",
                      "- Dot は CLEAR したが成立していない\n",
                      "- 成立していない\n"):
             state, _ = sd.parse_ready(body_a() + line, HEAD_A,
                                       "成功")
             self.assertEqual(state, "review_wait", line)
+        # The reviewers' sharpest form: "Ready 判定は成立
+        # していない" in place of the satisfaction line, in a
+        # section whose record is otherwise complete (both
+        # seats' CLEARs plus a CI-success statement). There
+        # is no satisfaction record left, yet the complete
+        # record must not satisfy the check either.
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                "- Muse 独立レビュー: CLEAR（必須指摘なし）\n"
+                "- Dot 独立レビュー: CLEAR\n"
+                "- CI: 全ジョブ success\n"
+                "- Ready 判定は成立していない\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+        # #531's other-subject note vetoes now as well. That
+        # changes nothing for #531 itself — it is review_wait
+        # either way, on its HOLD mention — and the reviewers
+        # confirmed no verdict changes across the 24 recent
+        # PR bodies when both exceptions are removed.
+        body = body_a() + (
+            "- 理由: 実行コードの変更がなく（mutation 判定 "
+            "NO_TARGET）、Stage 2 が想定する実行による境界確認は"
+            "文章変更では成立しないこと。\n")
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
 
     def test_hold_continuation_variants_veto(self):
         # Local review of cafa1a7: a HOLD verdict counts
@@ -1512,6 +1537,27 @@ class ParseReadyTest(unittest.TestCase):
             body = body_a() + "\n" + section.format(h=HEAD_A)
             state, _ = sd.parse_ready(body, HEAD_A, "成功")
             self.assertEqual(state, "ready_gate", section)
+
+    def test_later_section_non_result_status_displaces(self):
+        # Local combined review of bdf4669 (P3-2): two later
+        # section shapes that record the current head's state
+        # as a non-result were skipped as evidence-free, so
+        # the earlier satisfaction stood (both were
+        # review_wait at f8ed97e). "Ready check: 未達" is a
+        # non-affirmative ready check line, and a target-head
+        # line carrying a sent-back status states the bound
+        # head's state in the same breath as binding it.
+        # Neither contradicts the bookkeeping rule above:
+        # both carry judgement vocabulary.
+        for section in ("## 状態\n\n"
+                        f"- 対象 head: `{HEAD_A}`\n"
+                        "- Ready check: 未達\n",
+                        "## 状態\n\n"
+                        f"- 対象 head: `{HEAD_A}`"
+                        "（再レビュー待ち）\n"):
+            body = body_a() + "\n" + section
+            state, _ = sd.parse_ready(body, HEAD_A, "成功")
+            self.assertEqual(state, "review_wait", section)
 
     def test_successor_introduction_does_not_exempt_hold(self):
         # PR #22 / #27 shape (local review of f8ed97e, P3-3):
@@ -1705,8 +1751,12 @@ class ParseReadyTest(unittest.TestCase):
         state, _ = sd.parse_ready(body, HEAD_A, "成功")
         self.assertEqual(state, "review_wait")
         # The HOLD token that is only a fix statement's
-        # object — with no verdict recorded anywhere — is
-        # not itself a verdict and does not veto.
+        # object — with no verdict recorded anywhere — also
+        # vetoes now. It was skipped while the section
+        # recorded a complete record, until the local
+        # combined review of bdf4669 (P2-2, next test) showed
+        # the skip discarding a real verdict in the same
+        # sentence; no verdict-level exemption remains.
         body = ("## ready check\n"
                 f"現行 head `{HEAD_A}` に対するレビュー結果:\n"
                 "- Muse 独立再レビュー: CLEAR（必須指摘なし）\n"
@@ -1717,7 +1767,31 @@ class ParseReadyTest(unittest.TestCase):
                 "Ready 化します。\n"
                 "今回の新 head はこの HOLD への修正です。\n")
         state, _ = sd.parse_ready(body, HEAD_A, "成功")
-        self.assertEqual(state, "ready_gate")
+        self.assertEqual(state, "review_wait")
+
+    def test_hold_sharing_a_sentence_with_fix_statement_vetoes(self):
+        # Local combined review of bdf4669 (P2-2): the
+        # verdict and the fix statement in one sentence —
+        # the current head's review is HOLD （未解消） and the
+        # same sentence announces the new head as its fix.
+        # The fix-statement skip matched the statement's span
+        # and discarded every HOLD inside it, this real one
+        # included; it read ready_gate at bdf4669 and was
+        # review_wait at f8ed97e.
+        line = ("- 現行 head のレビュー: HOLD（未解消）、"
+                "今回の新 head はこの HOLD への修正を"
+                "予定しています。\n")
+        record = ("- Muse 独立レビュー: CLEAR\n"
+                  "- Dot 独立レビュー: CLEAR\n"
+                  "- CI: 全ジョブ success\n"
+                  "- ready check: 成立\n")
+        body = ("## レビュー記録\n"
+                f"- 対象 head: `{HEAD_A}`\n"
+                + record + line)
+        state, _ = sd.parse_ready(body, HEAD_A, "成功")
+        self.assertEqual(state, "review_wait")
+        self.assertTrue(sd.has_unresolved_hold(line + record,
+                                               HEAD_A))
 
     def test_first_round_hold_with_resolution_still_vetoes(self):
         # PR #531's shape (P3-3): a HOLD from the first round
