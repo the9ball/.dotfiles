@@ -1,0 +1,1025 @@
+{
+  "as_of": "2026-01-01T00:00:00Z",
+  "agents": [
+    {
+      "id": "A",
+      "family": "A",
+      "verified": true,
+      "active": true,
+      "roles": [
+        "primary",
+        "review"
+      ],
+      "kinds": [
+        "code"
+      ],
+      "repos": [
+        "demo/project"
+      ],
+      "slots": 8,
+      "handoff": "none",
+      "required_windows": [
+        {
+          "group": "A",
+          "window": "week",
+          "model_specific": false
+        }
+      ],
+      "exempt_model_windows": []
+    },
+    {
+      "id": "B",
+      "family": "B",
+      "verified": true,
+      "active": true,
+      "roles": [
+        "primary",
+        "review"
+      ],
+      "kinds": [
+        "code"
+      ],
+      "repos": [
+        "demo/project"
+      ],
+      "slots": 12,
+      "handoff": "low",
+      "required_windows": [
+        {
+          "group": "B",
+          "window": "week",
+          "model_specific": false
+        }
+      ],
+      "exempt_model_windows": []
+    },
+    {
+      "id": "C",
+      "family": "C",
+      "verified": true,
+      "active": true,
+      "roles": [
+        "primary",
+        "review"
+      ],
+      "kinds": [
+        "code"
+      ],
+      "repos": [
+        "demo/project"
+      ],
+      "slots": 12,
+      "handoff": "none",
+      "required_windows": [
+        {
+          "group": "C",
+          "window": "week",
+          "model_specific": false
+        }
+      ],
+      "exempt_model_windows": []
+    }
+  ],
+  "quota_windows": [
+    {
+      "group": "A",
+      "window": "week",
+      "period_hours": 168,
+      "used_pct": 62,
+      "observed_at": "2026-01-01T00:00:00Z",
+      "reset_at": "2026-01-07T00:00:00Z"
+    },
+    {
+      "group": "B",
+      "window": "week",
+      "period_hours": 168,
+      "used_pct": 42,
+      "observed_at": "2026-01-01T00:00:00Z",
+      "reset_at": "2026-01-02T00:00:00Z"
+    },
+    {
+      "group": "C",
+      "window": "week",
+      "period_hours": 168,
+      "used_pct": 30,
+      "observed_at": "2026-01-01T00:00:00Z",
+      "reset_at": "2026-01-07T00:00:00Z"
+    }
+  ],
+  "cost_estimates": [
+    {
+      "agent": "A",
+      "role": "primary",
+      "kind": "code",
+      "difficulty": "normal",
+      "windows": [
+        {
+          "group": "A",
+          "window": "week",
+          "pct": 7
+        }
+      ],
+      "duration_hours": 1,
+      "success": "high"
+    },
+    {
+      "agent": "A",
+      "role": "review",
+      "kind": "code",
+      "difficulty": "normal",
+      "windows": [
+        {
+          "group": "A",
+          "window": "week",
+          "pct": 4
+        }
+      ],
+      "duration_hours": 1,
+      "success": "high"
+    },
+    {
+      "agent": "B",
+      "role": "primary",
+      "kind": "code",
+      "difficulty": "normal",
+      "windows": [
+        {
+          "group": "B",
+          "window": "week",
+          "pct": 4
+        }
+      ],
+      "duration_hours": 1,
+      "success": "high"
+    },
+    {
+      "agent": "B",
+      "role": "review",
+      "kind": "code",
+      "difficulty": "normal",
+      "windows": [
+        {
+          "group": "B",
+          "window": "week",
+          "pct": 3
+        }
+      ],
+      "duration_hours": 1,
+      "success": "high"
+    },
+    {
+      "agent": "C",
+      "role": "primary",
+      "kind": "code",
+      "difficulty": "normal",
+      "windows": [
+        {
+          "group": "C",
+          "window": "week",
+          "pct": 11
+        }
+      ],
+      "duration_hours": 1,
+      "success": "high"
+    },
+    {
+      "agent": "C",
+      "role": "review",
+      "kind": "code",
+      "difficulty": "normal",
+      "windows": [
+        {
+          "group": "C",
+          "window": "week",
+          "pct": 5
+        }
+      ],
+      "duration_hours": 1,
+      "success": "high"
+    }
+  ],
+  "inflight": [],
+  "tasks": [
+    {
+      "key": {
+        "repo": "demo/project",
+        "task_id": "01",
+        "phase": "implementation",
+        "target": "v1"
+      },
+      "kind": "code",
+      "difficulty": "normal",
+      "priority": 1,
+      "dependencies_resolved": true,
+      "authorized": true,
+      "allowed": [
+        {
+          "agent": "A",
+          "role": "primary"
+        },
+        {
+          "agent": "A",
+          "role": "review"
+        },
+        {
+          "agent": "B",
+          "role": "primary"
+        },
+        {
+          "agent": "B",
+          "role": "review"
+        },
+        {
+          "agent": "C",
+          "role": "primary"
+        },
+        {
+          "agent": "C",
+          "role": "review"
+        }
+      ],
+      "existing_families": [],
+      "review_seats": 1
+    },
+    {
+      "key": {
+        "repo": "demo/project",
+        "task_id": "02",
+        "phase": "implementation",
+        "target": "v1"
+      },
+      "kind": "code",
+      "difficulty": "normal",
+      "priority": 1,
+      "dependencies_resolved": true,
+      "authorized": true,
+      "allowed": [
+        {
+          "agent": "A",
+          "role": "primary"
+        },
+        {
+          "agent": "A",
+          "role": "review"
+        },
+        {
+          "agent": "B",
+          "role": "primary"
+        },
+        {
+          "agent": "B",
+          "role": "review"
+        },
+        {
+          "agent": "C",
+          "role": "primary"
+        },
+        {
+          "agent": "C",
+          "role": "review"
+        }
+      ],
+      "existing_families": [],
+      "review_seats": 0
+    },
+    {
+      "key": {
+        "repo": "demo/project",
+        "task_id": "03",
+        "phase": "implementation",
+        "target": "v1"
+      },
+      "kind": "code",
+      "difficulty": "normal",
+      "priority": 1,
+      "dependencies_resolved": true,
+      "authorized": true,
+      "allowed": [
+        {
+          "agent": "A",
+          "role": "primary"
+        },
+        {
+          "agent": "A",
+          "role": "review"
+        },
+        {
+          "agent": "B",
+          "role": "primary"
+        },
+        {
+          "agent": "B",
+          "role": "review"
+        },
+        {
+          "agent": "C",
+          "role": "primary"
+        },
+        {
+          "agent": "C",
+          "role": "review"
+        }
+      ],
+      "existing_families": [],
+      "review_seats": 1
+    },
+    {
+      "key": {
+        "repo": "demo/project",
+        "task_id": "04",
+        "phase": "implementation",
+        "target": "v1"
+      },
+      "kind": "code",
+      "difficulty": "normal",
+      "priority": 1,
+      "dependencies_resolved": true,
+      "authorized": true,
+      "allowed": [
+        {
+          "agent": "A",
+          "role": "primary"
+        },
+        {
+          "agent": "A",
+          "role": "review"
+        },
+        {
+          "agent": "B",
+          "role": "primary"
+        },
+        {
+          "agent": "B",
+          "role": "review"
+        },
+        {
+          "agent": "C",
+          "role": "primary"
+        },
+        {
+          "agent": "C",
+          "role": "review"
+        }
+      ],
+      "existing_families": [],
+      "review_seats": 0
+    },
+    {
+      "key": {
+        "repo": "demo/project",
+        "task_id": "05",
+        "phase": "implementation",
+        "target": "v1"
+      },
+      "kind": "code",
+      "difficulty": "normal",
+      "priority": 1,
+      "dependencies_resolved": true,
+      "authorized": true,
+      "allowed": [
+        {
+          "agent": "A",
+          "role": "primary"
+        },
+        {
+          "agent": "A",
+          "role": "review"
+        },
+        {
+          "agent": "B",
+          "role": "primary"
+        },
+        {
+          "agent": "B",
+          "role": "review"
+        },
+        {
+          "agent": "C",
+          "role": "primary"
+        },
+        {
+          "agent": "C",
+          "role": "review"
+        }
+      ],
+      "existing_families": [],
+      "review_seats": 1
+    },
+    {
+      "key": {
+        "repo": "demo/project",
+        "task_id": "06",
+        "phase": "implementation",
+        "target": "v1"
+      },
+      "kind": "code",
+      "difficulty": "normal",
+      "priority": 1,
+      "dependencies_resolved": true,
+      "authorized": true,
+      "allowed": [
+        {
+          "agent": "A",
+          "role": "primary"
+        },
+        {
+          "agent": "A",
+          "role": "review"
+        },
+        {
+          "agent": "B",
+          "role": "primary"
+        },
+        {
+          "agent": "B",
+          "role": "review"
+        },
+        {
+          "agent": "C",
+          "role": "primary"
+        },
+        {
+          "agent": "C",
+          "role": "review"
+        }
+      ],
+      "existing_families": [],
+      "review_seats": 0
+    },
+    {
+      "key": {
+        "repo": "demo/project",
+        "task_id": "07",
+        "phase": "implementation",
+        "target": "v1"
+      },
+      "kind": "code",
+      "difficulty": "normal",
+      "priority": 1,
+      "dependencies_resolved": true,
+      "authorized": true,
+      "allowed": [
+        {
+          "agent": "A",
+          "role": "primary"
+        },
+        {
+          "agent": "A",
+          "role": "review"
+        },
+        {
+          "agent": "B",
+          "role": "primary"
+        },
+        {
+          "agent": "B",
+          "role": "review"
+        },
+        {
+          "agent": "C",
+          "role": "primary"
+        },
+        {
+          "agent": "C",
+          "role": "review"
+        }
+      ],
+      "existing_families": [],
+      "review_seats": 1
+    },
+    {
+      "key": {
+        "repo": "demo/project",
+        "task_id": "08",
+        "phase": "implementation",
+        "target": "v1"
+      },
+      "kind": "code",
+      "difficulty": "normal",
+      "priority": 1,
+      "dependencies_resolved": true,
+      "authorized": true,
+      "allowed": [
+        {
+          "agent": "A",
+          "role": "primary"
+        },
+        {
+          "agent": "A",
+          "role": "review"
+        },
+        {
+          "agent": "B",
+          "role": "primary"
+        },
+        {
+          "agent": "B",
+          "role": "review"
+        },
+        {
+          "agent": "C",
+          "role": "primary"
+        },
+        {
+          "agent": "C",
+          "role": "review"
+        }
+      ],
+      "existing_families": [],
+      "review_seats": 0
+    },
+    {
+      "key": {
+        "repo": "demo/project",
+        "task_id": "09",
+        "phase": "implementation",
+        "target": "v1"
+      },
+      "kind": "code",
+      "difficulty": "normal",
+      "priority": 1,
+      "dependencies_resolved": true,
+      "authorized": true,
+      "allowed": [
+        {
+          "agent": "A",
+          "role": "primary"
+        },
+        {
+          "agent": "A",
+          "role": "review"
+        },
+        {
+          "agent": "B",
+          "role": "primary"
+        },
+        {
+          "agent": "B",
+          "role": "review"
+        },
+        {
+          "agent": "C",
+          "role": "primary"
+        },
+        {
+          "agent": "C",
+          "role": "review"
+        }
+      ],
+      "existing_families": [],
+      "review_seats": 1
+    },
+    {
+      "key": {
+        "repo": "demo/project",
+        "task_id": "10",
+        "phase": "implementation",
+        "target": "v1"
+      },
+      "kind": "code",
+      "difficulty": "normal",
+      "priority": 1,
+      "dependencies_resolved": true,
+      "authorized": true,
+      "allowed": [
+        {
+          "agent": "A",
+          "role": "primary"
+        },
+        {
+          "agent": "A",
+          "role": "review"
+        },
+        {
+          "agent": "B",
+          "role": "primary"
+        },
+        {
+          "agent": "B",
+          "role": "review"
+        },
+        {
+          "agent": "C",
+          "role": "primary"
+        },
+        {
+          "agent": "C",
+          "role": "review"
+        }
+      ],
+      "existing_families": [],
+      "review_seats": 0
+    },
+    {
+      "key": {
+        "repo": "demo/project",
+        "task_id": "11",
+        "phase": "implementation",
+        "target": "v1"
+      },
+      "kind": "code",
+      "difficulty": "normal",
+      "priority": 2,
+      "dependencies_resolved": true,
+      "authorized": true,
+      "allowed": [
+        {
+          "agent": "A",
+          "role": "primary"
+        },
+        {
+          "agent": "A",
+          "role": "review"
+        },
+        {
+          "agent": "B",
+          "role": "primary"
+        },
+        {
+          "agent": "B",
+          "role": "review"
+        },
+        {
+          "agent": "C",
+          "role": "primary"
+        },
+        {
+          "agent": "C",
+          "role": "review"
+        }
+      ],
+      "existing_families": [],
+      "review_seats": 1
+    },
+    {
+      "key": {
+        "repo": "demo/project",
+        "task_id": "12",
+        "phase": "implementation",
+        "target": "v1"
+      },
+      "kind": "code",
+      "difficulty": "normal",
+      "priority": 2,
+      "dependencies_resolved": true,
+      "authorized": true,
+      "allowed": [
+        {
+          "agent": "A",
+          "role": "primary"
+        },
+        {
+          "agent": "A",
+          "role": "review"
+        },
+        {
+          "agent": "B",
+          "role": "primary"
+        },
+        {
+          "agent": "B",
+          "role": "review"
+        },
+        {
+          "agent": "C",
+          "role": "primary"
+        },
+        {
+          "agent": "C",
+          "role": "review"
+        }
+      ],
+      "existing_families": [],
+      "review_seats": 0
+    },
+    {
+      "key": {
+        "repo": "demo/project",
+        "task_id": "13",
+        "phase": "implementation",
+        "target": "v1"
+      },
+      "kind": "code",
+      "difficulty": "normal",
+      "priority": 2,
+      "dependencies_resolved": true,
+      "authorized": true,
+      "allowed": [
+        {
+          "agent": "A",
+          "role": "primary"
+        },
+        {
+          "agent": "A",
+          "role": "review"
+        },
+        {
+          "agent": "B",
+          "role": "primary"
+        },
+        {
+          "agent": "B",
+          "role": "review"
+        },
+        {
+          "agent": "C",
+          "role": "primary"
+        },
+        {
+          "agent": "C",
+          "role": "review"
+        }
+      ],
+      "existing_families": [],
+      "review_seats": 1
+    },
+    {
+      "key": {
+        "repo": "demo/project",
+        "task_id": "14",
+        "phase": "implementation",
+        "target": "v1"
+      },
+      "kind": "code",
+      "difficulty": "normal",
+      "priority": 2,
+      "dependencies_resolved": true,
+      "authorized": true,
+      "allowed": [
+        {
+          "agent": "A",
+          "role": "primary"
+        },
+        {
+          "agent": "A",
+          "role": "review"
+        },
+        {
+          "agent": "B",
+          "role": "primary"
+        },
+        {
+          "agent": "B",
+          "role": "review"
+        },
+        {
+          "agent": "C",
+          "role": "primary"
+        },
+        {
+          "agent": "C",
+          "role": "review"
+        }
+      ],
+      "existing_families": [],
+      "review_seats": 0
+    },
+    {
+      "key": {
+        "repo": "demo/project",
+        "task_id": "15",
+        "phase": "implementation",
+        "target": "v1"
+      },
+      "kind": "code",
+      "difficulty": "normal",
+      "priority": 2,
+      "dependencies_resolved": true,
+      "authorized": true,
+      "allowed": [
+        {
+          "agent": "A",
+          "role": "primary"
+        },
+        {
+          "agent": "A",
+          "role": "review"
+        },
+        {
+          "agent": "B",
+          "role": "primary"
+        },
+        {
+          "agent": "B",
+          "role": "review"
+        },
+        {
+          "agent": "C",
+          "role": "primary"
+        },
+        {
+          "agent": "C",
+          "role": "review"
+        }
+      ],
+      "existing_families": [],
+      "review_seats": 1
+    },
+    {
+      "key": {
+        "repo": "demo/project",
+        "task_id": "16",
+        "phase": "implementation",
+        "target": "v1"
+      },
+      "kind": "code",
+      "difficulty": "normal",
+      "priority": 2,
+      "dependencies_resolved": true,
+      "authorized": true,
+      "allowed": [
+        {
+          "agent": "A",
+          "role": "primary"
+        },
+        {
+          "agent": "A",
+          "role": "review"
+        },
+        {
+          "agent": "B",
+          "role": "primary"
+        },
+        {
+          "agent": "B",
+          "role": "review"
+        },
+        {
+          "agent": "C",
+          "role": "primary"
+        },
+        {
+          "agent": "C",
+          "role": "review"
+        }
+      ],
+      "existing_families": [],
+      "review_seats": 0
+    },
+    {
+      "key": {
+        "repo": "demo/project",
+        "task_id": "17",
+        "phase": "implementation",
+        "target": "v1"
+      },
+      "kind": "code",
+      "difficulty": "normal",
+      "priority": 2,
+      "dependencies_resolved": true,
+      "authorized": true,
+      "allowed": [
+        {
+          "agent": "A",
+          "role": "primary"
+        },
+        {
+          "agent": "A",
+          "role": "review"
+        },
+        {
+          "agent": "B",
+          "role": "primary"
+        },
+        {
+          "agent": "B",
+          "role": "review"
+        },
+        {
+          "agent": "C",
+          "role": "primary"
+        },
+        {
+          "agent": "C",
+          "role": "review"
+        }
+      ],
+      "existing_families": [],
+      "review_seats": 1
+    },
+    {
+      "key": {
+        "repo": "demo/project",
+        "task_id": "18",
+        "phase": "implementation",
+        "target": "v1"
+      },
+      "kind": "code",
+      "difficulty": "normal",
+      "priority": 2,
+      "dependencies_resolved": true,
+      "authorized": true,
+      "allowed": [
+        {
+          "agent": "A",
+          "role": "primary"
+        },
+        {
+          "agent": "A",
+          "role": "review"
+        },
+        {
+          "agent": "B",
+          "role": "primary"
+        },
+        {
+          "agent": "B",
+          "role": "review"
+        },
+        {
+          "agent": "C",
+          "role": "primary"
+        },
+        {
+          "agent": "C",
+          "role": "review"
+        }
+      ],
+      "existing_families": [],
+      "review_seats": 0
+    },
+    {
+      "key": {
+        "repo": "demo/project",
+        "task_id": "19",
+        "phase": "implementation",
+        "target": "v1"
+      },
+      "kind": "code",
+      "difficulty": "normal",
+      "priority": 2,
+      "dependencies_resolved": true,
+      "authorized": true,
+      "allowed": [
+        {
+          "agent": "A",
+          "role": "primary"
+        },
+        {
+          "agent": "A",
+          "role": "review"
+        },
+        {
+          "agent": "B",
+          "role": "primary"
+        },
+        {
+          "agent": "B",
+          "role": "review"
+        },
+        {
+          "agent": "C",
+          "role": "primary"
+        },
+        {
+          "agent": "C",
+          "role": "review"
+        }
+      ],
+      "existing_families": [],
+      "review_seats": 1
+    },
+    {
+      "key": {
+        "repo": "demo/project",
+        "task_id": "20",
+        "phase": "implementation",
+        "target": "v1"
+      },
+      "kind": "code",
+      "difficulty": "normal",
+      "priority": 2,
+      "dependencies_resolved": true,
+      "authorized": true,
+      "allowed": [
+        {
+          "agent": "A",
+          "role": "primary"
+        },
+        {
+          "agent": "A",
+          "role": "review"
+        },
+        {
+          "agent": "B",
+          "role": "primary"
+        },
+        {
+          "agent": "B",
+          "role": "review"
+        },
+        {
+          "agent": "C",
+          "role": "primary"
+        },
+        {
+          "agent": "C",
+          "role": "review"
+        }
+      ],
+      "existing_families": [],
+      "review_seats": 0
+    }
+  ],
+  "fixed_primary": "A"
+}
