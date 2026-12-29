@@ -1229,6 +1229,8 @@ class HoldFix6Tests(unittest.TestCase):
             "tools/gmail-filters/unittest.py",
             "tools/token-meter/test_token_meter.py",
             "tools/token-meter/sitecustomize.py",
+            "tools/pr-watch/test_pr_watch.py",
+            "tools/pr-watch/sitecustomize.py",
         ):
             with self.assertRaises(delegation.GateError, msg=path):
                 delegation.validate_changed_paths([path], packet)
@@ -1236,7 +1238,8 @@ class HoldFix6Tests(unittest.TestCase):
                 delegation.parse_packet(packet_body(allowed_paths=path))
         # Product modules imported by the forbidden tests stay editable.
         for path in ("tools/gmail-filters/planner.py",
-                     "tools/token-meter/token_meter.py"):
+                     "tools/token-meter/token_meter.py",
+                     "tools/pr-watch/pr_watch.py"):
             delegation.validate_changed_paths([path], packet)
 
     def test_redispatch_ci_resume_without_edit(self):
@@ -1436,6 +1439,7 @@ class HoldFix7Tests(unittest.TestCase):
             delegation.validate_changed_paths(
                 [path], packet, existing_paths=existing)
         shadow_dirs = ("tools/gmail-filters", "tools/token-meter",
+                       "tools/pr-watch",
                        "scripts", "tests", "link-targets/agents/tools")
         for shadow_dir in shadow_dirs:
             for name in ("json.py", "JSON.py", "os/__init__.py",
@@ -1653,7 +1657,8 @@ class WorkflowPinTests(unittest.TestCase):
                 if token == "scripts/Build-DockerRouter.ps1":
                     # ci.yaml runs it with working-directory docker-ssh.
                     token = "docker-ssh/scripts/Build-DockerRouter.ps1"
-                if token in ("tools/gmail-filters", "tools/token-meter"):
+                if token in ("tools/gmail-filters", "tools/token-meter",
+                             "tools/pr-watch"):
                     # prek unittest discovery: test_*.py in that dir.
                     token = token + "/test_sample.py"
                 if token.endswith((".sh", ".ps1", ".py", ".csproj")):
@@ -1671,6 +1676,7 @@ class WorkflowPinTests(unittest.TestCase):
                 "tests/windows-psmux-startup-guards.ps1",
                 "tools/gmail-filters/test_sample.py",
                 "tools/token-meter/test_sample.py",
+                "tools/pr-watch/test_sample.py",
                 "tests/chezmoi-templates.py",
                 "scripts/check-files.sh",
                 "link-targets/agents/tools/test-instructions.py"):
@@ -1719,6 +1725,7 @@ class WorkflowPinTests(unittest.TestCase):
         for marker in ("tests/docker-ssh-runtime.ps1",
                        "tools/gmail-filters/test_*.py",
                        "tools/token-meter/test_*.py",
+                       "tools/pr-watch/test_*.py",
                        "prek.toml", ".gitleaks.toml", ".shellcheckrc",
                        "Directory.Build.props", "Directory.Build.rsp",
                        "Directory.Packages.props",
