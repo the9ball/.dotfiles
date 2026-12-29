@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -89,7 +90,7 @@ class FetchTests(unittest.TestCase):
     def fetch(self, stdout="[]", returncode=0):
         """Fetch with ``gh`` replaced by a fixed result, discarding stderr."""
         completed = subprocess.CompletedProcess([], returncode, stdout, "private detail")
-        with mock.patch("subprocess.run", return_value=completed), \
+        with mock.patch("pr_watch.run_command", return_value=completed), \
                 contextlib.redirect_stderr(io.StringIO()):
             return pr_watch.fetch_pull_requests(REPOSITORY)
 
@@ -111,7 +112,7 @@ class FetchTests(unittest.TestCase):
     def test_failures_raise_without_gh_details(self):
         """Every failure becomes a WatchError that does not carry gh's message."""
         too_many = json.dumps([row()] * pr_watch.PULL_REQUEST_LIMIT)
-        for stdout, returncode in (("", 1), ("not json", 0), ('[{"number": 1}]', 0), (too_many, 0)):
+        for stdout, returncode in (("[]", 1), ("not json", 0), ('[{"number": 1}]', 0), (too_many, 0)):
             with self.subTest(stdout=stdout[:20]), self.assertRaises(WatchError) as caught:
                 self.fetch(stdout, returncode)
             self.assertNotIn("private detail", str(caught.exception))
@@ -119,9 +120,21 @@ class FetchTests(unittest.TestCase):
     def test_launch_problems_raise(self):
         """A missing or hanging gh becomes a WatchError."""
         for problem in (FileNotFoundError(), subprocess.TimeoutExpired("gh", 1)):
-            with self.subTest(problem=problem), mock.patch("subprocess.run", side_effect=problem), \
+            with self.subTest(problem=problem), mock.patch("subprocess.Popen", side_effect=problem), \
                     self.assertRaises(WatchError):
                 pr_watch.fetch_pull_requests(REPOSITORY)
+
+
+    def test_timeout_kills_descendants_that_hold_the_pipes(self):
+        """A timeout does not wait for a grandchild that inherited the output pipes."""
+        sleeper = "import time; time.sleep(40)"
+        launcher = f"import subprocess, sys; subprocess.run([sys.executable, '-c', '{sleeper}'])"
+        started = time.monotonic()
+        # The longer limit makes a surviving grandchild show up in the elapsed time.
+        with mock.patch("pr_watch.KILL_TIMEOUT_SECONDS", 60), \
+                self.assertRaises(subprocess.TimeoutExpired):
+            pr_watch.run_command([sys.executable, "-c", launcher], 2)
+        self.assertLess(time.monotonic() - started, 20)
 
 
 class WatcherTests(unittest.TestCase):
@@ -288,6 +301,13 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual(len(self.poll(watcher)), 2)
         self.assertEqual(self.poll(watcher), [])
 
+    def test_closed_pull_request_is_forgotten(self):
+        """A pull request that is no longer open leaves the watch state."""
+        self.poll()
+        self.result = []
+        self.poll()
+        self.assertEqual(pr_watch.read_json(self.watcher.watch_path, {}), {})
+
     def test_lost_reader_leaves_notification_for_successor(self):
         """A notification that could not be printed is sent by the next watcher."""
         self.poll()
@@ -338,6 +358,24 @@ class CommandTests(unittest.TestCase):
             with self.subTest(arguments=arguments), contextlib.redirect_stderr(io.StringIO()), \
                     self.assertRaises(SystemExit):
                 pr_watch.build_parser().parse_args([*arguments, "--state-dir", "unused"])
+
+    def run_script(self, *arguments):
+        """Run the script in a process whose default output encoding is not UTF-8."""
+        return subprocess.run([sys.executable, pr_watch.__file__, *arguments], capture_output=True,
+                              env=os.environ | {"PYTHONIOENCODING": "cp932", "PYTHONUTF8": "0"},
+                              timeout=60, check=False)
+
+    def test_help_is_utf8(self):
+        """The help is UTF-8 even where pipes default to another encoding."""
+        self.assertIn("監視", self.run_script("--help").stdout.decode("utf-8"))
+
+    def test_unexpected_error_is_reported_on_stdout(self):
+        """A crash prints a line for the agent and exits with an error."""
+        with tempfile.TemporaryDirectory() as temporary:
+            pr_watch.reviews_path(Path(temporary)).write_text("{", encoding="utf-8")
+            completed = self.run_script("record", KEY, NEW_HEAD, "--state-dir", temporary)
+        self.assertEqual(completed.returncode, 1)
+        self.assertIn("異常終了: JSONDecodeError", completed.stdout.decode("utf-8"))
 
     def test_repository_case_is_ignored(self):
         """Differently cased names refer to the same pull request."""

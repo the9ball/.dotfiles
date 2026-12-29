@@ -7,7 +7,7 @@ nothing to act on. GitHub is only read, through the ``gh`` CLI.
 
 import argparse
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import date
 import json
@@ -15,6 +15,7 @@ import math
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,7 @@ else:
 PULL_REQUEST_FIELDS = "number,isDraft,headRefOid,author,url,statusCheckRollup"
 PULL_REQUEST_LIMIT = 200
 GH_TIMEOUT_SECONDS = 60
+KILL_TIMEOUT_SECONDS = 10
 FAILURES_BEFORE_REPORT = 3
 OWNER_CHECK_SECONDS = 5
 LOCK_TIMEOUT_SECONDS = 30
@@ -97,13 +99,45 @@ def parse_pull_requests(repository: str, rows: list[dict]) -> list[PullRequest]:
     ]
 
 
+def kill_process_tree(process: subprocess.Popen) -> None:
+    """Kill a process and its descendants, which may outlive it and hold its pipes."""
+    if os.name == "nt":
+        # taskkill finds descendants through their parent, so it has to run first.
+        with suppress(OSError, subprocess.TimeoutExpired):
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)],
+                           capture_output=True, timeout=KILL_TIMEOUT_SECONDS, check=False)
+        process.kill()
+    else:
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+
+
+def run_command(command: list[str], timeout_seconds: float) -> subprocess.CompletedProcess:
+    """Run a command and return its text output, killing its whole tree on timeout.
+
+    ``subprocess.run`` kills only the direct child and then waits for the pipes
+    without a limit on Windows. ``gh`` may be a proxy, such as aqua's, whose real
+    process would keep them open.
+    """
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               encoding="utf-8", errors="replace",
+                               start_new_session=os.name != "nt")
+    try:
+        stdout, stderr = process.communicate(timeout=timeout_seconds)
+    except BaseException:
+        kill_process_tree(process)
+        with suppress(subprocess.TimeoutExpired):
+            process.communicate(timeout=KILL_TIMEOUT_SECONDS)
+        raise
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
 def fetch_pull_requests(repository: str) -> list[PullRequest]:
     """Read the open pull requests of a repository, raising WatchError on any failure."""
     command = ["gh", "pr", "list", "--repo", repository, "--state", "open",
                "--limit", str(PULL_REQUEST_LIMIT), "--json", PULL_REQUEST_FIELDS]
     try:
-        completed = subprocess.run(command, capture_output=True, encoding="utf-8",
-                                   errors="replace", timeout=GH_TIMEOUT_SECONDS, check=False)
+        completed = run_command(command, GH_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired as error:
         raise WatchError(f"gh が {GH_TIMEOUT_SECONDS} 秒以内に終わりませんでした") from error
     except OSError as error:
@@ -305,8 +339,11 @@ class Watcher:
 
 
 def print_status(repositories: list[str], state_directory: Path) -> None:
-    """Print the current state of every watched pull request without changing any state."""
-    reviews = read_json(reviews_path(state_directory), {})
+    """Print the current state of every watched pull request without recording anything."""
+    state_directory.mkdir(parents=True, exist_ok=True)
+    # On Windows, reading the file while it is being replaced fails on either side.
+    with locked_state(state_directory):
+        reviews = read_json(reviews_path(state_directory), {})
     for repository in repositories:
         pull_requests = fetch_pull_requests(repository)
         if not pull_requests:
@@ -400,10 +437,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(arguments: list[str] | None = None) -> int:
     """Run the selected command and return its exit code."""
-    options = build_parser().parse_args(arguments)
     # Windows pipes default to a legacy code page that cannot carry every message.
+    # Set before parsing, because the parser prints the help and its errors.
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8")
+    options = build_parser().parse_args(arguments)
     try:
         if options.command == "record":
             record_review(options.state_dir, options.pull_request, options.head, options.date)
