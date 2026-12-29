@@ -1879,6 +1879,25 @@ class InstructionTests(unittest.TestCase):
             "For a required check, the pre-approval is invalid and the failure blocks detailed-review convergence and the final gate.",
             fixture,
         )
+        agents = VALIDATOR.read_source(root, "AGENTS.md")
+        setup = VALIDATOR.read_source(root, "SETUP.md")
+        orchestration = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/codex-orchestration/SKILL.md")
+        lifecycle = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/execution-lifecycle-gate/SKILL.md")
+        self.assertIn("CI 相当のローカル全ファイルチェックは一律の push 条件とせず、任意の補助検証とする。", agents)
+        self.assertIn("CI 相当のローカル全ファイルチェックは任意の補助検証です。", setup)
+        self.assertNotIn("フックの有無にかかわらず上記の全ファイルチェックを実行する", agents)
+        self.assertNotIn("push 前は、Docker の Linux エンジン", setup)
+        self.assertNotIn("and run `pwsh -NoProfile -File scripts/check-ci.ps1`", orchestration)
+        self.assertIn("導入済みのフックは無効化・迂回しない", setup)
+        self.assertIn("必須の push 前検証の失敗・未実施は push を保留する。", agents)
+        self.assertIn("GitHub CI と現行 head の Ready・最終ゲート条件は変更しない。", agents)
+        self.assertIn("Required GitHub CI alone does not require an equivalent local all-files check before push", orchestration)
+        self.assertIn("Required GitHub CI alone does not require an equivalent local all-files check before push", lifecycle)
+        self.assertIn("stage 1, checks expressly required before push by applicable instructions or plan acceptance criteria, and exact outgoing secrets/disclosure checks", lifecycle)
+        self.assertIn("hold on failure or absence of an applicable required pre-push check", lifecycle)
+        self.assertIn("a failed or missing applicable required pre-push check holds it", transitions)
+        self.assertIn("The unrun optional local all-files check alone does not hold the Draft handoff or count as passed", transitions)
+        self.assertIn("missing or failing required CI holds the ready check and gate", transitions)
 
     def test_conditional_pre_approval_has_narrow_current_scope(self) -> None:
         """Pin the prerequisites, exclusions, and current-target treatment of pre-approval."""
