@@ -29,6 +29,8 @@ else:
 
 PULL_REQUEST_FIELDS = "number,isDraft,headRefOid,author,url,statusCheckRollup"
 PULL_REQUEST_LIMIT = 200
+# "gh pr list" reads only the first 100 checks of a pull request, without saying so.
+CHECK_LIMIT = 100
 GH_TIMEOUT_SECONDS = 60
 KILL_TIMEOUT_SECONDS = 10
 FAILURES_BEFORE_REPORT = 3
@@ -37,7 +39,8 @@ LOCK_TIMEOUT_SECONDS = 30
 LOCK_RETRY_SECONDS = 0.05
 PASSING_RESULTS = {"SUCCESS", "NEUTRAL", "SKIPPED"}
 PENDING_CONTEXT_STATES = {"PENDING", "EXPECTED"}
-CI_LABELS = {"passed": "成功", "failed": "失敗", "none": "なし", "pending": "実行中"}
+CI_LABELS = {"passed": "成功", "failed": "失敗", "none": "なし", "pending": "実行中",
+             "unknown": "不明（チェックが多く、一部を取得できません）"}
 
 
 class WatchError(Exception):
@@ -56,7 +59,7 @@ class PullRequest:
 
 
 def classify_ci(checks: list[dict]) -> str:
-    """Return ``none``, ``pending``, ``failed``, or ``passed`` for a check rollup."""
+    """Return ``none``, ``pending``, ``unknown``, ``failed``, or ``passed`` for a rollup."""
     if not checks:
         return "none"
     latest = {}
@@ -75,6 +78,9 @@ def classify_ci(checks: list[dict]) -> str:
         # A new run on the same head leaves the results of the earlier run in the rollup.
         if identity not in latest or check["startedAt"] >= latest[identity][0]:
             latest[identity] = (check["startedAt"], result)
+    # The checks left out may be pending or failed, or be newer runs of these.
+    if len(checks) >= CHECK_LIMIT:
+        return "unknown"
     results = {result for _, result in latest.values()}
     return "passed" if results <= PASSING_RESULTS else "failed"
 

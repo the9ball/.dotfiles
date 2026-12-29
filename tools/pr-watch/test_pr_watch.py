@@ -66,6 +66,13 @@ class ClassifyCiTests(unittest.TestCase):
             with self.subTest(checks=checks):
                 self.assertEqual(pr_watch.classify_ci(checks), expected)
 
+    def test_possibly_truncated_checks_are_unknown(self):
+        """A full page of completed checks is not judged, as later ones may be missing."""
+        checks = [check_run("SUCCESS", name=str(number)) for number in range(pr_watch.CHECK_LIMIT)]
+        self.assertEqual(pr_watch.classify_ci(checks[1:]), "passed")
+        self.assertEqual(pr_watch.classify_ci(checks), "unknown")
+        self.assertEqual(pr_watch.classify_ci([*checks[1:], check_run("", "QUEUED")]), "pending")
+
     def test_only_latest_run_of_a_check_counts(self):
         """An earlier run's result is ignored in either order, but a queued rerun is pending."""
         old, new = "2020-01-01T00:00:00Z", "2020-01-02T00:00:00Z"
@@ -232,6 +239,11 @@ class WatcherTests(unittest.TestCase):
         self.assertIn("CI=失敗", self.poll()[0])
         self.result = [pull_request()]
         self.assertIn("CI=成功", self.poll()[0])
+
+    def test_unknown_ci_is_reported(self):
+        """A pull request whose CI cannot be judged is reported as such, not skipped."""
+        self.result = [pull_request(ci="unknown")]
+        self.assertIn("CI=不明", self.poll_when_stable()[0])
 
     def test_daily_limit_counts_only_today(self):
         """The line marks the limit once today's reviews reach it."""
