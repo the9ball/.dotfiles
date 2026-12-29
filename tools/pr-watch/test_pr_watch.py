@@ -3,7 +3,9 @@ import io
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -28,9 +30,16 @@ def row(**changes):
             "author": {"is_bot": False, "login": "someone"}, "statusCheckRollup": []} | changes
 
 
-def check_run(conclusion, status="COMPLETED"):
-    """Return a check run entry of a status rollup."""
-    return {"__typename": "CheckRun", "status": status, "conclusion": conclusion}
+def check_run(conclusion, status="COMPLETED", name=None, started="2020-01-01T00:00:00Z"):
+    """Return a check run entry of a status rollup, named after its result by default."""
+    return {"__typename": "CheckRun", "workflowName": "CI", "name": name or conclusion or status,
+            "status": status, "conclusion": conclusion, "startedAt": started}
+
+
+def commit_status(state):
+    """Return a commit status entry of a status rollup."""
+    return {"__typename": "StatusContext", "context": "external", "state": state,
+            "startedAt": "2020-01-01T00:00:00Z"}
 
 
 class ClassifyCiTests(unittest.TestCase):
@@ -47,14 +56,31 @@ class ClassifyCiTests(unittest.TestCase):
             ([success, check_run("FAILURE")], "failed"),
             ([check_run("CANCELLED")], "failed"),
             ([check_run("TIMED_OUT")], "failed"),
-            ([{"state": "SUCCESS"}], "passed"),
-            ([{"state": "PENDING"}], "pending"),
-            ([{"state": "EXPECTED"}], "pending"),
-            ([{"state": "ERROR"}], "failed"),
+            ([commit_status("SUCCESS")], "passed"),
+            ([commit_status("PENDING")], "pending"),
+            ([commit_status("EXPECTED")], "pending"),
+            ([commit_status("ERROR")], "failed"),
         )
         for checks, expected in cases:
             with self.subTest(checks=checks):
                 self.assertEqual(pr_watch.classify_ci(checks), expected)
+
+
+    def test_only_latest_run_of_a_check_counts(self):
+        """An earlier run's result is ignored in either order, but a queued rerun is pending."""
+        old, new = "2020-01-01T00:00:00Z", "2020-01-02T00:00:00Z"
+        for earlier, later, expected in (("FAILURE", "SUCCESS", "passed"),
+                                         ("SUCCESS", "FAILURE", "failed")):
+            checks = [check_run(earlier, name="test", started=old),
+                      check_run(later, name="test", started=new)]
+            for ordered in (checks, checks[::-1]):
+                with self.subTest(ordered=ordered):
+                    self.assertEqual(pr_watch.classify_ci(ordered), expected)
+        queued = check_run("", "QUEUED", name="test", started="0001-01-01T00:00:00Z")
+        self.assertEqual(pr_watch.classify_ci([check_run("FAILURE", name="test"), queued]), "pending")
+        other = check_run("FAILURE", name="test", started=old) | {"workflowName": "Other"}
+        self.assertEqual(pr_watch.classify_ci([other, check_run("SUCCESS", name="test", started=new)]),
+                         "failed")
 
 
 class FetchTests(unittest.TestCase):
@@ -190,6 +216,11 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual(self.poll(), [])
         self.result = [pull_request()]
         self.assertIn("CI=成功", self.poll()[0])
+        self.assertEqual(self.poll(), [])
+        self.result = [pull_request(ci="failed")]
+        self.assertIn("CI=失敗", self.poll()[0])
+        self.result = [pull_request()]
+        self.assertIn("CI=成功", self.poll()[0])
 
     def test_daily_limit_counts_only_today(self):
         """The line marks the limit once today's reviews reach it."""
@@ -217,6 +248,45 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual(self.poll(self.watcher), [])
         self.watcher.run(3600, 0)
         self.assertEqual(len(self.poll(newer)), 1)
+
+    def test_claim_waits_for_running_watcher(self):
+        """A new watcher cannot claim the state while the current one is updating it."""
+        with mock.patch("pr_watch.LOCK_TIMEOUT_SECONDS", 0), \
+                pr_watch.locked_state(self.state), self.assertRaises(WatchError):
+            self.new_watcher()
+        self.assertTrue(self.watcher.is_owner())
+
+    def test_poll_updates_state_only_under_lock(self):
+        """Notifications and state changes need the lock."""
+        self.poll()
+        self.now += 600
+        with mock.patch("pr_watch.LOCK_TIMEOUT_SECONDS", 0), \
+                pr_watch.locked_state(self.state), self.assertRaises(WatchError):
+            self.watcher.poll()
+        self.assertEqual(len(self.poll()), 1)
+
+    def test_superseded_watcher_stops_after_failed_fetch(self):
+        """A watcher superseded during a failing fetch does not go on to other repositories."""
+        fetched = []
+
+        def fail(repository):
+            """Note the repository, let a newer watcher claim the state, and fail."""
+            fetched.append(repository)
+            self.new_watcher()
+            raise WatchError("x")
+
+        pr_watch.Watcher(["owner/a", "owner/b"], self.state, 600, 2, fail).poll()
+        self.assertEqual(fetched, ["owner/a"])
+
+    def test_repositories_keep_separate_state(self):
+        """Polling one repository keeps the wait and notifications of the others."""
+        other = PullRequest("owner/other#1", NEW_HEAD, False, "passed", "https://example.invalid/2")
+        results = {REPOSITORY: [pull_request()], "owner/other": [other]}
+        watcher = pr_watch.Watcher(list(results), self.state, 600, 2, results.get, lambda: self.now)
+        self.assertEqual(self.poll(watcher), [])
+        self.now += 600
+        self.assertEqual(len(self.poll(watcher)), 2)
+        self.assertEqual(self.poll(watcher), [])
 
     def test_lost_reader_leaves_notification_for_successor(self):
         """A notification that could not be printed is sent by the next watcher."""
@@ -260,10 +330,19 @@ class CommandTests(unittest.TestCase):
     def test_rejects_invalid_arguments(self):
         """A short SHA or an incomplete identity is refused."""
         for arguments in (["record", KEY, "abc1234"], ["record", "repo#1", NEW_HEAD],
-                          ["record", "owner/repo", NEW_HEAD], ["watch", "--repo", "repo"]):
+                          ["record", "owner/repo", NEW_HEAD], ["watch", "--repo", "repo"],
+                          ["watch", "--repo", REPOSITORY, "--interval-seconds", "0"],
+                          ["watch", "--repo", REPOSITORY, "--stable-seconds", "nan"],
+                          ["watch", "--repo", REPOSITORY, "--duration-seconds", "-1"],
+                          ["watch", "--repo", REPOSITORY, "--daily-limit", "0"]):
             with self.subTest(arguments=arguments), contextlib.redirect_stderr(io.StringIO()), \
                     self.assertRaises(SystemExit):
                 pr_watch.build_parser().parse_args([*arguments, "--state-dir", "unused"])
+
+    def test_repository_case_is_ignored(self):
+        """Differently cased names refer to the same pull request."""
+        self.assertEqual(pr_watch.pull_request_argument("Owner/Repo#1"), KEY)
+        self.assertEqual(pr_watch.repository_argument("Owner/Repo"), REPOSITORY)
 
     def test_record_is_idempotent(self):
         """Recording a head twice keeps the first entry."""
@@ -273,7 +352,21 @@ class CommandTests(unittest.TestCase):
             pr_watch.record_review(state, KEY, NEW_HEAD, "2020-01-02")
             stored = json.loads(pr_watch.reviews_path(state).read_text(encoding="utf-8"))
             self.assertEqual(stored, {KEY: [{"head": NEW_HEAD, "date": "2020-01-01"}]})
-            self.assertEqual([path.name for path in state.iterdir()], ["reviews.json"])
+            self.assertEqual({path.name for path in state.iterdir()}, {"lock", "reviews.json"})
+
+    def test_concurrent_records_are_all_kept(self):
+        """Separate processes that record at the same moment lose nothing."""
+        script = ("import sys, time; from pathlib import Path; import pr_watch; "
+                  "time.sleep(max(0, float(sys.argv[2]) - time.time())); "
+                  "[pr_watch.record_review(Path(sys.argv[1]), f'owner/repo#{sys.argv[3]}{n}', "
+                  "'a' * 40, '2020-01-01') for n in range(10)]")
+        with tempfile.TemporaryDirectory() as temporary:
+            start = str(time.time() + 1)
+            processes = [subprocess.Popen([sys.executable, "-c", script, temporary, start, str(number)],
+                                          cwd=Path(pr_watch.__file__).parent)
+                         for number in range(1, 5)]
+            self.assertEqual([process.wait(timeout=60) for process in processes], [0] * 4)
+            self.assertEqual(len(pr_watch.read_json(pr_watch.reviews_path(Path(temporary)), {})), 40)
 
 
 if __name__ == "__main__":

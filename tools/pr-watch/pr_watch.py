@@ -6,10 +6,12 @@ nothing to act on. GitHub is only read, through the ``gh`` CLI.
 """
 
 import argparse
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -19,11 +21,18 @@ import tempfile
 import time
 import uuid
 
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
+
 PULL_REQUEST_FIELDS = "number,isDraft,headRefOid,author,url,statusCheckRollup"
 PULL_REQUEST_LIMIT = 200
 GH_TIMEOUT_SECONDS = 60
 FAILURES_BEFORE_REPORT = 3
 OWNER_CHECK_SECONDS = 5
+LOCK_TIMEOUT_SECONDS = 30
+LOCK_RETRY_SECONDS = 0.05
 PASSING_RESULTS = {"SUCCESS", "NEUTRAL", "SKIPPED"}
 PENDING_CONTEXT_STATES = {"PENDING", "EXPECTED"}
 CI_LABELS = {"passed": "成功", "failed": "失敗", "none": "なし", "pending": "実行中"}
@@ -48,17 +57,24 @@ def classify_ci(checks: list[dict]) -> str:
     """Return ``none``, ``pending``, ``failed``, or ``passed`` for a check rollup."""
     if not checks:
         return "none"
-    results = []
+    latest = {}
     for check in checks:
         # Commit statuses have "state"; check runs have "status" and "conclusion".
         if "state" in check:
-            pending = check["state"] in PENDING_CONTEXT_STATES
-            results.append(None if pending else check["state"])
+            identity = (None, check["context"])
+            result = None if check["state"] in PENDING_CONTEXT_STATES else check["state"]
         else:
-            results.append(check["conclusion"] if check["status"] == "COMPLETED" else None)
-    if None in results:
-        return "pending"
-    return "passed" if set(results) <= PASSING_RESULTS else "failed"
+            identity = (check["workflowName"], check["name"])
+            result = check["conclusion"] if check["status"] == "COMPLETED" else None
+        # A check that has not started has no usable start time, so any pending check
+        # is decided here and only completed ones are compared by their start.
+        if result is None:
+            return "pending"
+        # A new run on the same head leaves the results of the earlier run in the rollup.
+        if identity not in latest or check["startedAt"] >= latest[identity][0]:
+            latest[identity] = (check["startedAt"], result)
+    results = {result for _, result in latest.values()}
+    return "passed" if results <= PASSING_RESULTS else "failed"
 
 
 def is_renovate(author: dict) -> bool:
@@ -125,6 +141,38 @@ def write_json(path: Path, value: dict) -> None:
         raise
 
 
+@contextmanager
+def locked_state(state_directory: Path) -> Iterator[None]:
+    """Hold the state directory's lock so that no other process changes it meanwhile.
+
+    The operating system releases the lock when a process ends, so a crash
+    leaves nothing to clean up. The lock is not reentrant.
+    """
+    deadline = time.monotonic() + LOCK_TIMEOUT_SECONDS
+    with open(state_directory / "lock", "a+b") as stream:
+        while True:
+            try:
+                if os.name == "nt":
+                    stream.seek(0)
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as error:
+                if time.monotonic() >= deadline:
+                    raise WatchError(f"状態のロックを {LOCK_TIMEOUT_SECONDS} 秒以内に"
+                                     "取得できませんでした") from error
+                time.sleep(LOCK_RETRY_SECONDS)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(stream, fcntl.LOCK_UN)
+
+
 def reviews_path(state_directory: Path) -> Path:
     """Return the review record, which only the ``record`` command writes."""
     return state_directory / "reviews.json"
@@ -133,11 +181,12 @@ def reviews_path(state_directory: Path) -> Path:
 def record_review(state_directory: Path, key: str, head: str, reviewed_on: str) -> None:
     """Add a reviewed head to the record; recording the same head again changes nothing."""
     state_directory.mkdir(parents=True, exist_ok=True)
-    reviews = read_json(reviews_path(state_directory), {})
-    entries = reviews.setdefault(key, [])
-    if all(entry["head"] != head for entry in entries):
-        entries.append({"head": head, "date": reviewed_on})
-        write_json(reviews_path(state_directory), reviews)
+    with locked_state(state_directory):
+        reviews = read_json(reviews_path(state_directory), {})
+        entries = reviews.setdefault(key, [])
+        if all(entry["head"] != head for entry in entries):
+            entries.append({"head": head, "date": reviewed_on})
+            write_json(reviews_path(state_directory), reviews)
 
 
 def review_reason(pull_request: PullRequest, entries: list[dict]) -> str | None:
@@ -173,7 +222,8 @@ class Watcher:
         self.watch_path = state_directory / "watch.json"
         self.owner_path = state_directory / "owner"
         self.owner_token = uuid.uuid4().hex
-        self.owner_path.write_text(self.owner_token, encoding="utf-8")
+        with locked_state(state_directory):
+            self.owner_path.write_text(self.owner_token, encoding="utf-8")
 
     def is_owner(self) -> bool:
         """Return whether no later watcher has claimed the state directory."""
@@ -188,20 +238,25 @@ class Watcher:
             try:
                 pull_requests = self.fetch(repository)
             except WatchError as error:
+                if not self.is_owner():
+                    return
                 self.failures[repository] += 1
-                if self.failures[repository] == FAILURES_BEFORE_REPORT and self.is_owner():
+                if self.failures[repository] == FAILURES_BEFORE_REPORT:
                     print(f"取得エラー: {repository} の取得が {FAILURES_BEFORE_REPORT} 回続けて"
                           f"失敗しました。監視は続けます。{error}", flush=True)
                 continue
-            if not self.is_owner():
-                return
-            if self.failures[repository] >= FAILURES_BEFORE_REPORT:
-                print(f"取得回復: {repository} を再び取得できました。", flush=True)
-            self.failures[repository] = 0
-            self.process(repository, pull_requests)
+            # The lock keeps a new watcher from claiming the state between the
+            # ownership check and the last write, which would repeat notifications.
+            with locked_state(self.state_directory):
+                if not self.is_owner():
+                    return
+                if self.failures[repository] >= FAILURES_BEFORE_REPORT:
+                    print(f"取得回復: {repository} を再び取得できました。", flush=True)
+                self.failures[repository] = 0
+                self.process(repository, pull_requests)
 
     def process(self, repository: str, pull_requests: list[PullRequest]) -> None:
-        """Update the state for one repository and print its new notifications."""
+        """Update one repository's state and print its notifications, with the lock held."""
         now = self.clock()
         reviews = read_json(reviews_path(self.state_directory), {})
         state = read_json(self.watch_path, {})
@@ -211,18 +266,18 @@ class Watcher:
         for pull_request in pull_requests:
             entry = state.get(pull_request.key)
             if entry is None or entry["head"] != pull_request.head:
-                entry = {"head": pull_request.head, "first_seen": now, "notified_ci": []}
+                entry = {"head": pull_request.head, "first_seen": now, "notified_ci": None}
             updated[pull_request.key] = entry
             entries = reviews.get(pull_request.key, [])
             reason = review_reason(pull_request, entries)
             if (reason is None or pull_request.ci == "pending"
                     or now - entry["first_seen"] < self.stable_seconds
-                    or pull_request.ci in entry["notified_ci"]):
+                    or pull_request.ci == entry["notified_ci"]):
                 continue
             print(self.format_notification(pull_request, reason, entries), flush=True)
             # Marked only after printing: a watcher whose reader is gone fails above,
             # which leaves the notification for its successor.
-            entry["notified_ci"].append(pull_request.ci)
+            entry["notified_ci"] = pull_request.ci
         write_json(self.watch_path, updated)
 
     def format_notification(self, pull_request: PullRequest, reason: str,
@@ -264,10 +319,10 @@ def print_status(repositories: list[str], state_directory: Path) -> None:
 
 
 def repository_argument(value: str) -> str:
-    """Validate an ``owner/name`` repository argument."""
-    if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", value):
+    """Validate an ``owner/name`` argument and lowercase it, as GitHub ignores case."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9._-]+", value):
         raise argparse.ArgumentTypeError("owner/name の形で指定してください")
-    return value
+    return value.lower()
 
 
 def pull_request_argument(value: str) -> str:
@@ -293,6 +348,30 @@ def date_argument(value: str) -> str:
         raise argparse.ArgumentTypeError("YYYY-MM-DD の形で指定してください") from error
 
 
+def seconds_argument(value: str) -> float:
+    """Validate a finite number of seconds that is zero or more."""
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds < 0:
+        raise argparse.ArgumentTypeError("0 以上の秒数を指定してください")
+    return seconds
+
+
+def interval_argument(value: str) -> float:
+    """Validate the polling interval, which must leave time between two polls."""
+    seconds = seconds_argument(value)
+    if seconds < 1:
+        raise argparse.ArgumentTypeError("1 以上の秒数を指定してください")
+    return seconds
+
+
+def limit_argument(value: str) -> int:
+    """Validate a count that is one or more."""
+    limit = int(value)
+    if limit < 1:
+        raise argparse.ArgumentTypeError("1 以上の回数を指定してください")
+    return limit
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Return the command line parser."""
     parser = argparse.ArgumentParser(description="open な PR を監視し、レビューが必要なものを知らせる")
@@ -302,11 +381,13 @@ def build_parser() -> argparse.ArgumentParser:
     for command in (watch, status):
         command.add_argument("--repo", action="append", required=True, type=repository_argument,
                              dest="repositories", metavar="OWNER/NAME", help="対象（複数指定可）")
-    watch.add_argument("--interval-seconds", type=float, default=300, help="取得の間隔")
-    watch.add_argument("--stable-seconds", type=float, default=600,
+    watch.add_argument("--interval-seconds", type=interval_argument, default=300, help="取得の間隔")
+    watch.add_argument("--stable-seconds", type=seconds_argument, default=600,
                        help="同じ head をこの秒数以上観測してから通知する")
-    watch.add_argument("--duration-seconds", type=float, default=0, help="この秒数で終了する（0 は無期限）")
-    watch.add_argument("--daily-limit", type=int, default=5, help="同じ PR の 1 日のレビュー回数の上限")
+    watch.add_argument("--duration-seconds", type=seconds_argument, default=0,
+                       help="この秒数で終了する（0 は無期限）")
+    watch.add_argument("--daily-limit", type=limit_argument, default=5,
+                       help="同じ PR の 1 日のレビュー回数の上限")
     record = commands.add_parser("record", help="レビュー済みの head を記録する")
     record.add_argument("pull_request", type=pull_request_argument, metavar="OWNER/NAME#NUMBER")
     record.add_argument("head", type=head_argument, metavar="HEAD_SHA")
