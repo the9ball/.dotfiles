@@ -8,3 +8,5 @@ pending-item.txt
 gmail-filters-journal*.json
 gmail-filters-backup-*.json
 gmail-filters.lock
+/gmail-filters.toml
+/token-cache.json

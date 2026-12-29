@@ -103,6 +103,8 @@ fixture_diff=$'A\twinget.json' assert_check 'push change' 0 'pinned manifest exi
 assert_check 'unchanged push' 0 'skipping pinned version checks' 0 check-if-changed push "$fixture_before" "$fixture_sha"
 assert_check 'missing push before SHA' 0 'pinned manifest exists' 0 check-if-changed push '' "$fixture_sha"
 assert_check 'all-zero push before SHA' 0 'pinned manifest exists' 0 check-if-changed push 0000000000000000000000000000000000000000 "$fixture_sha"
+fixture_diff=$'M\twinget.json' assert_check 'dispatch change' 0 'pinned manifest exists' 0 check-if-changed workflow_dispatch "$fixture_before" "$fixture_sha"
+assert_check 'unchanged dispatch' 0 'skipping pinned version checks' 0 check-if-changed workflow_dispatch "$fixture_before" "$fixture_sha"
 fixture_diff_exit=128 assert_check 'unknown push base' 0 'pinned manifest exists' 0 check-if-changed push "$fixture_before" "$fixture_sha"
 
 write_manifest ''

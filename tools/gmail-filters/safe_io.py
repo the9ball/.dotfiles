@@ -1,5 +1,6 @@
 """Bounded, strict input handling and private, no-replace output publication."""
 
+from contextlib import contextmanager
 import json
 import os
 import secrets
@@ -182,6 +183,24 @@ def require_supported_filesystem(directory_fd, mountinfo_path=MOUNTINFO_PATH):
     types = filesystem_types(text, os.major(device), os.minor(device))
     if not types or not types <= SUPPORTED_FILESYSTEMS:
         raise InputError("UNSUPPORTED_FILESYSTEM")
+
+
+@contextmanager
+def private_work_directory():
+    """Yield a descriptor for the owner-only working directory on supported Linux storage."""
+    require_supported_platform()
+    try:
+        directory = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        raise InputError("UNSAFE_WORK_DIRECTORY") from None
+    try:
+        information = os.fstat(directory)
+        if information.st_uid != os.geteuid() or information.st_mode & 0o077:
+            raise InputError("UNSAFE_WORK_DIRECTORY")
+        require_supported_filesystem(directory)
+        yield directory
+    finally:
+        os.close(directory)
 
 
 class _Destination:
