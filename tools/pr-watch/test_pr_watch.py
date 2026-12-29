@@ -66,7 +66,6 @@ class ClassifyCiTests(unittest.TestCase):
             with self.subTest(checks=checks):
                 self.assertEqual(pr_watch.classify_ci(checks), expected)
 
-
     def test_only_latest_run_of_a_check_counts(self):
         """An earlier run's result is ignored in either order, but a queued rerun is pending."""
         old, new = "2020-01-01T00:00:00Z", "2020-01-02T00:00:00Z"
@@ -123,7 +122,6 @@ class FetchTests(unittest.TestCase):
             with self.subTest(problem=problem), mock.patch("subprocess.Popen", side_effect=problem), \
                     self.assertRaises(WatchError):
                 pr_watch.fetch_pull_requests(REPOSITORY)
-
 
     def test_timeout_kills_descendants_that_hold_the_pipes(self):
         """A timeout does not wait for a grandchild that inherited the output pipes."""
@@ -316,6 +314,19 @@ class WatcherTests(unittest.TestCase):
                 self.assertRaises(BrokenPipeError):
             self.watcher.poll()
         self.assertEqual(len(self.poll(self.new_watcher())), 1)
+
+    def test_lost_reader_does_not_repeat_printed_notifications(self):
+        """Only the line that could not be printed is sent again."""
+        later = PullRequest("owner/repo#2", NEW_HEAD, False, "passed", "https://example.invalid/2")
+        self.result = [pull_request(), later]
+        self.poll()
+        self.now += 600
+        with mock.patch("builtins.print", side_effect=[None, BrokenPipeError]), \
+                self.assertRaises(BrokenPipeError):
+            self.watcher.poll()
+        lines = self.poll(self.new_watcher())
+        self.assertEqual(len(lines), 1)
+        self.assertIn(later.key, lines[0])
 
     def test_repeated_failures_and_recovery_are_reported_once(self):
         """Only the third consecutive failure and the recovery print a line."""

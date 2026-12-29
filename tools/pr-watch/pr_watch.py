@@ -310,8 +310,10 @@ class Watcher:
                 continue
             print(self.format_notification(pull_request, reason, entries), flush=True)
             # Marked only after printing: a watcher whose reader is gone fails above,
-            # which leaves the notification for its successor.
+            # which leaves the notification for its successor. Saved line by line, so
+            # that a failure on a later line does not repeat this one.
             entry["notified_ci"] = pull_request.ci
+            write_json(self.watch_path, state | updated)
         write_json(self.watch_path, updated)
 
     def format_notification(self, pull_request: PullRequest, reason: str,
@@ -422,7 +424,7 @@ def build_parser() -> argparse.ArgumentParser:
     watch.add_argument("--stable-seconds", type=seconds_argument, default=600,
                        help="同じ head をこの秒数以上観測してから通知する")
     watch.add_argument("--duration-seconds", type=seconds_argument, default=0,
-                       help="この秒数で終了する（0 は無期限）")
+                       help="この秒数を過ぎたら、実行中の取得を終えて終了する（0 は無期限）")
     watch.add_argument("--daily-limit", type=limit_argument, default=5,
                        help="同じ PR の 1 日のレビュー回数の上限")
     record = commands.add_parser("record", help="レビュー済みの head を記録する")
