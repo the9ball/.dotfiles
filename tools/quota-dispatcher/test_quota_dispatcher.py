@@ -173,6 +173,25 @@ class DispatcherTests(unittest.TestCase):
         self.data["tasks"][0]["existing_families"] = [{"family": None, "verified": False}]
         self.hold("independence")
 
+    def test_missing_counterpart_is_not_independence_failure(self):
+        for reason in ("authorization", "UNKNOWN", "concurrency"):
+            with self.subTest(reason=reason):
+                self.data = sample()
+                self.data["tasks"][0].update(review_seats=1, allowed=[
+                    {"agent": "A", "role": "primary"}, {"agent": "B", "role": "review"}])
+                if reason == "authorization":
+                    self.data["tasks"][0]["allowed"].pop()
+                elif reason == "UNKNOWN":
+                    self.data["quota_windows"].pop(1)
+                else:
+                    self.data["agents"][1]["slots"] = 0
+                self.hold(reason)
+                result = propose(self.data)[0]
+                self.assertNotIn("independence", result["reasons"])
+                self.assertEqual(next(v["reasons"] for v in result["excluded"]
+                                      if (v["agent"], v["role"]) == ("A", "primary")),
+                                 ["counterpart-unavailable"])
+
     def test_independence_family_distinct(self):
         self.data["tasks"][0]["review_seats"] = 2
         self.data["agents"][2]["family"] = "B"

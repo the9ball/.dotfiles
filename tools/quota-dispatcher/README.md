@@ -62,6 +62,8 @@ proposed には assignments、window 別 predicted_p90_pct / available_pct / pre
 pressure（最大値）、score、duration_hours を含みます。hold には quota_hold、reasons、
 excluded（agent・role 別理由）を含みます。理由は UNKNOWN、exhausted（枯渇）、dependency、
 authorization、capability、independence、concurrency、deadline。複数理由を列挙できます。
+適格な担当自身には違反がなく、必要な別席の候補不足で組合せが成立しない場合は
+実際の理由を別席の excluded で示し、該当担当には counterpart-unavailable と記録します。
 利用枠制約だけを無視したら成立する候補があった HOLD のみ quota_hold が true です。
 
 freshness は各必須 window の最新観測と status（fresh/UNKNOWN）。

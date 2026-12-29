@@ -343,7 +343,7 @@ def allocate(parsed, strategy, digest):
                 "duration_hours": float(duration / 3600)})
         else:
             details = [{"agent": aid, "role": role, "reasons": reasons.get((aid, role)) or
-                        sorted(group_reasons[aid, role]) or ["independence"]}
+                        sorted(group_reasons[aid, role]) or ["counterpart-unavailable"]}
                        for aid in sorted(agents) for role in roles]
             task_reasons = {r for item in details for r in item["reasons"]}
             if not task.dependencies:
