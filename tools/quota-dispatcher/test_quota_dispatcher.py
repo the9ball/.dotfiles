@@ -16,11 +16,13 @@ REPO = "demo/project"
 
 
 def window(g, w="week", pct=None, field="predicted_p90_pct"):
+    """Build a synthetic window reference or amount."""
     result = {"group": g, "window": w}
     return result if pct is None else {**result, field: pct}
 
 
 def agent(a, g=None, **changes):
+    """Build a verified synthetic execution route with optional overrides."""
     return dict({"id": a, "family": a, "verified": True, "active": True,
                  "roles": ["primary", "review"], "kinds": ["code"], "repos": [REPO],
                  "slots": 20, "handoff": "none",
@@ -29,17 +31,20 @@ def agent(a, g=None, **changes):
 
 
 def observed(g, used=40, w="week", **changes):
+    """Build a UTC synthetic utilization observation."""
     return dict({**window(g, w), "period_hours": 168, "used_pct": used,
                  "observed_at": NOW, "reset_at": RESET}, **changes)
 
 
 def cost(a, group=None, pct=8, role="primary", **changes):
+    """Build a role-specific synthetic estimate."""
     return dict({"agent": a, "role": role, "kind": "code", "difficulty": "normal",
                  "windows": [window(group or a, pct=pct)], "duration_hours": 1,
                  "success": "high"}, **changes)
 
 
 def task(t="1", seats=0, phase="implementation", target="v1", **changes):
+    """Build a synthetic task with explicit allowed role pairs."""
     return dict({"key": {"repo": REPO, "task_id": t, "phase": phase, "target": target},
                  "kind": "code", "difficulty": "normal", "priority": 1,
                  "dependencies_resolved": True, "authorized": True,
@@ -48,6 +53,7 @@ def task(t="1", seats=0, phase="implementation", target="v1", **changes):
 
 
 def sample():
+    """Provide an independent three-agent snapshot for each case."""
     return {"as_of": NOW, "agents": [agent(a) for a in "ABC"],
             "quota_windows": [observed(a) for a in "ABC"],
             "cost_estimates": [cost(a, role=r) for a in "ABC" for r in ("primary", "review")],
@@ -55,33 +61,40 @@ def sample():
 
 
 def raw(data):
+    """Encode synthetic data as input bytes."""
     return json.dumps(data).encode()
 
 
 def propose(data):
+    """Run the quota allocation and return the task results."""
     return q.run(raw(data))["results"]
 
 
 def assignments(result):
+    """Extract the ordered agent-role pairs for assertions."""
     return [(v["agent"], v["role"]) for v in result["assignments"]]
 
 
 def inflight(t, a, role="primary", state="reserved", pct=0, group=None):
+    """Build a synthetic running, reserved or completed role row."""
     return {"key": t["key"], "agent": a, "role": role, "state": state,
             "windows": [window(group or a, pct=pct, field="remaining_reserved_pct")]}
 
 
 class DispatcherTests(unittest.TestCase):
     def setUp(self):
+        """Start each test with a fresh valid snapshot."""
         self.data = sample()
 
     def hold(self, reason, quota=False):
+        """Require a hold with the expected reason and quota classification."""
         r = propose(self.data)[0]
         self.assertEqual(r["status"], "hold")
         self.assertIn(reason, r["reasons"])
         self.assertEqual(r["quota_hold"], quota)
 
     def test_plan_example(self):
+        """Check the plan's reset-aware numerical selection example."""
         self.data["quota_windows"][1].update(used_pct=60, reset_at="2026-01-02T00:00:00Z")
         self.data["cost_estimates"][2]["windows"][0]["predicted_p90_pct"] = 4
         r = propose(self.data)[0]
@@ -89,11 +102,13 @@ class DispatcherTests(unittest.TestCase):
         self.assertAlmostEqual(r["pressure"], 4 / 30 * (1 + 1 / 7))
 
     def test_review_combo_and_reproducibility(self):
+        """Require all review seats and stable repeated output."""
         self.data["tasks"][0]["review_seats"] = 2
         self.assertEqual(assignments(propose(self.data)[0]), [("A", "primary"), ("B", "review"), ("C", "review")])
         self.assertEqual(q.run(raw(self.data)), q.run(raw(self.data)))
 
     def test_all_exhausted_even_zero(self):
+        """Check that zero predicted consumption cannot use a depleted window."""
         for o in self.data["quota_windows"]:
             o["used_pct"] = 90
         for c in self.data["cost_estimates"]:
@@ -101,12 +116,14 @@ class DispatcherTests(unittest.TestCase):
         self.hold("exhausted", True)
 
     def test_authorization(self):
+        """Ensure only specifically allowed agent-role pairs may be selected."""
         self.data["tasks"][0]["allowed"] = []
         self.hold("authorization")
         self.data["tasks"][0]["allowed"] = [{"agent": "C", "role": "primary"}]
         self.assertEqual(assignments(propose(self.data)[0]), [("C", "primary")])
 
     def test_multi_window(self):
+        """Ensure one exhausted mandatory window excludes a candidate."""
         for a in self.data["agents"]:
             a["required_windows"].append({**window(a["id"], "day"), "model_specific": False})
         for c in self.data["cost_estimates"]:
@@ -116,6 +133,7 @@ class DispatcherTests(unittest.TestCase):
         self.hold("exhausted", True)
 
     def test_shared_group_combined(self):
+        """Check combined consumption of roles spending the same quota."""
         self.data["tasks"][0]["review_seats"] = 2
         self.data["agents"][1] = agent("B", "A")
         self.data["quota_windows"].pop(1)
@@ -125,6 +143,7 @@ class DispatcherTests(unittest.TestCase):
         self.hold("exhausted", True)
 
     def test_virtual_reservation(self):
+        """Ensure an earlier proposal reserves capacity for subsequent tasks."""
         self.data["tasks"].append(task("2"))
         self.data["tasks"][0]["allowed"] = self.data["tasks"][1]["allowed"] = [{"agent": "A", "role": "primary"}]
         self.data["quota_windows"][0]["used_pct"] = 75
@@ -133,6 +152,7 @@ class DispatcherTests(unittest.TestCase):
         self.assertTrue(second["quota_hold"])
 
     def test_observation_states(self):
+        """Reject stale, future, reset or missing observations as unknown."""
         for change in [{"observed_at": "2025-12-31T22:59:59Z"},
                        {"observed_at": "2026-01-01T00:00:01Z"}, {"reset_at": NOW}]:
             with self.subTest(change=change):
@@ -144,6 +164,7 @@ class DispatcherTests(unittest.TestCase):
         self.hold("UNKNOWN")
 
     def test_latest_and_freshness_boundary(self):
+        """Check latest-observation selection and the inclusive freshness boundary."""
         self.data["quota_windows"][0]["observed_at"] = "2025-12-31T23:00:00Z"
         self.data["quota_windows"].append(observed("A", 89))
         self.assertEqual(assignments(propose(self.data)[0]), [("B", "primary")])
@@ -151,10 +172,12 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(assignments(propose(self.data)[0]), [("A", "primary")])
 
     def test_missing_estimate(self):
+        """Prevent allocation when cost estimates are absent."""
         self.data["cost_estimates"] = []
         self.hold("UNKNOWN")
 
     def test_done_reservation_not_slot(self):
+        """Charge outstanding completed consumption without using a concurrency slot."""
         previous = task("0")
         self.data["tasks"].append(previous)
         self.data["inflight"] = [inflight(previous, "A", state="done", pct=45)]
@@ -165,6 +188,7 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(assignments(propose(self.data)[0]), [("A", "primary")])
 
     def test_independence(self):
+        """Hold work when required model identity evidence is unknown."""
         self.data["tasks"][0]["review_seats"] = 1
         for a in self.data["agents"]:
             a["verified"] = False
@@ -174,6 +198,7 @@ class DispatcherTests(unittest.TestCase):
         self.hold("independence")
 
     def test_missing_counterpart_is_not_independence_failure(self):
+        """Preserve the actual exclusion when a different required role is unavailable."""
         for reason in ("authorization", "UNKNOWN", "concurrency"):
             with self.subTest(reason=reason):
                 self.data = sample()
@@ -192,12 +217,25 @@ class DispatcherTests(unittest.TestCase):
                                       if (v["agent"], v["role"]) == ("A", "primary")),
                                  ["counterpart-unavailable"])
 
+    def test_insufficient_review_seat_supply(self):
+        """Distinguish too few eligible seats from actual model-family conflicts."""
+        self.data["tasks"][0]["review_seats"] = 4
+        self.hold("insufficient-seats")
+        result = propose(self.data)[0]
+        self.assertNotIn("independence", result["reasons"])
+        self.assertFalse(result["quota_hold"])
+        self.data["tasks"][0]["review_seats"] = 3
+        self.hold("independence")
+        self.assertNotIn("insufficient-seats", propose(self.data)[0]["reasons"])
+
     def test_independence_family_distinct(self):
+        """Reject combinations with repeated reviewer families."""
         self.data["tasks"][0]["review_seats"] = 2
         self.data["agents"][2]["family"] = "B"
         self.hold("independence")
 
     def test_review_only_and_rework(self):
+        """Check standalone review and new-target implementation rework."""
         self.data["tasks"] = [task(phase="review", seats=2, existing_families=[{"family": "A", "verified": True}])]
         self.assertEqual(assignments(propose(self.data)[0]), [("B", "review"), ("C", "review")])
         self.data["tasks"][0]["existing_families"] = []
@@ -206,6 +244,7 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(assignments(propose(self.data)[0]), [("A", "primary"), ("B", "review"), ("C", "review")])
 
     def test_review_concurrency(self):
+        """Require concurrency capacity for every review seat."""
         self.data["tasks"][0]["review_seats"] = 2
         self.data["agents"][2]["slots"] = 0
         self.hold("concurrency")
@@ -219,6 +258,7 @@ class DispatcherTests(unittest.TestCase):
             self.hold("concurrency")
 
     def test_order_deadline_priority_key_target(self):
+        """Check task ordering, expired deadlines and distinct targets."""
         self.data["tasks"] = [task("m", priority=2), task("z", deadline="2026-01-01T02:00:00Z"),
                               task("a", priority=1), task("a", target="v2"), task("x", deadline=NOW)]
         results = propose(self.data)
@@ -227,6 +267,7 @@ class DispatcherTests(unittest.TestCase):
         self.assertIn("deadline", results[0]["reasons"])
 
     def test_duration_dep(self):
+        """Check dependency resolution and the combined duration boundary."""
         self.data["tasks"][0].update(review_seats=1, deadline="2026-01-01T01:59:59Z")
         self.hold("deadline")
         self.data["tasks"][0]["deadline"] = "2026-01-01T02:00:00Z"
@@ -235,6 +276,8 @@ class DispatcherTests(unittest.TestCase):
         self.hold("dependency")
 
     def test_reject_invalid_shapes(self):
+        """Exercise invalid types, keys, identities and cross-record relationships."""
+        # Each transform corrupts one valid snapshot; paired transforms create invalid role cardinalities.
         cases = [
             lambda d: d.pop("as_of"), lambda d: d.update(extra=1),
             lambda d: d["agents"][0].update(slots=True),
@@ -263,6 +306,7 @@ class DispatcherTests(unittest.TestCase):
                 q.run(invalid)
 
     def test_model_exemption(self):
+        """Allow a declared model-specific exemption but reject contradictory flags."""
         self.data["agents"][1] = agent("B", "A")
         self.data["quota_windows"].pop(1)
         for c in self.data["cost_estimates"][2:4]:
@@ -276,6 +320,7 @@ class DispatcherTests(unittest.TestCase):
             q.run(raw(self.data))
 
     def test_cli_and_no_service_calls(self):
+        """Check CLI outcomes and absence of service or file access by allocation."""
         path = Path(__file__).with_name("quota_dispatcher.py")
         result = subprocess.run([sys.executable, "-B", str(path), "-"], input=raw(self.data), capture_output=True)
         self.assertEqual(result.returncode, 0)
@@ -286,6 +331,7 @@ class DispatcherTests(unittest.TestCase):
             q.run(raw(self.data))
 
     def test_empty_windows_unknown_without_other_evidence(self):
+        """Treat a route without mandatory windows as unknown."""
         self.data["agents"] = [agent("A", required_windows=[])]
         self.data["quota_windows"] = []
         self.data["cost_estimates"] = []
@@ -293,6 +339,7 @@ class DispatcherTests(unittest.TestCase):
         self.hold("UNKNOWN")
 
     def test_unlisted_observation_and_model_estimate_rejected(self):
+        """Reject undeclared observations and costs for exempt windows."""
         self.data["quota_windows"].append(observed("A", 0, "day"))
         with self.assertRaises(ValueError):
             q.run(raw(self.data))
@@ -303,6 +350,7 @@ class DispatcherTests(unittest.TestCase):
             q.run(raw(self.data))
 
     def test_review_only_inflight_primary_rejected(self):
+        """Reject an implementation row on standalone review work."""
         review = task(phase="review", seats=1, existing_families=[{"family": "B", "verified": True}])
         self.data["tasks"] = [review]
         self.data["inflight"] = [inflight(review, "A"), inflight(review, "C", "review")]
@@ -310,6 +358,7 @@ class DispatcherTests(unittest.TestCase):
             q.run(raw(self.data))
 
     def test_partial_estimate_and_observation_never_zero(self):
+        """Require every window's explicit cost and observation."""
         self.data["tasks"][0]["allowed"] = [{"agent": "A", "role": "primary"}]
         self.data["agents"][0]["required_windows"].append({**window("A", "day"), "model_specific": False})
         self.data["quota_windows"].append(observed("A", 0, "day"))
@@ -320,6 +369,7 @@ class DispatcherTests(unittest.TestCase):
         self.hold("UNKNOWN")
 
     def test_fixture_invariants_and_frozen_expected_results(self):
+        """Replay fixture proposals against quotas, slots, and expected metrics."""
         data = json.loads(Path(__file__).with_name("comparison_fixture.json").read_text())
         encoded = raw(data)
         result = q.run(encoded, True)
@@ -349,6 +399,7 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(result["verdict"], "improved")
 
     def test_comparison(self):
+        """Check baseline comparison labels and priority of proposal count."""
         result = q.run(raw(self.data), True)
         self.assertEqual(set(result["comparison"]), {"quota", "fixed", "remaining"})
         self.assertEqual(result["verdict"], "equal")

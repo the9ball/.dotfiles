@@ -17,32 +17,38 @@ HANDOFF = {"none": D(0), "low": D(".1"), "high": D(".3")}
 
 
 def require(condition):
+    """Reject a malformed or inconsistent synthetic input."""
     if not condition:
         raise ValueError("invalid synthetic input")
 
 
 def fields(obj, names, optional=()):
+    """Validate the exact required and optional keys of an object."""
     require(type(obj) is dict and set(names.split()) <= obj.keys()
             and obj.keys() <= set(names.split()) | set(optional))
     return obj
 
 
 def array(value):
+    """Require a JSON array without coercing another input type."""
     require(type(value) is list)
     return value
 
 
 def string(value):
+    """Require a nonblank identifier or string value."""
     require(type(value) is str and bool(value.strip()))
     return value
 
 
 def flag(value):
+    """Require an actual JSON boolean."""
     require(type(value) is bool)
     return value
 
 
 def number(value, minimum=0, maximum=None, integral=False, positive=False):
+    """Check numeric type, finiteness, and requested bounds without coercion."""
     require(type(value) in ((int,) if integral else (int, D)))
     require(D(value).is_finite() and value >= minimum
             and (maximum is None or value <= maximum) and (not positive or value > 0))
@@ -50,21 +56,25 @@ def number(value, minimum=0, maximum=None, integral=False, positive=False):
 
 
 def enum(value, choices):
+    """Require a string drawn from the declared choices."""
     require(type(value) is str and value in choices)
     return value
 
 
 def stamp(value):
+    """Normalize a UTC ISO timestamp or reject a non-UTC value."""
     t = datetime.fromisoformat(string(value))
     require(t.utcoffset() == timedelta(0))
     return t.astimezone(timezone.utc)
 
 
 def seconds(delta):
+    """Convert a timed interval to exact Decimal seconds."""
     return D(delta.days * 86400 + delta.seconds) + D(delta.microseconds) / 1000000
 
 
 def unique(items):
+    """Build a keyed mapping, rejecting every duplicate key."""
     result = {}
     for key, value in items:
         require(key not in result)
@@ -73,24 +83,29 @@ def unique(items):
 
 
 def strings(values):
+    """Validate a list of distinct nonblank strings."""
     return set(unique((string(v), None) for v in array(values)))
 
 
 def window(obj):
+    """Return the composite identity of a quota window."""
     return string(obj["group"]), string(obj["window"])
 
 
 def amounts(values, field):
+    """Validate per-window percentages and index them by window identity."""
     return unique((window(fields(v, f"group window {field}")), D(number(v[field], maximum=100)))
                   for v in array(values))
 
 
 def key(obj):
+    """Validate and normalize the four-part task identity."""
     fields(obj, "repo task_id phase target")
     return string(obj["repo"]), string(obj["task_id"]), enum(obj["phase"], PHASES), string(obj["target"])
 
 
 def family(obj):
+    """Return a possibly unknown model family and its verification flag."""
     fields(obj, "family verified")
     return (None if obj["family"] is None else string(obj["family"])), flag(obj["verified"])
 
@@ -123,6 +138,7 @@ class Task:
 
 
 def load_agent(obj):
+    """Validate one execution route and its window declarations."""
     fields(obj, "id family verified active roles kinds repos slots handoff required_windows exempt_model_windows")
     roles = strings(obj["roles"])
     require(roles <= ROLES)
@@ -137,11 +153,13 @@ def load_agent(obj):
 
 
 def load_task(obj):
+    """Validate task constraints, allowed roles and independence evidence."""
     fields(obj, "key kind difficulty priority dependencies_resolved authorized allowed existing_families review_seats",
            ("deadline",))
     k = key(obj["key"])
     seats = number(obj["review_seats"], integral=True)
     require(k[2] != "review" or seats > 0)
+    # Validate each permission pair before constructing the unique route-role set.
     allowed = set(unique(((string(v["agent"]), enum(v["role"], ROLES)), None)
                          for v in map(lambda v: fields(v, "agent role"), array(obj["allowed"]))))
     existing = list(unique((f[0], f) for f in map(family, array(obj["existing_families"]))).values())
@@ -151,6 +169,7 @@ def load_task(obj):
 
 
 def load_observation(obj):
+    """Validate an observation and index it by window and time."""
     fields(obj, "group window period_hours used_pct observed_at reset_at")
     observed, reset = stamp(obj["observed_at"]), stamp(obj["reset_at"])
     return (window(obj), observed), (D(number(obj["period_hours"], positive=True)) * 3600,
@@ -158,6 +177,7 @@ def load_observation(obj):
 
 
 def load_cost(obj):
+    """Validate one role-specific estimate and its per-window consumption."""
     fields(obj, "agent role kind difficulty windows duration_hours success")
     return (string(obj["agent"]), enum(obj["role"], ROLES), string(obj["kind"]), string(obj["difficulty"])), (
         amounts(obj["windows"], "predicted_p90_pct"), D(number(obj["duration_hours"], positive=True)) * 3600,
@@ -165,16 +185,19 @@ def load_cost(obj):
 
 
 def load_inflight(obj):
+    """Validate the identity, state and outstanding amounts of a reservation."""
     fields(obj, "key agent role state windows")
     return (key(obj["key"]), enum(obj["role"], ROLES), string(obj["agent"])), (
         enum(obj["state"], {"running", "reserved", "done"}), amounts(obj["windows"], "remaining_reserved_pct"))
 
 
 def pairs(items):
+    """Reject duplicate JSON object keys during decoding."""
     return unique(items)
 
 
 def decode(raw):
+    """Parse the input and validate all cross-record and shared-window invariants."""
     data = fields(json.loads(raw, object_pairs_hook=pairs, parse_float=D,
                              parse_constant=lambda _: require(False)),
                   "as_of agents quota_windows cost_estimates inflight tasks", ("fixed_primary",))
@@ -218,10 +241,12 @@ def decode(raw):
 
 
 def known(f):
+    """Recognize a model family with affirmative verification."""
     return f[0] is not None and f[1]
 
 
 def summed(combo, estimates):
+    """Aggregate every role's predicted consumption by shared window."""
     result = defaultdict(D)
     for pair in combo:
         for w, amount in estimates[pair][0].items():
@@ -230,6 +255,7 @@ def summed(combo, estimates):
 
 
 def independent(combo, agents, task):
+    """Check review-family separation from implementers and other seats."""
     reviewers = [agents[aid].family for aid, role in combo if role == "review"]
     if not reviewers:
         return True
@@ -241,6 +267,7 @@ def independent(combo, agents, task):
 
 
 def allocate(parsed, strategy, digest):
+    """Allocate entire role combinations in task order using one selection strategy."""
     now, agents, tasks, latest, costs, inflight, fixed = parsed
     reservations, slots = defaultdict(D), Counter()
     for (_, _, aid), (state, consumption) in inflight.items():
@@ -250,6 +277,7 @@ def allocate(parsed, strategy, digest):
     fresh = {w: 0 <= seconds(now - obs) <= 3600 and reset > now
              for w, (obs, _, _, reset) in latest.items()}
     results = []
+    # Undated tasks sort last; priority and identity break equal-deadline ties.
     for k, task in sorted(tasks.items(), key=lambda item: (
             item[1].deadline or datetime.max.replace(tzinfo=timezone.utc), item[1].priority, item[0])):
         if any(ik == k for ik, _, _ in inflight):
@@ -290,6 +318,7 @@ def allocate(parsed, strategy, digest):
                     eligible[role].append(pair)
         if strategy == "fixed" and k[2] == "implementation":
             eligible["primary"] = [p for p in eligible["primary"] if p[0] == fixed]
+        # The remaining-capacity baseline ranks by its weakest mandatory quota window.
         rank = lambda p: (-min(available[w] for w in agents[p[0]].required), p[0])
         if strategy == "remaining":
             for role in roles:
@@ -329,6 +358,7 @@ def allocate(parsed, strategy, digest):
                     agents[p[0]].handoff for p in combo)
                 choices.append((score, combo, usage, pressure, peak, duration))
         if choices:
+            # Use the full ordered role IDs to resolve equal quota strategy scores.
             chosen = min(choices, key=lambda x: (x[0], x[1])) if strategy == "quota" else choices[0]
             score, combo, usage, pressure, peak, duration = chosen
             for aid, _ in combo:
@@ -346,6 +376,8 @@ def allocate(parsed, strategy, digest):
                         sorted(group_reasons[aid, role]) or ["counterpart-unavailable"]}
                        for aid in sorted(agents) for role in roles]
             task_reasons = {r for item in details for r in item["reasons"]}
+            if len(eligible["review"]) < task.seats:
+                task_reasons.add("insufficient-seats")
             if not task.dependencies:
                 task_reasons.add("dependency")
             if not task.authorized or not task.allowed:
@@ -377,6 +409,7 @@ def allocate(parsed, strategy, digest):
 
 
 def metrics(output):
+    """Measure proposals, quota-only holds and maximum observed proposal pressure."""
     results = output["results"]
     proposed = [r for r in results if r["status"] == "proposed"]
     return {"proposals": len(proposed), "quota_holds": sum(r.get("quota_hold", False) for r in results),
@@ -384,10 +417,12 @@ def metrics(output):
 
 
 def quality(m):
+    """Express the ordered comparison criteria as a maximizable tuple."""
     return m["proposals"], -m["quota_holds"], -m["max_pressure"]
 
 
 def run(raw, compare=False):
+    """Return deterministic proposals and optionally compare the two baseline strategies."""
     parsed = decode(raw)
     digest = sha256(raw).hexdigest()
     output = allocate(parsed, "quota", digest)
@@ -405,6 +440,7 @@ def run(raw, compare=False):
 
 
 def main(argv=None):
+    """Read synthetic input and emit JSON or exit 2 without a proposal on error."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", help="synthetic JSON file, or - for stdin")
     parser.add_argument("--compare", action="store_true")
