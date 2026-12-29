@@ -430,7 +430,7 @@ def build_parser() -> argparse.ArgumentParser:
     watch.add_argument("--stable-seconds", type=seconds_argument, default=600,
                        help="同じ head をこの秒数以上観測してから通知する")
     watch.add_argument("--duration-seconds", type=seconds_argument, default=0,
-                       help="この秒数を過ぎたら、実行中の取得を終えて終了する（0 は無期限）")
+                       help="この秒数を過ぎたら、その回の全リポジトリの取得を終えてから終了する（0 は無期限）")
     watch.add_argument("--daily-limit", type=limit_argument, default=5,
                        help="同じ PR の 1 日のレビュー回数の上限")
     record = commands.add_parser("record", help="レビュー済みの head を記録する")
