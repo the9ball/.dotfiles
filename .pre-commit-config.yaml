@@ -135,3 +135,10 @@ repos:
         stages: [manual]
         pass_filenames: false
         files: '^(tools/muse-backup/|\.pre-commit-config\.yaml$)'
+      - id: quota-dispatcher-tests
+        name: Quota dispatcher unit tests
+        language: system
+        entry: sh -c 'cd tools/quota-dispatcher && python3 -B -m unittest discover -s . -p "test_*.py"'
+        stages: [manual]
+        pass_filenames: false
+        files: '^(tools/quota-dispatcher/|\.pre-commit-config\.yaml$)'
