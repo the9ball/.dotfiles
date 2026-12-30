@@ -438,6 +438,19 @@ class WatcherTests(unittest.TestCase):
         self.assertIn("取得回復", self.poll()[0])
         self.assertEqual(self.poll(), [])
 
+    def test_lost_reader_leaves_failure_report_for_successor(self):
+        """An outage or a recovery that could not be printed is sent by the next watcher."""
+        working, self.result = self.result, WatchError("x")
+        self.poll()
+        self.poll()
+        for text in ("取得エラー", "取得回復"):
+            with self.subTest(text=text):
+                with mock.patch("builtins.print", side_effect=BrokenPipeError), \
+                        self.assertRaises(BrokenPipeError):
+                    self.new_watcher().poll()
+                self.assertIn(text, self.poll(self.new_watcher())[0])
+            self.result = working
+
     def test_failure_keeps_stable_period(self):
         """A failed poll does not forget when the head was first seen."""
         self.poll()
@@ -607,6 +620,90 @@ class WatcherTests(unittest.TestCase):
         self.comments = [comment()]
         self.assertEqual(len(self.poll(self.new_watcher())), 1)
 
+    def test_failures_in_a_row_are_counted_across_restarts(self):
+        """Restarting neither repeats the report of an outage nor loses its recovery."""
+        pull_requests, self.result = self.result, WatchError("x")
+        lines = [self.poll(self.new_watcher()) for _ in range(5)]
+        self.assertEqual([len(line) for line in lines], [0, 0, 1, 0, 0])
+        self.assertIn("取得エラー", lines[2][0])
+        self.result = pull_requests
+        recovered = self.poll(self.new_watcher())
+        self.assertEqual(len(recovered), 1)
+        self.assertIn("取得回復", recovered[0])
+        self.assertEqual(self.poll(self.new_watcher()), [])
+
+    def test_comments_during_failures_before_first_reading_survive_restart(self):
+        """A restart during an outage does not move the start of the first reading."""
+        self.record(NEW_HEAD)
+        pending, self.comments = [comment(created=self.now + 5)], WatchError("x")
+        for _ in range(3):
+            self.poll()
+            self.now += 300
+        restarted = self.new_watcher()
+        self.comments = pending
+        lines = self.poll(restarted)
+        self.assertEqual(len(lines), 2)
+        self.assertIn("取得回復", lines[0])
+        self.assertIn("新しいコメント", lines[1])
+
+    def run_polls(self, watcher, exit_on_notification):
+        """Run the watcher, ten minutes passing between polls, and return its output lines."""
+        polls = []
+        poll_once = watcher.poll
+
+        def poll():
+            """Poll, let time pass, and hand over to a newer watcher after the fourth."""
+            poll_once()
+            polls.append(self.now)
+            self.now += 600
+            if len(polls) == 4:
+                self.new_watcher()
+
+        elapsed = [0.0]
+
+        def sleep(seconds):
+            """Advance the simulated clock instead of waiting."""
+            elapsed[0] += seconds
+
+        output = io.StringIO()
+        with mock.patch.object(watcher, "poll", poll), contextlib.redirect_stdout(output), \
+                mock.patch("pr_watch.time.monotonic", lambda: elapsed[0]), \
+                mock.patch("pr_watch.time.sleep", sleep):
+            watcher.run(1, 0, exit_on_notification)
+        return len(polls), output.getvalue().splitlines()
+
+    def test_exit_on_notification_ends_run_after_the_whole_poll(self):
+        """The run goes on while silent and ends once every repository was read."""
+        def new_watcher():
+            """Return a watcher of two repositories with one ready pull request each."""
+            return pr_watch.Watcher(
+                ["owner/a", "owner/b"], self.state, 600, 2,
+                lambda repository: [pr_watch.PullRequest(
+                    **vars(pull_request()) | {"key": f"{repository}#1"})],
+                lambda: self.now, self.fetch_comments)
+
+        polls, lines = self.run_polls(new_watcher(), True)
+        self.assertEqual((polls, len(lines)), (2, 2))
+        self.assertEqual(self.run_polls(new_watcher(), True), (4, []))
+
+    def test_run_continues_after_notification_by_default(self):
+        """Without the option, a notification does not end the run."""
+        polls, lines = self.run_polls(self.watcher, False)
+        self.assertEqual((polls, len(lines)), (4, 1))
+
+    def test_every_kind_of_notification_ends_run(self):
+        """Comments, outages, and recoveries end the run as well."""
+        pull_requests, self.result = self.result, WatchError("x")
+        polls, lines = self.run_polls(self.new_watcher(), True)
+        self.assertEqual((polls, len(lines)), (3, 1))
+        self.result = []
+        polls, lines = self.run_polls(self.new_watcher(), True)
+        self.assertEqual((polls, len(lines)), (1, 1))
+        self.record(NEW_HEAD)
+        self.comments = [comment(created=self.now - 120)]
+        polls, lines = self.run_polls(self.new_watcher(), True)
+        self.assertEqual((polls, len(lines)), (1, 1))
+
     def test_duration_ends_run(self):
         """The run returns once the duration has passed, before the next poll."""
         self.result = []
@@ -631,6 +728,14 @@ class CommandTests(unittest.TestCase):
             with self.subTest(arguments=arguments), contextlib.redirect_stderr(io.StringIO()), \
                     self.assertRaises(SystemExit):
                 pr_watch.build_parser().parse_args([*arguments, "--state-dir", "unused"])
+
+    def test_watch_passes_exit_option(self):
+        """The watch command ends on a notification only when asked to."""
+        for options, expected in (([], False), (["--exit-on-notification"], True)):
+            with self.subTest(options=options), mock.patch("pr_watch.Watcher") as watcher, \
+                    mock.patch.object(sys, "stdout"), mock.patch.object(sys, "stderr"):
+                pr_watch.main(["watch", "--repo", REPOSITORY, "--state-dir", "unused", *options])
+                watcher.return_value.run.assert_called_once_with(300, 0, expected)
 
     def run_script(self, *arguments):
         """Run the script in a process whose default output encoding is not UTF-8."""

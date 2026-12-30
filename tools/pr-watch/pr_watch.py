@@ -2,7 +2,9 @@
 
 Each standard output line of the ``watch`` command is meant to become one
 notification for the agent that runs it, so nothing is printed while there is
-nothing to act on. GitHub is only read, through the ``gh`` CLI.
+nothing to act on. With ``--exit-on-notification`` the exit itself is the signal,
+for hosts that wake the agent when a background process ends. GitHub is only read,
+through the ``gh`` CLI.
 """
 
 import argparse
@@ -367,9 +369,10 @@ def review_reason(pull_request: PullRequest, entries: list[dict]) -> str | None:
 class Watcher:
     """Poll repositories and print one line per reviewable pull request or new comment.
 
-    The heads seen and the notifications sent are kept in the state directory,
-    so a restarted watcher neither repeats a notification nor restarts the
-    wait for a stable head, and reports the comments posted while none ran.
+    The heads seen, the notifications sent, and the failures in a row are kept in
+    the state directory, so a restarted watcher neither repeats a notification nor
+    restarts the wait for a stable head, and reports the comments posted while none
+    ran.
     """
 
     def __init__(self, repositories: list[str], state_directory: Path, stable_seconds: float,
@@ -387,10 +390,11 @@ class Watcher:
         self.clock = clock
         self.fetch_comments = fetch_comments
         self.first_since = github_time(clock() - COMMENT_OVERLAP_SECONDS)
-        self.failures = {}
+        self.notified = False
         state_directory.mkdir(parents=True, exist_ok=True)
         self.watch_path = state_directory / "watch.json"
         self.comments_path = state_directory / "comments.json"
+        self.failures_path = state_directory / "failures.json"
         self.owner_path = state_directory / "owner"
         self.owner_token = uuid.uuid4().hex
         with locked_state(state_directory):
@@ -402,6 +406,11 @@ class Watcher:
             return self.owner_path.read_text(encoding="utf-8") == self.owner_token
         except FileNotFoundError:
             return False
+
+    def notify(self, line: str) -> None:
+        """Print one notification line and remember that there was one."""
+        print(line, flush=True)
+        self.notified = True
 
     def poll(self) -> None:
         """Check every repository once, printing notifications and failure changes."""
@@ -415,25 +424,29 @@ class Watcher:
     def poll_part[Result](self, repository: str, label: str, fetch: Callable[[str], Result],
                           process: Callable[[str, Result], None]) -> bool:
         """Fetch and process one kind of data; return False once another watcher took over."""
-        failures = self.failures.get(label, 0)
         try:
             result = fetch(repository)
         except WatchError as error:
-            if not self.is_owner():
-                return False
-            self.failures[label] = failures + 1
-            if self.failures[label] == FAILURES_BEFORE_REPORT:
-                print(f"取得エラー: {label} の取得が {FAILURES_BEFORE_REPORT} 回続けて"
-                      f"失敗しました。監視は続けます。{error}", flush=True)
+            with locked_state(self.state_directory):
+                if not self.is_owner():
+                    return False
+                failures = read_json(self.failures_path, {})
+                failures[label] = failures.get(label, 0) + 1
+                if failures[label] == FAILURES_BEFORE_REPORT:
+                    self.notify(f"取得エラー: {label} の取得が {FAILURES_BEFORE_REPORT} 回続けて"
+                                f"失敗しました。回復したら知らせます。{error}")
+                write_json(self.failures_path, failures)
             return True
         # The lock keeps a new watcher from claiming the state between the
         # ownership check and the last write, which would repeat notifications.
         with locked_state(self.state_directory):
             if not self.is_owner():
                 return False
-            if failures >= FAILURES_BEFORE_REPORT:
-                print(f"取得回復: {label} を再び取得できました。", flush=True)
-            self.failures[label] = 0
+            failures = read_json(self.failures_path, {})
+            if label in failures:
+                if failures.pop(label) >= FAILURES_BEFORE_REPORT:
+                    self.notify(f"取得回復: {label} を再び取得できました。")
+                write_json(self.failures_path, failures)
             process(repository, result)
         return True
 
@@ -456,7 +469,7 @@ class Watcher:
                     or now - entry["first_seen"] < self.stable_seconds
                     or pull_request.ci == entry["notified_ci"]):
                 continue
-            print(self.format_notification(pull_request, reason, entries), flush=True)
+            self.notify(self.format_notification(pull_request, reason, entries))
             # Marked only after printing: a watcher whose reader is gone fails above,
             # which leaves the notification for its successor. Saved line by line, so
             # that a failure on a later line does not repeat this one.
@@ -470,7 +483,12 @@ class Watcher:
             state = read_json(self.comments_path, {})
             open_keys = read_json(self.watch_path, {})
             followed = self.followed_keys()
-        since = state.get(repository, {}).get("since", self.first_since)
+            if repository not in state:
+                # Saved before the first reading, so that a watcher restarted while
+                # reading fails still reports the comments posted since this one started.
+                state[repository] = {"since": self.first_since, "notified": {}}
+                write_json(self.comments_path, state)
+        since = state[repository]["since"]
         numbers = [key.partition("#")[2] for key in open_keys
                    if key.startswith(f"{repository}#") and key in followed]
         started = self.clock()
@@ -488,7 +506,7 @@ class Watcher:
         questions = read_json(questions_path(self.state_directory), {})
         followed = self.followed_keys()
         state = read_json(self.comments_path, {})
-        entry = state.setdefault(repository, {"since": self.first_since, "notified": {}})
+        entry = state[repository]
         settled = github_time(self.clock() - COMMENT_SETTLE_SECONDS)
         for comment in sorted(comments, key=lambda comment: comment.created):
             # The time filter of GitHub also returns older comments that were edited.
@@ -498,8 +516,7 @@ class Watcher:
                 continue
             waiting = len(questions.get(comment.key, []))
             note = f" 回答待ちの質問={waiting}件" if waiting else ""
-            print(f"新しいコメント: {comment.key} 投稿者={comment.author}{note} {comment.url}",
-                  flush=True)
+            self.notify(f"新しいコメント: {comment.key} 投稿者={comment.author}{note} {comment.url}")
             # Saved line by line after printing, for the same reasons as in process.
             entry["notified"][comment.identity] = comment.created
             write_json(self.comments_path, state)
@@ -521,11 +538,17 @@ class Watcher:
                 f"head={pull_request.head}{previous} 本日のレビュー={count}/{self.daily_limit}回{limit} "
                 f"{pull_request.url}")
 
-    def run(self, interval_seconds: float, duration_seconds: float) -> None:
-        """Poll until another watcher takes over or the duration (0 for none) has passed."""
+    def run(self, interval_seconds: float, duration_seconds: float,
+            exit_on_notification: bool = False) -> None:
+        """Poll until another watcher takes over or the duration (0 for none) has passed.
+
+        With exit_on_notification, also stop after the first poll that printed one.
+        """
         deadline = time.monotonic() + duration_seconds if duration_seconds else float("inf")
         while True:
             self.poll()
+            if exit_on_notification and self.notified:
+                return
             next_poll = time.monotonic() + interval_seconds
             while time.monotonic() < next_poll:
                 if not self.is_owner() or time.monotonic() >= deadline:
@@ -635,6 +658,8 @@ def build_parser() -> argparse.ArgumentParser:
                        help="同じ head をこの秒数以上観測してから通知する")
     watch.add_argument("--duration-seconds", type=seconds_argument, default=0,
                        help="この秒数を過ぎたら、その回の全リポジトリの取得を終えてから終了する（0 は無期限）")
+    watch.add_argument("--exit-on-notification", action="store_true",
+                       help="通知を出力したら、その回の全リポジトリの取得を終えてから終了する")
     watch.add_argument("--daily-limit", type=limit_argument, default=5,
                        help="同じ PR の 1 日のレビュー回数の上限")
     record = commands.add_parser("record", help="レビュー済みの head を記録する")
@@ -671,7 +696,8 @@ def main(arguments: list[str] | None = None) -> int:
             print_status(options.repositories, options.state_dir)
         else:
             Watcher(options.repositories, options.state_dir, options.stable_seconds,
-                    options.daily_limit).run(options.interval_seconds, options.duration_seconds)
+                    options.daily_limit).run(options.interval_seconds, options.duration_seconds,
+                                             options.exit_on_notification)
     except WatchError as error:
         print(f"エラー: {error}", flush=True)
         return 1
