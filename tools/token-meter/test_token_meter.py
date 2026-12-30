@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import unittest
 from unittest import mock
 import urllib.error
@@ -545,6 +546,30 @@ class SlackSending(unittest.TestCase):
             transport.assert_called_once()
             transport.return_value.request.assert_called_once()
             self.assertTrue(response.closed)
+
+    def test_close_failures_never_chain_sensitive_http_or_read_errors(self):
+        """Close outside raw HTTP/read exception handlers, including on interruption."""
+        for status, read_fails in ((403, False), (200, False), (200, True)):
+            for failure in (KeyboardInterrupt(), RuntimeError(FAKE_WEBHOOK)):
+                with self.subTest(status=status, read_fails=read_fails, failure=type(failure).__name__):
+                    response = self.response(status, b"ok")
+                    response.reason = FAKE_WEBHOOK
+                    expected = KeyboardInterrupt if isinstance(failure, KeyboardInterrupt) else CollectorError
+                    with (mock.patch("http.client.HTTPSConnection") as transport,
+                          mock.patch.object(response, "read", side_effect=RuntimeError(FAKE_WEBHOOK) if read_fails
+                                            else None, return_value=b"ok") as read,
+                          mock.patch.object(response, "close", side_effect=failure) as close,
+                          self.assertRaises((KeyboardInterrupt, Exception)) as raised):
+                        transport.return_value.getresponse.return_value = response
+                        token_meter.send_slack(FAKE_WEBHOOK, "synthetic")
+                    transport.return_value.request.assert_called_once()
+                    self.assertEqual(read.call_count, int(status == 200))
+                    close.assert_called_once()
+                    self.assertIsInstance(raised.exception, expected)
+                    self.assertIsNone(raised.exception.__context__)
+                    self.assertNotIn(FAKE_WEBHOOK, "".join(traceback.format_exception(raised.exception)))
+                    if expected is CollectorError:
+                        self.assertEqual(str(raised.exception), "Slack delivery is unknown; no automatic retry")
 
     def test_truncated_content_length_does_not_accept_an_ok_prefix(self):
         """Reject incomplete HTTP success bodies even when they begin with ok."""

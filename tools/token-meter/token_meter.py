@@ -513,22 +513,35 @@ def send_slack(url, text):
         request = urllib.request.Request(url, data=json.dumps({"text": text}).encode("utf-8"),
                                          method="POST", headers={"Content-Type": "application/json"})
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), RejectRedirects)
-        with opener.open(request, timeout=SEND_TIMEOUT_SECONDS) as response:
-            status = response.status
-            body = response.read(3) if status == 200 else None
-            # A bounded read can return short at premature EOF without raising IncompleteRead.
-            if body is not None and len(body) < 3 and response.length:
-                raise EOFError
+        response = opener.open(request, timeout=SEND_TIMEOUT_SECONDS)
     except urllib.error.HTTPError as error:
-        try:
-            with error:
-                status = error.code
-        except Exception:
-            raise CollectorError("Slack delivery is unknown; no automatic retry") from None
-        body = None
+        # Leave the exception handler before closing a response: an interruption
+        # during close must not expose the original HTTP reason phrase.
+        response = error
+        status = error.code
     except Exception:
-        # A disconnect or failed response read can happen after Slack accepted the post.
         raise CollectorError("Slack delivery is unknown; no automatic retry") from None
+    else:
+        status = None
+    body = None
+    failed = False
+    try:
+        with response:
+            if status is None:
+                try:
+                    status = response.status
+                    body = response.read(3) if status == 200 else None
+                    # A bounded read can return short at premature EOF without raising IncompleteRead.
+                    if body is not None and len(body) < 3 and response.length:
+                        failed = True
+                except Exception:
+                    # Do not leave a raw read exception active during response close.
+                    failed = True
+    except Exception:
+        failed = True
+    if failed:
+        # A disconnect or failed response read can happen after Slack accepted the post.
+        raise CollectorError("Slack delivery is unknown; no automatic retry")
     if status != 200:
         raise CollectorError(f"Slack rejected the post with HTTP status {status}")
     if body != b"ok":
@@ -640,7 +653,6 @@ def main(arguments=None):
         # The full message would put a personal path into the log of a scheduled run.
         print(f"error: a file could not be accessed: {error.strerror}", file=sys.stderr)
         return 1
-    return 0
 
 
 if __name__ == "__main__":

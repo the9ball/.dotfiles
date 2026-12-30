@@ -179,8 +179,11 @@ APIキーやWebhook URLを書いたファイルは、`chmod 600`で本人だけ�
 | `Resend could not be reached or did not answer in time` | 送信されたかどうかは不明です。Resendの管理画面で確認します。 |
 | `Slack webhook URL is invalid` | 標準形式のURLか確認します。URLそのものはログに出しません。 |
 | `Slack has no usable plan-wide window` | 有効な5時間枠・週間枠がないので投稿しません。 |
+| `Slack: skipped duplicate plan-wide window` | 同じサービス・同じ枠の値が重複しているため、その枠だけを省略します。 |
+| `Slack: skipped window with invalid JST reset time` | リセット日時をJSTに変換できないため、その枠だけを省略します。 |
 | `Slack rejected the post with HTTP status ...` / `Slack returned an unexpected success response` | Slackの設定、チャンネル、および応答状況を確認します。 |
 | `Slack delivery is unknown; no automatic retry` | 投稿済みか不明です。投稿先チャンネルを確認します。 |
+| `Slack route failed` | Slack経路の予期せぬ失敗です。詳細は秘密を含む可能性があるため表示しません。メール経路の結果とSlack側の設定を確認します。 |
 | `mail route failed` | Slack有効時のメール経路の予期せぬ失敗です。詳細は秘密を含む可能性があるため表示しません。上記の安全なメール側エラーはSlack有効時も表示します。 |
 
 取得に失敗したサービスは警告を出して省略し、残りのサービスだけを送ります。両方とも失敗した場合は、送信せずに終了コード1で終わります。
