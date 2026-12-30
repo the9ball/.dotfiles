@@ -704,6 +704,19 @@ class CommandTests(unittest.TestCase):
             self.assertEqual(pr_watch.read_json(pr_watch.posted_path(state), {}),
                              {KEY: ["issuecomment-1", "issuecomment-2"]})
 
+    def test_comment_records_change_only_under_lock(self):
+        """Recording a comment and closing a question need the lock, or updates could be lost."""
+        with tempfile.TemporaryDirectory() as temporary:
+            state = Path(temporary)
+            pr_watch.record_comment(state, KEY, "issuecomment-1", is_question=True)
+            with mock.patch("pr_watch.LOCK_TIMEOUT_SECONDS", 0), pr_watch.locked_state(state):
+                with self.assertRaises(WatchError):
+                    pr_watch.record_comment(state, KEY, "issuecomment-2", is_question=True)
+                with self.assertRaises(WatchError):
+                    pr_watch.close_question(state, KEY, "issuecomment-1")
+            for path in (pr_watch.posted_path(state), pr_watch.questions_path(state)):
+                self.assertEqual(pr_watch.read_json(path, {}), {KEY: ["issuecomment-1"]})
+
     def test_status_lists_waiting_questions_of_the_repositories(self):
         """Questions are listed even on closed threads and when GitHub cannot be read."""
         with tempfile.TemporaryDirectory() as temporary:
