@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -1582,7 +1583,7 @@ class InstructionTests(unittest.TestCase):
             "When the completion state includes Ready and the reviews in step 2 and all others that the ready check requires converge and every other ready-check condition holds, the submitter or the designated Ready-transition actor marks the PR ready under the rules of this section.",
             "At least one local agent that did not participate in the implementation reviews the complete comparison of the actual Ready head in a fresh context and records its verdict with the full head SHA in the PR.",
             "This review counts only when it meets every condition of [Qualified independent review](#qualified-independent-review), including role, service, and model verified from runtime or service evidence; the model-evidence exception in step 2 does not apply.",
-            "The user, or a session other than the reviewing session on the same machine that can read the execution records or startup output, may verify that evidence; record in the PR who verified it and from what.",
+            "The user, or a session on the same machine other than the reviewing session, including the parent session that started it, that can read the execution records or startup output, may verify that evidence; record in the PR who verified it and from what.",
             "An executor that cannot establish that verification reports the review as pending instead of counting it.",
             "For a correction eligible under [Post-Ready limited rereview](#post-ready-limited-rereview), an autonomous agent's qualifying composite evidence satisfies step 2; the local-agent review still covers the complete comparison of the new head.",
             "The flow applies to open pull requests as well as new ones once the declaration is on the default branch.",
@@ -1601,6 +1602,17 @@ class InstructionTests(unittest.TestCase):
         transitions = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/execution-lifecycle-gate/tests/review-transitions.md")
         for case in ("Draft review flow push", "Draft review flow Draft-stage seats", "Draft review flow model evidence", "Draft review flow order", "Draft review flow completion state", "Draft review flow agent location", "Draft review flow local model evidence", "Draft review flow merge"):
             self.assertIn(f"| {case} |", transitions)
+        standing = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/external-operation-authorization/tests/standing-authorization.md")
+        for name, text, digest in (
+            ("lifecycle Draft review flow", draft_flow.strip(), "93c8ded07e6dbaff72593fa27a225011444db84a57cbf6280ea4caa11864aeab"),
+            ("lifecycle Qualified independent review", lifecycle.split("\n### Qualified independent review\n", 1)[1].split("\n### ", 1)[0].strip(), "73c65b6e420a38f829493f3698f2af65e2ca28d142a6e857dbe0d421a0433c4a"),
+            ("repository Draft review flow", repository.split("\n## Draft でのレビューからマージまでの流れ\n", 1)[1].split("\n## ", 1)[0].strip(), "5e098923c6f322b85b7db94d5c7e719fb9bf141e944df3a3ff7493aac961d2c3"),
+            ("Draft review flow tabletop cases", "\n".join(line for line in transitions.splitlines() if line.startswith("| Draft review flow ")), "f1403a07e7f03f26a1e168b6fa07953a11cecf327f6e269ae07597ce0eef7fd0"),
+            ("exempt PR tabletop case", "\n".join(line for line in standing.splitlines() if line.startswith("| S1-2a: ")), "9f0d7a86bb801e7526e1a05de3f4be949873d9949909340f5bbd9bf157e9e546"),
+        ):
+            with self.subTest(name=name):
+                actual = hashlib.sha256(text.encode("utf-8")).hexdigest()
+                self.assertEqual(actual, digest, f"{name} changed; review its meaning and matching cases, then update this digest")
         self.assertIn("After gate PASS (or, for a PR completion state, after the ready check under \"PR review order\" holds), working-branch push within standing task authorization is the only completion-state operation permitted by this continuation; in this continuation, push waits for that point despite step 13. Stop before PR creation, including an early Draft PR, before marking ready, and before any other completion-state operation.", one_shot)
 
     def test_stacked_and_multiple_pull_requests(self) -> None:
