@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -1538,6 +1539,86 @@ class InstructionTests(unittest.TestCase):
         one_shot = lifecycle.split("\n## One-shot delegation\n", 1)[1].split("\n## ", 1)[0]
         self.assertIn("Gate PASS requires verification in both stages under Completion conditions.", one_shot)
         self.assertIn('Apply "PR review order" and the separate external authorization for PR operations.', one_shot)
+        self.assertIn("a verified [Draft review flow](#draft-review-flow), only for the push and Draft operations in its step 1 and the Ready transition in its step 3", one_shot)
+        self.assertIn("excepts the push and Draft operations in its step 1 from this stop", one_shot)
+        self.assertIn("Step 3 of a verified [Draft review flow](#draft-review-flow) defines how that flow reads an instruction that names only PR creation.", one_shot)
+        draft_flow = lifecycle.split("\n##### Draft review flow\n", 1)[1].split("\n##### ", 1)[0]
+        for rule in (
+            "`draft_review_flow: autonomous-then-local`", "verified on the current remote default branch",
+            "under the pre-change contract", "need no per-operation user approval", "the first stop still applies",
+            "expressly require before a push", "at least one independent detailed review from an autonomous agent on the exact head pushed to the Draft PR",
+            "the second stop does not bar this transition", "no per-PR user exemption is needed",
+            "This exception covers only the evidence of the reviewer's service and model",
+            "the absence of contradicting evidence alone does not establish them",
+            "It is not a separate local review mandate", "before any push that changes its head",
+            "neither substitutes for the other", "An autonomous agent does not fill it",
+            "return the PR to Draft before starting, then repeat from step 2 for the new head",
+            "leave the merge to the user", "this flow grants no operation authority",
+            'Each push must still satisfy "Push special rule", including its force-push conditions, and pass the checks and reviews that applicable instructions expressly require before a push, including the secret and disclosure checks of the outgoing range.',
+            "the reviewer declares its role, service, and model, and no available evidence contradicts that declaration.",
+            "A review known or suspected to come from a session on the submitting side does not count.",
+            "In addition, plan reviews, local-agent reviews, and merge-executor verification keep their own evidence rules.",
+            "The final gate additionally requires the local-agent review to be approval-equivalent for the current head with no unresolved gate-blocking finding.",
+            "An AI does not merge, enable auto-merge, or enqueue or schedule a merge under this flow, including an otherwise eligible independent merge executor, unless the user directly instructs that operation for the specific PR",
+            "Default-branch pushes, history changes, deletion of remote refs, human notifications in shared repositories, and Issue closes keep their existing authorization requirements.",
+            "The declaration is the user's standing approval for a task's executor to push to that task's working branch, create the task's PR as Draft, and update that Draft, at any point from the first commit onward.",
+            "A user's narrowing or revocation applies immediately.",
+            "This step and the later steps apply only when the agreed completion state includes making the PR ready. When a Draft PR is the sole completion state, leave the PR Draft and report it. An instruction that asks for PR creation without limiting it to Draft, such as `PR作成まで進めて`, is treated under this flow as including Ready.",
+            "A CI job is not a local agent.",
+            "A review that meets neither definition, including one from a self-hosted CI runner, from a CLI run not started from such a local session, such as a scheduled task on the user's machine, or from a session whose location cannot be established, fills neither role.",
+            "Record the declaration's source revision.",
+            "Verified absence uses the ordinary rules; a duplicate, conflicting, invalid, ambiguous, or unverifiable declaration holds the operations that rely on this flow.",
+            "An autonomous agent here is an AI agent running in an environment hosted by a service, such as Muse, ChatGPT Dot, Claude in a cloud session, or an agent running on a GitHub-hosted Actions runner.",
+            "A local agent is an AI agent running on the user's own machine, such as Claude Code or Codex CLI, in a session the user operates or in a subagent or CLI run started from such a session.",
+            "Classify by where the reviewing session actually runs, not by product name.",
+            "Create the PR as Draft even if the repository default is Ready.",
+            "A push or a Draft is not evidence that any review passed.",
+            "Whether or not it fills a ready-check seat, it counts only when it meets every condition of [Qualified independent review](#qualified-independent-review), subject to the model-evidence exception below; for an eligible limited rereview, the composite-evidence rule in step 4 applies instead.",
+            "The Advisor final assessment and any separately required Codex, Worker, or appointment review may run wherever their own contracts allow.",
+            "Apart from the model-evidence exception below, this flow changes neither the number of reviews the ready check requires nor their independence, model, coverage, and evidence conditions.",
+            "When no autonomous agent is available, keep the PR Draft and report that the review is pending.",
+            "The declared model then serves wherever the ready check compares models or model families, including the [Cross-model ready route](#cross-model-ready-route).",
+            "When the posting account is shared with the user or other agents, also record that fact and a link to the reviewing session or job when one is available.",
+            "The exception also covers the service and model evidence of a limited confirmation under [Post-Ready limited rereview](#post-ready-limited-rereview); when the continuity of the accountable reviewer cannot be established, obtain a full rereview.",
+            "When the completion state includes Ready and the reviews in step 2 and all others that the ready check requires converge and every other ready-check condition holds, the submitter or the designated Ready-transition actor marks the PR ready under the rules of this section.",
+            "At least one local agent that did not participate in the implementation reviews the complete comparison of the actual Ready head in a fresh context and records its verdict with the full head SHA in the PR.",
+            "This review counts only when it meets every condition of [Qualified independent review](#qualified-independent-review), including role, service, and model verified from runtime or service evidence; the model-evidence exception in step 2 does not apply.",
+            "The user, or a session on the same machine other than the reviewing session, including the parent session that started it, that can read the execution records or startup output, may verify that evidence; record in the PR who verified it and from what.",
+            "An executor that cannot establish that verification reports the review as pending instead of counting it.",
+            "For a correction eligible under [Post-Ready limited rereview](#post-ready-limited-rereview), an autonomous agent's qualifying composite evidence satisfies step 2; the local-agent review still covers the complete comparison of the new head.",
+            "The flow applies to open pull requests as well as new ones once the declaration is on the default branch.",
+            "Reviews already completed keep their standing under their own contracts, so a PR that is already Ready needs only the local-agent review and the later steps.",
+            "For explanatory-documentation-only changes exempt from this Skill, the reviews in steps 2 and 4 still apply, the exempt ready conditions replace the ready check, and no final gate is recorded.",
+        ):
+            self.assertIn(rule, draft_flow)
+        self.assertIn("subject to the same exception for service and model family", lifecycle)
+        orchestration = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/codex-orchestration/SKILL.md")
+        self.assertEqual(orchestration.count("except the push and Draft operations in step 1 of a verified \"Draft review flow\""), 2)
+        repository = VALIDATOR.read_source(root, "AGENTS.md")
+        self.assertEqual(repository.count("`draft_review_flow: autonomous-then-local`"), 1)
+        self.assertIn("1 の許可は、既定ブランチへの push、条件を満たさない force push、リモートブランチの削除を含まない。push 前に必須とされた検証とレビュー、秘密情報の検査は省略しない。", repository)
+        self.assertIn("ユーザーが対象の PR を示して直接指示した場合を除き、AI はマージや auto-merge の設定をしない。", repository)
+        authorization = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/external-operation-authorization/SKILL.md")
+        self.assertIn("When a `draft_review_flow` declaration verified under \"Policy provenance\" applies to the PR, these conditions alone do not permit Ready. Create the PR as Draft, complete step 2 of \"Draft review flow\" in `execution-lifecycle-gate` with an approval-equivalent autonomous-agent review of the current head and no unresolved gate-blocking finding before marking it ready, and obtain an approval-equivalent local-agent review of the current Ready head under step 4 before the merge.", authorization)
+        transitions = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/execution-lifecycle-gate/tests/review-transitions.md")
+        for case in ("Draft review flow push", "Draft review flow Draft-stage seats", "Draft review flow model evidence", "Draft review flow order", "Draft review flow completion state", "Draft review flow agent location", "Draft review flow local model evidence", "Draft review flow merge"):
+            self.assertIn(f"| {case} |", transitions)
+        standing = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/external-operation-authorization/tests/standing-authorization.md")
+        for name, text, digest in (
+            ("lifecycle Draft review flow", draft_flow.strip(), "ebcb264743a5f69c73cd61df2bbd910b4f77362c520e21ab7a1144220c56b447"),
+            ("lifecycle Qualified independent review", lifecycle.split("\n### Qualified independent review\n", 1)[1].split("\n### ", 1)[0].strip(), "73c65b6e420a38f829493f3698f2af65e2ca28d142a6e857dbe0d421a0433c4a"),
+            ("repository Draft review flow", repository.split("\n## Draft でのレビューからマージまでの流れ\n", 1)[1].split("\n## ", 1)[0].strip(), "5e098923c6f322b85b7db94d5c7e719fb9bf141e944df3a3ff7493aac961d2c3"),
+            ("Draft review flow tabletop cases", "\n".join(line for line in transitions.splitlines() if line.startswith("| Draft review flow ")), "f1403a07e7f03f26a1e168b6fa07953a11cecf327f6e269ae07597ce0eef7fd0"),
+            ("references to Draft review flow outside its section", "\n".join(
+                sentence for source in (lifecycle.replace(draft_flow, ""), orchestration, authorization, repository.split("\n## Issue・Pull Request 運用\n", 1)[1],
+                                        "\n".join(line for line in transitions.splitlines() if not line.startswith("| Draft review flow ")))
+                for line in source.splitlines() for sentence in re.split(r"(?<=[.。]) *", line)
+                if re.search(r"Draft review flow|draft_review_flow|Draft でのレビューからマージまでの流れ", sentence)), "883c45263becdc3bcc44f83c9f38b2a65b490ea9db5f268fd7256d4782926a33"),
+            ("exempt PR tabletop case", "\n".join(line for line in standing.splitlines() if line.startswith("| S1-2a: ")), "9f0d7a86bb801e7526e1a05de3f4be949873d9949909340f5bbd9bf157e9e546"),
+        ):
+            with self.subTest(name=name):
+                actual = hashlib.sha256(text.encode("utf-8")).hexdigest()
+                self.assertEqual(actual, digest, f"{name} changed; review its meaning and matching cases, then update this digest")
         self.assertIn("After gate PASS (or, for a PR completion state, after the ready check under \"PR review order\" holds), working-branch push within standing task authorization is the only completion-state operation permitted by this continuation; in this continuation, push waits for that point despite step 13. Stop before PR creation, including an early Draft PR, before marking ready, and before any other completion-state operation.", one_shot)
 
     def test_stacked_and_multiple_pull_requests(self) -> None:
