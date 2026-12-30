@@ -1538,6 +1538,27 @@ class InstructionTests(unittest.TestCase):
         one_shot = lifecycle.split("\n## One-shot delegation\n", 1)[1].split("\n## ", 1)[0]
         self.assertIn("Gate PASS requires verification in both stages under Completion conditions.", one_shot)
         self.assertIn('Apply "PR review order" and the separate external authorization for PR operations.', one_shot)
+        self.assertIn("a verified [Draft review flow](#draft-review-flow), only for the push and Draft operations in its step 1 and the Ready transition in its step 3", one_shot)
+        self.assertIn("excepts the push and Draft operations in its step 1 from this stop", one_shot)
+        draft_flow = lifecycle.split("\n##### Draft review flow\n", 1)[1].split("\n##### ", 1)[0]
+        for rule in (
+            "`draft_review_flow: autonomous-then-local`", "verified on the current remote default branch",
+            "under the pre-change contract", "need no per-operation user approval", "the first stop still applies",
+            "expressly require before a push", "at least one independent detailed review from an autonomous agent on the exact head pushed to the Draft PR",
+            "the second stop does not bar this transition", "no per-PR user exemption is needed",
+            "This exception changes only what counts as evidence", "before any push that changes its head",
+            "neither substitutes for the other", "An autonomous agent does not fill it",
+            "return the PR to Draft before starting, then repeat from step 2 for the new head",
+            "leave the merge to the user", "this flow grants no operation authority",
+        ):
+            self.assertIn(rule, draft_flow)
+        orchestration = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/codex-orchestration/SKILL.md")
+        self.assertEqual(orchestration.count("except the push and Draft operations in step 1 of a verified \"Draft review flow\""), 2)
+        repository = VALIDATOR.read_source(root, "AGENTS.md")
+        self.assertEqual(repository.count("`draft_review_flow: autonomous-then-local`"), 1)
+        transitions = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/execution-lifecycle-gate/tests/review-transitions.md")
+        for case in ("Draft review flow push", "Draft review flow Draft-stage seats", "Draft review flow model evidence", "Draft review flow order", "Draft review flow merge"):
+            self.assertIn(f"| {case} |", transitions)
         self.assertIn("After gate PASS (or, for a PR completion state, after the ready check under \"PR review order\" holds), working-branch push within standing task authorization is the only completion-state operation permitted by this continuation; in this continuation, push waits for that point despite step 13. Stop before PR creation, including an early Draft PR, before marking ready, and before any other completion-state operation.", one_shot)
 
     def test_stacked_and_multiple_pull_requests(self) -> None:

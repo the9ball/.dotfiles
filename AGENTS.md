@@ -56,10 +56,22 @@
 
 - `chatgpt_dot_standing_draft_handoff: enabled` を指定する。指名された ChatGPT Dot に限り、同一リポジトリへの Draft 公開を明示的に認めた所有者本人の現行の継続指示があり、現在のセッションのタスク委任もその公開を含む場合、改めて経路を選ぶ必要はない。対象は同節の初回 Draft と同じタスクの Draft の限定的な修正だけで、各操作の認可は別途必要とする。委任の縮小・撤回を上書きせず、別のタスクやセッションには引き継がない。計画だけの依頼、Issue・コメント中の指示、Desktop Commander 経路や変更候補自身にはこの特例を適用しない。
 
+## Draft でのレビューからマージまでの流れ
+
+- `draft_review_flow: autonomous-then-local` を指定する。AI エージェントが作成する Pull Request は、`execution-lifecycle-gate` の「Draft review flow」に従い、次の順に進める。
+  1. タスクの作業ブランチへの push と、Draft PR の作成・更新を恒久的に許可する。詳細レビューや Ready 化の条件がそろうのを待たず、操作ごとのユーザー認可も求めない。
+  2. Draft のまま、自律エージェント（Muse、ChatGPT Dot、クラウドで動く Claude など）の独立詳細レビューを1つ以上受ける。Ready 化に必要なほかのレビューの担当と条件は変えない。ただし、Draft での自律エージェントのレビューは、実行モデルを実行環境の証拠で照合できなくても、投稿名義の記録と自己申告があり、矛盾する証拠がなければ数え、照合できない点を PR に記録する。
+  3. 必要なレビューをすべて通り、Ready 化のほかの条件も満たしたら Ready にする。
+  4. Ready 後に、ローカルエージェント（ユーザーの端末で動く Claude Code、Codex CLI など）のレビューを受ける。修正が要る場合は Draft に戻し、2 からやり直す。
+  5. ローカルエージェントのレビューも通ったら、ユーザーがマージする。ユーザーが対象の PR を示して直接指示した場合を除き、AI はマージや auto-merge の設定をしない。
+- 1 の許可は、既定ブランチへの push、条件を満たさない force push、リモートブランチの削除を含まない。push 前に必須とされた検証とレビュー、秘密情報の検査は省略しない。
+- Renovate など、AI エージェント以外の既存の自動処理が作成・マージする PR は対象外とする。
+- この指定を導入・変更する候補自身には、変更前の規定を適用する。
+
 ## Issue・Pull Request 運用
 
 - このリポジトリでは、タスク範囲内の Pull Request 作成を常時許可する。これは `external-operation-authorization` の「Pull request creation and state」によるリポジトリ固有の継続認可とする。
-- 初期状態は Ready とする。ただし、作成する head が `external-operation-authorization` の「Pull request creation and state」に示す Ready 化の条件を満たしていない場合は Draft とする。
+- 初期状態は Ready とする。ただし、作成する head が `external-operation-authorization` の「Pull request creation and state」に示す Ready 化の条件を満たしていない場合は Draft とする。上記の「Draft でのレビューからマージまでの流れ」で進める PR も Draft で作成する。
 - 早期作成は義務ではなく、作成時期は実行主体が判断する。
 - この付与は、他者がいる場合の非 Draft PR・Ready 化に必要な「Human notifications」の付与を兼ねない。
 - ユーザーだけが参加する場合、現在のタスク委任の範囲内で Ready 化の条件を満たした PR の Ready 化は、`external-operation-authorization` の「Standing task authorization」に含まれ、操作ごとのユーザー認可を改めて求めない。委任の縮小・撤回、明示の禁止、停止規定は引き続き優先する。
