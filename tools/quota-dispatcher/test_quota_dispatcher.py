@@ -462,6 +462,16 @@ class DispatcherTests(unittest.TestCase):
                              capture_output=True, timeout=5)
         self.assertEqual((bad.returncode, bad.stdout), (2, b""))
         self.assertNotIn(b"Traceback", bad.stderr)
+        # Decoders differ in their nesting limit; pin the CLI exception boundary.
+        with patch("sys.stdin") as stdin, patch.object(q, "run", side_effect=RecursionError), \
+                patch("builtins.print") as report:
+            stdin.buffer.read.return_value = b"{}"
+            try:
+                code = q.main(["-"])
+            except RecursionError:
+                self.fail("CLI leaked a decoder recursion error")
+            self.assertEqual(code, 2)
+            report.assert_called_once_with("invalid synthetic input", file=sys.stderr)
         self.data["tasks"][0]["review_seats"] = sys.maxsize + 1
         with patch.object(q, "combinations", side_effect=AssertionError("impossible seat count")):
             self.hold("insufficient-seats")
