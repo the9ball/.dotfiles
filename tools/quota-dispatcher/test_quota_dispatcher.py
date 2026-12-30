@@ -408,6 +408,8 @@ class DispatcherTests(unittest.TestCase):
             lambda d: d["tasks"][0].update(review_seats=-1),
             lambda d: d["quota_windows"][0].update(used_pct=-1),
             lambda d: d["quota_windows"][0].update(period_hours=0),
+            lambda d: (d["quota_windows"][0].update(period_hours=0),
+                       d["tasks"][0].update(authorized=False)),
             lambda d: d["cost_estimates"][0].update(duration_hours=0),
             lambda d: d["cost_estimates"][0]["windows"][0].update(predicted_p90_pct=-1),
             lambda d: d["cost_estimates"][0]["windows"][0].update(predicted_p90_pct=101),
