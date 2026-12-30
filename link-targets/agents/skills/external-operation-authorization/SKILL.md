@@ -127,6 +127,8 @@ For explanatory-documentation-only changes exempt from `execution-lifecycle-gate
 - The results of required repository-specific checks.
 - The self-check results and outstanding items.
 
+When a `draft_review_flow` declaration verified under "Policy provenance" applies to the PR, these conditions alone do not permit Ready. Create the PR as Draft, complete the autonomous-agent review in step 2 of "Draft review flow" in `execution-lifecycle-gate` before marking it ready, and obtain the local-agent review in step 4 before the merge.
+
 Do not record a lifecycle gate PASS for exempt changes. If the exemption cannot be determined, ask the user. Apply the same "Human notifications", merge and auto-merge authorization, and protection requirements. Merge and auto-merge require separate authorization.
 
 PR creation requires one of the following grants:

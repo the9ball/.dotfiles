@@ -1552,14 +1552,27 @@ class InstructionTests(unittest.TestCase):
             "neither substitutes for the other", "An autonomous agent does not fill it",
             "return the PR to Draft before starting, then repeat from step 2 for the new head",
             "leave the merge to the user", "this flow grants no operation authority",
+            'Each push must still satisfy "Push special rule", including its force-push conditions, and pass the checks and reviews that applicable instructions expressly require before a push, including the secret and disclosure checks of the outgoing range.',
+            "the reviewer declares its role, service, and model, and no available evidence contradicts that declaration.",
+            "A review known or suspected to come from a session on the submitting side does not count.",
+            "In addition, plan reviews, local-agent reviews, and merge-executor verification keep their own evidence rules.",
+            "The final gate additionally requires the local-agent review to be approval-equivalent for the current head with no unresolved gate-blocking finding.",
+            "An AI does not merge, enable auto-merge, or enqueue or schedule a merge under this flow, including an otherwise eligible independent merge executor, unless the user directly instructs that operation for the specific PR",
+            "Default-branch pushes, history changes, deletion of remote refs, human notifications in shared repositories, and Issue closes keep their existing authorization requirements.",
+            "When a Draft PR is the sole completion state, leave the PR Draft and report it.",
+            "A review from a self-hosted CI runner, or from a session whose location cannot be established, fills neither role.",
         ):
             self.assertIn(rule, draft_flow)
         orchestration = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/codex-orchestration/SKILL.md")
         self.assertEqual(orchestration.count("except the push and Draft operations in step 1 of a verified \"Draft review flow\""), 2)
         repository = VALIDATOR.read_source(root, "AGENTS.md")
         self.assertEqual(repository.count("`draft_review_flow: autonomous-then-local`"), 1)
+        self.assertIn("1 の許可は、既定ブランチへの push、条件を満たさない force push、リモートブランチの削除を含まない。push 前に必須とされた検証とレビュー、秘密情報の検査は省略しない。", repository)
+        self.assertIn("ユーザーが対象の PR を示して直接指示した場合を除き、AI はマージや auto-merge の設定をしない。", repository)
+        authorization = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/external-operation-authorization/SKILL.md")
+        self.assertIn("these conditions alone do not permit Ready. Create the PR as Draft, complete the autonomous-agent review in step 2 of \"Draft review flow\" in `execution-lifecycle-gate` before marking it ready, and obtain the local-agent review in step 4 before the merge.", authorization)
         transitions = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/execution-lifecycle-gate/tests/review-transitions.md")
-        for case in ("Draft review flow push", "Draft review flow Draft-stage seats", "Draft review flow model evidence", "Draft review flow order", "Draft review flow merge"):
+        for case in ("Draft review flow push", "Draft review flow Draft-stage seats", "Draft review flow model evidence", "Draft review flow order", "Draft review flow completion state", "Draft review flow agent location", "Draft review flow merge"):
             self.assertIn(f"| {case} |", transitions)
         self.assertIn("After gate PASS (or, for a PR completion state, after the ready check under \"PR review order\" holds), working-branch push within standing task authorization is the only completion-state operation permitted by this continuation; in this continuation, push waits for that point despite step 13. Stop before PR creation, including an early Draft PR, before marking ready, and before any other completion-state operation.", one_shot)
 
