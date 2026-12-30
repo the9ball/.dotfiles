@@ -2,7 +2,7 @@
 # requires-python = ">=3.12"
 # dependencies = []
 # ///
-"""Collect ChatGPT (Codex) and Claude plan usage, sign it, and email it through Resend."""
+"""Collect ChatGPT (Codex) and Claude plan usage, send signed mail via Resend, and optionally post to Slack."""
 
 import argparse
 import base64
@@ -550,7 +550,7 @@ def parse_arguments(arguments):
     """Parse the command line."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dry-run", action="store_true",
-                        help="print the usage JSON and mail text without sending")
+                        help="print the usage JSON, mail text, and optional Slack preview without sending")
     parser.add_argument("--output-dir", type=Path,
                         help="with --dry-run, also write usage.json, its signature, and message.txt")
     options = parser.parse_args(arguments)
@@ -597,6 +597,7 @@ def run(options):
     # Preserve the mail-only early settings check, including empty webhook values.
     settings = None if url else mail_settings(options)
     nonce = uuid.uuid4().hex
+    # The CLIs run in an empty directory so that they do not load project settings.
     with tempfile.TemporaryDirectory(prefix="token-meter-", ignore_cleanup_errors=True) as directory:
         services = collect_services({"chatgpt": collect_chatgpt, "claude": collect_claude}, directory)
         fetched_at = datetime.now(timezone.utc)
