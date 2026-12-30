@@ -531,21 +531,22 @@ class SlackSending(unittest.TestCase):
 
     def test_http_statuses_and_body_are_safe_and_never_retried(self):
         """Reject unsuccessful replies without exposing secrets or retrying."""
-        cases = [(status, b"private " + FAKE_WEBHOOK.encode(), f"HTTP status {status}")
+        cases = [(status, b"private " + FAKE_WEBHOOK.encode(), f"Slack rejected the post with HTTP status {status}")
                  for status in (201, 204, 300, 301, 302, 303, 304, 305, 306, 307, 308, 399, 400, 429, 500)]
-        cases += [(200, body, "unexpected success response") for body in
+        cases += [(200, body, "Slack returned an unexpected success response") for body in
                   (b"", b"ok\n", b"okay", FAKE_WEBHOOK.encode())]
         for status, body, expected in cases:
-            with (self.subTest(status=status, expected=expected),
-                  mock.patch("http.client.HTTPSConnection") as transport,
-                  self.assertRaisesRegex(CollectorError, expected) as raised):
-                response = self.response(status, body)
-                transport.return_value.getresponse.return_value = response
-                token_meter.send_slack(FAKE_WEBHOOK, "synthetic")
-            self.assertNotIn(FAKE_WEBHOOK, str(raised.exception))
-            transport.assert_called_once()
-            transport.return_value.request.assert_called_once()
-            self.assertTrue(response.closed)
+            with self.subTest(status=status, expected=expected):
+                with (mock.patch("http.client.HTTPSConnection") as transport,
+                      self.assertRaisesRegex(CollectorError, rf"\A{expected}\Z") as raised):
+                    response = self.response(status, body)
+                    response.reason = FAKE_WEBHOOK
+                    transport.return_value.getresponse.return_value = response
+                    token_meter.send_slack(FAKE_WEBHOOK, "synthetic")
+                self.assertNotIn(FAKE_WEBHOOK, str(raised.exception))
+                transport.assert_called_once()
+                transport.return_value.request.assert_called_once()
+                self.assertTrue(response.closed)
 
     def test_close_failures_never_chain_sensitive_http_or_read_errors(self):
         """Close outside raw HTTP/read exception handlers, including on interruption."""
@@ -602,7 +603,7 @@ class SlackSending(unittest.TestCase):
                       mock.patch("http.client.HTTPSConnection") as transport,
                       mock.patch.object(response, "read") as read,
                       self.assertRaisesRegex(CollectorError,
-                                             "^Slack delivery is unknown; no automatic retry$")):
+                                             "^Slack delivery is unknown; no automatic retry$") as raised):
                     connection = transport.return_value
                     connection.getresponse.return_value = response
                     if boundary == "read":
@@ -610,6 +611,7 @@ class SlackSending(unittest.TestCase):
                     else:
                         getattr(connection, boundary).side_effect = failure
                     token_meter.send_slack(FAKE_WEBHOOK, "synthetic")
+                self.assertNotIn(FAKE_WEBHOOK, "".join(traceback.format_exception(raised.exception)))
                 transport.assert_called_once()
                 connection.request.assert_called_once()
                 if boundary == "read":
