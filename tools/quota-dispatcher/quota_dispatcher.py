@@ -4,16 +4,18 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from fractions import Fraction
 from hashlib import sha256
 from itertools import combinations
 import json
 import sys
 
 D = Decimal
+F = Fraction
 ROLES = {"primary", "review"}
 PHASES = {"implementation", "review"}
-SUCCESS = {"high": D(".9"), "medium": D(".7"), "low": D(".5")}
-HANDOFF = {"none": D(0), "low": D(".1"), "high": D(".3")}
+SUCCESS = {"high": F(".9"), "medium": F(".7"), "low": F(".5")}
+HANDOFF = {"none": F(0), "low": F(".1"), "high": F(".3")}
 
 
 def require(condition):
@@ -69,8 +71,8 @@ def stamp(value):
 
 
 def seconds(delta):
-    """Convert a timed interval to exact Decimal seconds."""
-    return D(delta.days * 86400 + delta.seconds) + D(delta.microseconds) / 1000000
+    """Convert a timed interval to exact rational seconds."""
+    return F(delta.days * 86400 + delta.seconds) + F(delta.microseconds, 1000000)
 
 
 def unique(items):
@@ -94,7 +96,7 @@ def window(obj):
 
 def amounts(values, field):
     """Validate per-window percentages and index them by window identity."""
-    return unique((window(fields(v, f"group window {field}")), D(number(v[field], maximum=100)))
+    return unique((window(fields(v, f"group window {field}")), F(number(v[field], maximum=100)))
                   for v in array(values))
 
 
@@ -118,7 +120,7 @@ class Agent:
     kinds: set
     repos: set
     slots: int
-    handoff: Decimal
+    handoff: Fraction
     required: dict
     exempt: set
 
@@ -172,15 +174,15 @@ def load_observation(obj):
     """Validate an observation and index it by window and time."""
     fields(obj, "group window period_hours used_pct observed_at reset_at")
     observed, reset = stamp(obj["observed_at"]), stamp(obj["reset_at"])
-    return (window(obj), observed), (D(number(obj["period_hours"], positive=True)) * 3600,
-                                     D(number(obj["used_pct"], maximum=100)), reset)
+    return (window(obj), observed), (F(number(obj["period_hours"], positive=True)) * 3600,
+                                     F(number(obj["used_pct"], maximum=100)), reset)
 
 
 def load_cost(obj):
     """Validate one role-specific estimate and its per-window consumption."""
     fields(obj, "agent role kind difficulty windows duration_hours success")
     return (string(obj["agent"]), enum(obj["role"], ROLES), string(obj["kind"]), string(obj["difficulty"])), (
-        amounts(obj["windows"], "predicted_p90_pct"), D(number(obj["duration_hours"], positive=True)) * 3600,
+        amounts(obj["windows"], "predicted_p90_pct"), F(number(obj["duration_hours"], positive=True)) * 3600,
         SUCCESS[enum(obj["success"], SUCCESS)])
 
 
@@ -247,7 +249,7 @@ def known(f):
 
 def summed(combo, estimates):
     """Aggregate every role's predicted consumption by shared window."""
-    result = defaultdict(D)
+    result = defaultdict(F)
     for pair in combo:
         for w, amount in estimates[pair][0].items():
             result[w] += amount
@@ -269,7 +271,7 @@ def independent(combo, agents, task):
 def allocate(parsed, strategy, digest):
     """Allocate entire role combinations in task order using one selection strategy."""
     now, agents, tasks, latest, costs, inflight, fixed = parsed
-    reservations, slots = defaultdict(D), Counter()
+    reservations, slots = defaultdict(F), Counter()
     for (_, _, aid), (state, consumption) in inflight.items():
         slots[aid] += state != "done"
         for w, amount in consumption.items():
@@ -285,7 +287,7 @@ def allocate(parsed, strategy, digest):
         roles = ["primary", "review"] if k[2] == "implementation" else ["review"]
         if not task.seats and "review" in roles:
             roles.remove("review")
-        available = {w: max(D(0), 90 - usage - reservations[w])
+        available = {w: max(F(0), 90 - usage - reservations[w])
                      for w, (_, _, usage, _) in latest.items() if fresh[w]}
         reasons, eligible, estimates = {}, defaultdict(list), {}
         for aid, a in sorted(agents.items()):
@@ -328,6 +330,9 @@ def allocate(parsed, strategy, digest):
         choices = []
         capacity_only = False
         for primary in primary_options:
+            # Do not create a combinations iterator for an impossible seat count.
+            if task.seats > len(eligible["review"]):
+                break
             for reviewers in combinations(eligible["review"], task.seats):
                 combo = primary + reviewers
                 if not independent(combo, agents, task):
@@ -339,8 +344,8 @@ def allocate(parsed, strategy, digest):
                         group_reasons[p].add("concurrency")
                     continue
                 duration = sum(estimates[p][1] for p in primary) + max(
-                    (estimates[p][1] for p in reviewers), default=D(0))
-                remaining = seconds(task.deadline - now) if task.deadline else D(259200)
+                    (estimates[p][1] for p in reviewers), default=F(0))
+                remaining = seconds(task.deadline - now) if task.deadline else F(259200)
                 if task.deadline and duration > remaining:
                     for p in combo:
                         group_reasons[p].add("deadline")
@@ -351,10 +356,11 @@ def allocate(parsed, strategy, digest):
                     for p in combo:
                         group_reasons[p].add("exhausted")
                     continue
-                pressure = {w: n / available[w] * (1 + min(D(1), max(D(0), seconds(latest[w][3] - now) / latest[w][1])))
+                # Keep ratios and score exact through selection, rounding only the JSON output.
+                pressure = {w: n / available[w] * (1 + min(F(1), max(F(0), seconds(latest[w][3] - now) / latest[w][1])))
                             for w, n in usage.items()}
-                peak = max(pressure.values(), default=D(0))
-                score = peak + 1 - min(estimates[p][2] for p in combo) + min(D(1), duration / remaining) + max(
+                peak = max(pressure.values(), default=F(0))
+                score = peak + 1 - min(estimates[p][2] for p in combo) + min(F(1), duration / remaining) + max(
                     agents[p[0]].handoff for p in combo)
                 choices.append((score, combo, usage, pressure, peak, duration))
         if choices:
@@ -451,8 +457,8 @@ def main(argv=None):
         else:
             with open(args.input, "rb") as source:
                 raw = source.read()
-        output = json.dumps(run(raw, args.compare), allow_nan=False, ensure_ascii=False, sort_keys=True)
-    except (OSError, UnicodeError, ValueError, ArithmeticError, TypeError, OverflowError):
+        output = json.dumps(run(raw, args.compare), allow_nan=False, ensure_ascii=True, sort_keys=True)
+    except (OSError, UnicodeError, ValueError, ArithmeticError, TypeError, OverflowError, RecursionError):
         print("invalid synthetic input", file=sys.stderr)
         return 2
     print(output)
