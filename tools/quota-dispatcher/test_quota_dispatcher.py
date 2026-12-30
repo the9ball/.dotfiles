@@ -215,6 +215,20 @@ class DispatcherTests(unittest.TestCase):
         self.assertIn("concurrency", second["reasons"])
         self.assertFalse(second["quota_hold"])
 
+    def test_deadline_precedes_priority(self):
+        """Dated work precedes higher-priority work without a deadline."""
+        self.data["tasks"] = [task("a", priority=1),
+                              task("z", priority=2, deadline="2026-01-02T00:00:00Z")]
+        self.assertEqual([r["key"][1] for r in propose(self.data)], ["z", "a"])
+
+    def test_multiple_outstanding_reservations_accumulate(self):
+        """Two 25-point reservations consume all availability at 40% usage."""
+        prior = [task("0"), task("2")]
+        self.data["tasks"].extend(prior)
+        self.data["inflight"] = [inflight(t, "A", state="done", pct=25) for t in prior]
+        self.data["tasks"][0]["allowed"] = [{"agent": "A", "role": "primary"}]
+        self.hold("exhausted", True)
+
     def test_observation_states(self):
         """Reject stale, future, reset or missing observations as unknown."""
         for change in [{"observed_at": "2025-12-31T22:59:59Z"},
@@ -400,6 +414,9 @@ class DispatcherTests(unittest.TestCase):
         cases = [
             lambda d: d.pop("as_of"), lambda d: d.update(extra=1),
             lambda d: d["agents"][0].update(slots=True),
+            lambda d: d["agents"][0].update(active="false"),
+            lambda d: d["agents"][0].update(slots=1.5),
+            lambda d: d["inflight"].append(inflight(task(), "A", state="x")),
             lambda d: d["quota_windows"][0].update(used_pct=True),
             lambda d: d["tasks"][0]["allowed"].append({"agent": "missing", "role": "primary"}),
             lambda d: d.update(fixed_primary="missing"),
@@ -461,6 +478,16 @@ class DispatcherTests(unittest.TestCase):
                 alter(data)
                 with self.assertRaises(ValueError):
                     q.run(raw(data))
+
+    def test_unobserved_declared_shared_window_still_required(self):
+        """A window declared by B but not observed must also be declared by A."""
+        self.data["agents"][1] = agent("B", "A")
+        self.data["agents"][1]["required_windows"].append({**window("A", "day"), "model_specific": False})
+        self.data["quota_windows"].pop(1)
+        for c in self.data["cost_estimates"][2:4]:
+            c["windows"] = [window("A", pct=8)]
+        with self.assertRaises(ValueError):
+            q.run(raw(self.data))
 
     def test_model_exemption(self):
         """Allow a declared model-specific exemption but reject contradictory flags."""
