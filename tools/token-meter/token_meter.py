@@ -560,11 +560,13 @@ def parse_arguments(arguments):
 
 
 def mail_settings(options):
+    """Validate required mail settings except during a dry run."""
     return None if options.dry_run else [
         required_setting(name) for name in ("RESEND_API_KEY", "TOKEN_METER_FROM", "TOKEN_METER_TO")]
 
 
 def report_mail(options, settings, services, fetched_at, nonce, directory):
+    """Sign the collected payload and send mail or generate dry-run output."""
     secret_key = absolute_path(os.environ.get("TOKEN_METER_SECRET_KEY") or DEFAULT_SECRET_KEY)
     payload = build_payload(services, fetched_at, nonce)
     signature = sign_payload(payload, secret_key, directory)
@@ -579,6 +581,7 @@ def report_mail(options, settings, services, fetched_at, nonce, directory):
 
 
 def report_slack(options, url, services, fetched_at):
+    """Validate the webhook and report the plan-wide windows or preview them."""
     check_slack_url(url)
     text = build_slack_text(services, fetched_at)
     if options.dry_run:
@@ -603,8 +606,11 @@ def run(options):
         failed = False
         try:
             report_mail(options, mail_settings(options), services, fetched_at, nonce, directory)
+        except CollectorError as error:
+            print(f"error: {error}", file=sys.stderr)
+            failed = True
         except Exception:
-            # Never print an unexpected exception or a secret from either route.
+            # Only CollectorError messages are safe diagnostics; unexpected exceptions may expose secrets.
             print("error: mail route failed", file=sys.stderr)
             failed = True
         try:

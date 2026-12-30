@@ -40,6 +40,7 @@ def setUpModule():
     original = http.client.HTTPConnection.connect
 
     def offline_connect(connection):
+        """Reject network access except for the direct legacy loopback test."""
         if (type(connection) is not http.client.HTTPConnection
                 or connection.host != "127.0.0.1" or connection._tunnel_host is not None):
             raise UnexpectedNetwork("unexpected external HTTP connection")
@@ -453,6 +454,7 @@ class Sending(unittest.TestCase):
 
 class SlackSending(unittest.TestCase):
     def test_unmocked_connection_is_forbidden(self):
+        """Reject external or tunneled connections without dialing."""
         for connection, tunnel in (
                 (http.client.HTTPSConnection("hooks.slack.com"), False),
                 (http.client.HTTPSConnection("127.0.0.1"), False),
@@ -467,6 +469,7 @@ class SlackSending(unittest.TestCase):
                 dial.assert_not_called()
 
     def response(self, status, body):
+        """Build a synthetic HTTP response for the real urllib opener."""
         response = io.BytesIO(body)
         response.status = response.code = status
         response.length = None
@@ -478,12 +481,15 @@ class SlackSending(unittest.TestCase):
         return response
 
     def test_url_guard_rejects_nonstandard_inputs_before_transport(self):
+        """Reject invalid webhook URLs before constructing an HTTP transport."""
         for url in (" ", FAKE_WEBHOOK + "\n", FAKE_WEBHOOK + "\r", FAKE_WEBHOOK + " ",
                     FAKE_WEBHOOK + "?", FAKE_WEBHOOK + "#", FAKE_WEBHOOK + "/",
                     FAKE_WEBHOOK + "%41", FAKE_WEBHOOK + ".", FAKE_WEBHOOK + "\\",
                     FAKE_WEBHOOK + "é", FAKE_WEBHOOK + "\x00",
                     FAKE_WEBHOOK.replace("https", "http"), FAKE_WEBHOOK.replace("/services/", "/"),
                     FAKE_WEBHOOK.replace("hooks.slack.com", "hooks.slack.com.invalid"),
+                    FAKE_WEBHOOK.replace("hooks.slack.com", "hooksXslack.com"),
+                    FAKE_WEBHOOK.replace("hooks.slack.com", "hooks.slackXcom"),
                     FAKE_WEBHOOK.replace("hooks.slack.com", "user@hooks.slack.com"),
                     FAKE_WEBHOOK.replace("hooks.slack.com", "hooks.slack.com:443"),
                     FAKE_WEBHOOK.replace("/B/", "//"),
@@ -496,6 +502,7 @@ class SlackSending(unittest.TestCase):
             transport.assert_not_called()
 
     def test_actual_opener_uses_direct_https_once_and_closes_response(self):
+        """Verify direct HTTPS, default TLS, one POST, bounded read, and closure."""
         response = self.response(200, b"ok")
         with (mock.patch.dict(os.environ, {"HTTPS_PROXY": "http://proxy.invalid:9999",
                                           "https_proxy": "http://proxy.invalid:9999",
@@ -522,6 +529,7 @@ class SlackSending(unittest.TestCase):
         self.assertTrue(response.closed)
 
     def test_http_statuses_and_body_are_safe_and_never_retried(self):
+        """Reject unsuccessful replies without exposing secrets or retrying."""
         cases = [(status, b"private " + FAKE_WEBHOOK.encode(), f"HTTP status {status}")
                  for status in (201, 204, 300, 301, 302, 303, 304, 305, 306, 307, 308, 399, 400, 429, 500)]
         cases += [(200, body, "unexpected success response") for body in
@@ -539,6 +547,7 @@ class SlackSending(unittest.TestCase):
             self.assertTrue(response.closed)
 
     def test_truncated_content_length_does_not_accept_an_ok_prefix(self):
+        """Reject incomplete HTTP success bodies even when they begin with ok."""
         # Use HTTPResponse's real bounded-read implementation, not BytesIO.read alone.
         for length, body, accepted in ((2, b"ok", True), (3, b"ok", False), (2, b"o", False)):
             with self.subTest(length=length, body=body), mock.patch("http.client.HTTPSConnection") as transport:
@@ -558,6 +567,7 @@ class SlackSending(unittest.TestCase):
                 self.assertTrue(response.closed)
 
     def test_ambiguous_failures_are_unknown_and_never_retried(self):
+        """Report failures around sending and reading as unknown without retrying."""
         for failure in (TimeoutError(FAKE_WEBHOOK), ssl.SSLError(FAKE_WEBHOOK),
                         http.client.RemoteDisconnected(FAKE_WEBHOOK),
                         ConnectionResetError(FAKE_WEBHOOK), RuntimeError(FAKE_WEBHOOK)):
@@ -583,6 +593,7 @@ class SlackSending(unittest.TestCase):
 
 class SlackText(QuietTestCase):
     def test_plan_wide_order_clamp_round_and_jst(self):
+        """Format only plan-wide windows in fixed order with rounding and JST times."""
         claude = token_meter.parse_claude_usage(claude_output([
             claude_row("weekly_scoped", model="Example"), claude_row("weekly_all", 130),
             claude_row("session", 2.5, "2030-01-01T20:59:30Z")]))
@@ -600,6 +611,7 @@ class SlackText(QuietTestCase):
             services, fetched.replace(minute=6)))
 
     def test_duplicate_and_jst_overflow_drop_only_the_affected_windows(self):
+        """Skip duplicate and unrepresentable windows without dropping other windows."""
         claude = token_meter.parse_claude_usage(claude_output([
             claude_row("session"), claude_row("session"), claude_row("weekly_all", 5,
                         "9999-12-31T20:00:00Z"), claude_row("weekly_scoped", model="Example"),
@@ -730,6 +742,7 @@ class CommandLine(QuietTestCase):
                 send.assert_not_called()
 
     def test_parent_webhook_is_not_inherited_and_explicit_empty_keeps_legacy(self):
+        """Keep inherited or explicitly empty webhook settings out of mail-only runs."""
         with mock.patch.dict(os.environ, {SLACK_ENV: FAKE_WEBHOOK}):
             for environment in ({}, {SLACK_ENV: ""}):
                 code, output, _, send = self.run_main(["--dry-run"], environment)
@@ -739,6 +752,7 @@ class CommandLine(QuietTestCase):
                 send.assert_not_called()
 
     def test_independent_routes_and_safe_errors(self):
+        """Keep enabled delivery routes independent and unexpected errors private."""
         settings = {"RESEND_API_KEY": "key", "TOKEN_METER_FROM": "sender",
                     "TOKEN_METER_TO": "recipient", SLACK_ENV: FAKE_WEBHOOK}
         failure = RuntimeError(FAKE_WEBHOOK)
@@ -755,6 +769,10 @@ class CommandLine(QuietTestCase):
                 self.assertEqual("sent: chatgpt, claude" in output, mail_ok)
                 self.assertEqual("Slack sent" in output, not bool(slack_error))
                 self.assertNotIn(FAKE_WEBHOOK, output)
+                if mail_error or sign_error:
+                    self.assertIn("error: mail route failed", output)
+                if overrides:
+                    self.assertIn("error: the environment variable RESEND_API_KEY is not set", output)
                 self.slack.assert_called_once()
                 self.chatgpt.assert_called_once()
                 self.claude.assert_called_once()
@@ -765,7 +783,37 @@ class CommandLine(QuietTestCase):
                     self.assertIn("fetched=" + token_meter.jst_minute(datetime.fromisoformat(fetched)),
                                   self.slack.call_args.args[1])
 
+    def test_safe_mail_diagnostics_are_preserved_with_slack_enabled(self):
+        """Print real mail CollectorErrors without customer settings, key paths, or response bodies."""
+        settings = {"RESEND_API_KEY": "key", "TOKEN_METER_FROM": "sender",
+                    "TOKEN_METER_TO": "recipient", SLACK_ENV: FAKE_WEBHOOK}
+        response = urllib.error.HTTPError(FAKE_WEBHOOK, 403, FAKE_WEBHOOK, {},
+                                          io.BytesIO(FAKE_WEBHOOK.encode()))
+        with tempfile.TemporaryDirectory() as directory:
+            key_path = str(Path(directory, "missing-key"))
+            for overrides, sign_error, mail_error, expected in (
+                    ({"RESEND_API_KEY": "key\n" + FAKE_WEBHOOK}, None, None,
+                     "RESEND_API_KEY contains characters that a key cannot have"),
+                    ({"TOKEN_METER_SECRET_KEY": key_path}, token_meter.sign_payload, None,
+                     "the secret key file does not exist; see README.md to generate it"),
+                    ({}, None, token_meter.send_request,
+                     "Resend rejected the mail with HTTP status 403")):
+                with (self.subTest(expected=expected),
+                      mock.patch("urllib.request.OpenerDirector.open", side_effect=response) as post):
+                    code, output, _, send = self.run_main([], {**settings, **overrides},
+                        sign_error=sign_error, mail_error=mail_error)
+                    self.assertEqual(code, 1)
+                    self.assertIn(f"error: {expected}", output)
+                    self.assertNotIn("error: mail route failed", output)
+                    self.assertNotIn(FAKE_WEBHOOK, output)
+                    self.assertNotIn(key_path, output)
+                    self.assertIn("Slack sent", output)
+                    self.slack.assert_called_once()
+                    self.assertEqual(send.call_count, int(mail_error is not None))
+                    self.assertEqual(post.call_count, int(mail_error is not None))
+
     def test_collectors_partial_failure_and_model_only_windows(self):
+        """Deliver collected valid windows while handling partial and total collection failure."""
         settings = {"RESEND_API_KEY": "key", "TOKEN_METER_FROM": "sender",
                     "TOKEN_METER_TO": "recipient", SLACK_ENV: FAKE_WEBHOOK}
         failure = CollectorError("synthetic")
@@ -779,6 +827,7 @@ class CommandLine(QuietTestCase):
                 self.assertEqual((result, send.call_count, self.slack.call_count), (code, mail, slack))
 
     def test_dry_run_routes_and_artifacts(self):
+        """Preview independently without HTTP or changes to the existing mail artifacts."""
         settings = {"RESEND_API_KEY": "", "TOKEN_METER_FROM": "", "TOKEN_METER_TO": ""}
         model_only = token_meter.parse_claude_usage(
             claude_output([claude_row("weekly_scoped", model="Example")]))
@@ -805,6 +854,7 @@ class CommandLine(QuietTestCase):
                     self.assertEqual(list(Path(directory).iterdir()), [])
 
     def test_invalid_url_does_not_stop_mail(self):
+        """Continue mail when Slack URL validation fails."""
         code, output, _, send = self.run_main([], {
             "RESEND_API_KEY": "key", "TOKEN_METER_FROM": "sender", "TOKEN_METER_TO": "recipient",
             SLACK_ENV: " "})

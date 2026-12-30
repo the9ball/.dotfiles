@@ -66,7 +66,7 @@ Muse側は検証用ファイルとして保存し、以降の署名付きメー�
 APIキーは、Resendの管理画面で権限を「Sending access」にし、対象を送信元ドメインだけに限定して発行します。
 キー、実ドメイン、実アドレス、Webhook URLをこのリポジトリに書かないでください。
 
-Windowsでは、PowerShellでユーザー環境変数に保存できます。APIキーは画面と履歴に残らないように入力します。
+Windowsでは、PowerShell 7.1以降（`Read-Host -MaskInput`対応）でユーザー環境変数に保存できます。APIキーは画面と履歴に残らないように入力します。
 
 ```powershell
 [Environment]::SetEnvironmentVariable('RESEND_API_KEY', (Read-Host -MaskInput 'API key'), 'User')
@@ -83,7 +83,13 @@ Windowsでは、PowerShellでユーザー環境変数に保存できます。API
 
 権限のあるメンバーが[Slack公式のIncoming Webhook手順](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/)に沿って、SlackアプリのIncoming Webhooksを有効にし、投稿先チャンネルを選んで承認します。非公開チャンネルの場合は先にそのメンバーである必要があります。URLはチャンネルに紐付くため、投稿先を設定時に確認してください。
 
-標準のSlackアプリUIで発行される `https://hooks.slack.com/services/` にASCII英数字の3成分が続く形式だけに対応します。ほかのOAuth URL形式、Workflow Builder、GovSlackには対応しません。URL全体を秘密として扱い、ログやリポジトリに書かず、環境変数 `TOKEN_METER_SLACK_WEBHOOK_URL` に設定します。Windowsの場合も、必要なら `Read-Host -MaskInput` で安全に入力してユーザー環境変数に保存してください。設定を削除するか空文字にすればSlack通知だけを無効にできます。漏洩した場合はSlack側でWebhookを失効・再発行して差し替えます。子CLIやminisignにはURLを渡しません。
+標準のSlackアプリUIで発行される `https://hooks.slack.com/services/` にASCII英数字の3成分が続く形式だけに対応します。ほかのOAuth URL形式、Workflow Builder、GovSlackには対応しません。URL全体を秘密として扱い、ログやリポジトリに書かず、環境変数 `TOKEN_METER_SLACK_WEBHOOK_URL` に設定します。Windowsの場合は、PowerShell 7.1以降で次のコマンドを使い、画面と履歴にURLを残さず入力してユーザー環境変数に保存できます。
+
+```powershell
+[Environment]::SetEnvironmentVariable('TOKEN_METER_SLACK_WEBHOOK_URL', (Read-Host -MaskInput 'Slack webhook URL'), 'User')
+```
+
+ユーザー環境変数は暗号化されません。設定後は、新しいターミナルを開いてください。設定を削除するか空文字にすればSlack通知だけを無効にできます。漏洩した場合はSlack側でWebhookを失効・再発行して差し替えます。子CLIやminisignにはURLを渡しません。
 
 Slack通知は環境プロキシを使用せず、既定のTLS検証を行います。リダイレクト、再試行は行いません。Resendの通信方法は従来どおりです。タイムアウトや切断・応答読み取りの失敗では、投稿済みか不明な場合があるため、チャンネルを確認してください。
 
@@ -175,7 +181,7 @@ APIキーやWebhook URLを書いたファイルは、`chmod 600`で本人だけ�
 | `Slack has no usable plan-wide window` | 有効な5時間枠・週間枠がないので投稿しません。 |
 | `Slack rejected the post with HTTP status ...` / `Slack returned an unexpected success response` | Slackの設定、チャンネル、および応答状況を確認します。 |
 | `Slack delivery is unknown; no automatic retry` | 投稿済みか不明です。投稿先チャンネルを確認します。 |
-| `mail route failed` | Slack有効時のメール経路失敗です。設定、鍵、Resendの送信状況を確認します。 |
+| `mail route failed` | Slack有効時のメール経路の予期せぬ失敗です。詳細は秘密を含む可能性があるため表示しません。上記の安全なメール側エラーはSlack有効時も表示します。 |
 
 取得に失敗したサービスは警告を出して省略し、残りのサービスだけを送ります。両方とも失敗した場合は、送信せずに終了コード1で終わります。
 送信に失敗しても自動では再送しません。次回の実行で、その時点の使用量を新しく送ります。
