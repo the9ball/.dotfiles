@@ -1488,6 +1488,8 @@ class InstructionTests(unittest.TestCase):
             (order, "not as a copied old ready check or prior CLEAR, CI or acceptance."),
             (order, "Keep their current-head evidence and the designated actor's identity, delegation boundary and authorization ceiling"),
             (orchestration, "Replace the current-state PR body rather than accumulating FIX history"),
+            (github, "No existing-body hash precondition applies to first creation."),
+            (github, "Immediately before each authorized update of an existing PR body"),
             (github, "send the hash of that exact current body"),
             (github, "a body hash precondition is not a joint atomic head/body CAS"),
             (github, "do not blindly retry or switch routes"),
