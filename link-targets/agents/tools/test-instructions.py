@@ -1540,6 +1540,7 @@ class InstructionTests(unittest.TestCase):
         self.assertIn('Apply "PR review order" and the separate external authorization for PR operations.', one_shot)
         self.assertIn("a verified [Draft review flow](#draft-review-flow), only for the push and Draft operations in its step 1 and the Ready transition in its step 3", one_shot)
         self.assertIn("excepts the push and Draft operations in its step 1 from this stop", one_shot)
+        self.assertIn("Step 3 of a verified [Draft review flow](#draft-review-flow) defines how that flow reads an instruction that names only PR creation.", one_shot)
         draft_flow = lifecycle.split("\n##### Draft review flow\n", 1)[1].split("\n##### ", 1)[0]
         for rule in (
             "`draft_review_flow: autonomous-then-local`", "verified on the current remote default branch",
