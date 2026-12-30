@@ -1561,7 +1561,7 @@ class InstructionTests(unittest.TestCase):
             "Default-branch pushes, history changes, deletion of remote refs, human notifications in shared repositories, and Issue closes keep their existing authorization requirements.",
             "The declaration is the user's standing approval for a task's executor to push to that task's working branch, create the task's PR as Draft, and update that Draft, at any point from the first commit onward.",
             "A user's narrowing or revocation applies immediately.",
-            "This step and the later steps apply only when the agreed completion state includes making the PR ready. When a Draft PR is the sole completion state, leave the PR Draft and report it.",
+            "This step and the later steps apply only when the agreed completion state includes making the PR ready. When a Draft PR is the sole completion state, leave the PR Draft and report it. An instruction that asks for PR creation without limiting it to Draft, such as `PR作成まで進めて`, is treated under this flow as including Ready.",
             "A CI job is not a local agent.",
             "A review from a self-hosted CI runner, or from a session whose location cannot be established, fills neither role.",
         ):
