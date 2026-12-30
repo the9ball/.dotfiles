@@ -7,13 +7,14 @@
 import argparse
 import base64
 import binascii
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import http.client
 import json
 import math
 import os
 from pathlib import Path
 import queue
+import re
 import shutil
 import signal
 import subprocess
@@ -29,6 +30,8 @@ SUBJECT = "TOKEN-METER-USAGE v1"
 PAYLOAD_MARKER = "TOKEN-METER-PAYLOAD-V1"
 SIGNATURE_MARKER = "TOKEN-METER-SIGNATURE-V1"
 RESEND_URL = "https://api.resend.com/emails"
+SLACK_WEBHOOK_ENV = "TOKEN_METER_SLACK_WEBHOOK_URL"
+JST = timezone(timedelta(hours=9))
 DEFAULT_SECRET_KEY = "~/.config/token-meter/meter.key"
 FIVE_HOUR_LABEL = "5時間枠"
 WEEKLY_LABEL = "週間枠"
@@ -466,6 +469,69 @@ def send_request(request):
         raise CollectorError("Resend could not be reached or did not answer in time") from error
 
 
+def check_slack_url(url):
+    """Accept only the standard Slack app UI webhook format, without normalization."""
+    if not re.fullmatch(r"https://hooks\.slack\.com/services/[A-Za-z0-9]+/[A-Za-z0-9]+/[A-Za-z0-9]+", url):
+        raise CollectorError("Slack webhook URL is invalid")
+
+
+def jst_minute(value):
+    """Convert an aware timestamp to fixed UTC+09:00 with minute precision."""
+    return value.astimezone(JST).isoformat(sep=" ", timespec="minutes")[:-6] + " JST"
+
+
+def build_slack_text(services, fetched_at):
+    """Report only plan-wide windows, in fixed service and window order."""
+    lines = []
+    for source, service in (("claude", "claude"), ("chatgpt", "codex")):
+        windows = services.get(source, {}).get("windows", [])
+        for label, name in ((FIVE_HOUR_LABEL, "5h"), (WEEKLY_LABEL, "weekly")):
+            matching = [window for window in windows if window["label"] == label]
+            if len(matching) > 1:
+                warn("Slack: skipped duplicate plan-wide window")
+            if len(matching) != 1:
+                continue
+            window = matching[0]
+            try:
+                reset = jst_minute(datetime.fromisoformat(window["reset_at"]))
+            except (OverflowError, ValueError):
+                warn("Slack: skipped window with invalid JST reset time")
+                continue
+            percent = window["used_percent"]
+            used = int(percent) + (percent % 1 >= 0.5)
+            lines.append(f"[usage] service={service} window={name} used={used}% "
+                         f"reset={reset} fetched={jst_minute(fetched_at)}")
+    if not lines:
+        raise CollectorError("Slack has no usable plan-wide window")
+    return "\n".join(lines)
+
+
+def send_slack(url, text):
+    """Post once, with default TLS verification and no proxy or redirects."""
+    check_slack_url(url)
+    try:
+        request = urllib.request.Request(url, data=json.dumps({"text": text}).encode("utf-8"),
+                                         method="POST", headers={"Content-Type": "application/json"})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), RejectRedirects)
+        with opener.open(request, timeout=SEND_TIMEOUT_SECONDS) as response:
+            status = response.status
+            body = response.read(3) if status == 200 else None
+    except urllib.error.HTTPError as error:
+        try:
+            with error:
+                status = error.code
+        except Exception:
+            raise CollectorError("Slack delivery is unknown; no automatic retry") from None
+        body = None
+    except Exception:
+        # A disconnect or failed response read can happen after Slack accepted the post.
+        raise CollectorError("Slack delivery is unknown; no automatic retry") from None
+    if status != 200:
+        raise CollectorError(f"Slack rejected the post with HTTP status {status}")
+    if body != b"ok":
+        raise CollectorError("Slack returned an unexpected success response")
+
+
 def write_artifacts(directory, payload, signature, body):
     """Write the payload, signature, and mail text so that a dry run can be verified."""
     try:
@@ -490,18 +556,15 @@ def parse_arguments(arguments):
     return options
 
 
-def run(options):
-    """Collect, sign, and then print or send one usage report."""
-    # Read the settings first so that a misconfigured run fails before starting the CLIs.
-    settings = None if options.dry_run else [
+def mail_settings(options):
+    return None if options.dry_run else [
         required_setting(name) for name in ("RESEND_API_KEY", "TOKEN_METER_FROM", "TOKEN_METER_TO")]
+
+
+def report_mail(options, settings, services, fetched_at, nonce, directory):
     secret_key = absolute_path(os.environ.get("TOKEN_METER_SECRET_KEY") or DEFAULT_SECRET_KEY)
-    nonce = uuid.uuid4().hex
-    # The CLIs run in an empty directory so that they do not load project settings.
-    with tempfile.TemporaryDirectory(prefix="token-meter-", ignore_cleanup_errors=True) as directory:
-        services = collect_services({"chatgpt": collect_chatgpt, "claude": collect_claude}, directory)
-        payload = build_payload(services, datetime.now(timezone.utc), nonce)
-        signature = sign_payload(payload, secret_key, directory)
+    payload = build_payload(services, fetched_at, nonce)
+    signature = sign_payload(payload, secret_key, directory)
     body = build_body(payload, signature)
     if options.dry_run:
         if options.output_dir:
@@ -512,6 +575,46 @@ def run(options):
     print(f"sent: {', '.join(services)}")
 
 
+def report_slack(options, url, services, fetched_at):
+    check_slack_url(url)
+    text = build_slack_text(services, fetched_at)
+    if options.dry_run:
+        print(f"Slack preview:\n{text}")
+    else:
+        send_slack(url, text)
+        print("Slack sent")
+
+
+def run(options):
+    """Collect once, then attempt each enabled route independently."""
+    url = os.environ.get(SLACK_WEBHOOK_ENV, "")
+    # Preserve the mail-only early settings check, including empty webhook values.
+    settings = None if url else mail_settings(options)
+    nonce = uuid.uuid4().hex
+    with tempfile.TemporaryDirectory(prefix="token-meter-", ignore_cleanup_errors=True) as directory:
+        services = collect_services({"chatgpt": collect_chatgpt, "claude": collect_claude}, directory)
+        fetched_at = datetime.now(timezone.utc)
+        if not url:
+            report_mail(options, settings, services, fetched_at, nonce, directory)
+            return 0
+        failed = False
+        try:
+            report_mail(options, mail_settings(options), services, fetched_at, nonce, directory)
+        except Exception:
+            # Never print an unexpected exception or a secret from either route.
+            print("error: mail route failed", file=sys.stderr)
+            failed = True
+        try:
+            report_slack(options, url, services, fetched_at)
+        except CollectorError as error:
+            print(f"error: {error}", file=sys.stderr)
+            failed = True
+        except Exception:
+            print("error: Slack route failed", file=sys.stderr)
+            failed = True
+        return int(failed)
+
+
 def main(arguments=None):
     """Run the command line tool and return its exit code."""
     # Redirected output on Windows otherwise uses a legacy code page.
@@ -519,7 +622,7 @@ def main(arguments=None):
         stream.reconfigure(encoding="utf-8")
     options = parse_arguments(arguments)
     try:
-        run(options)
+        return run(options)
     except CollectorError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

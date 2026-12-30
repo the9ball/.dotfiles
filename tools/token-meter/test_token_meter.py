@@ -1,6 +1,7 @@
 import base64
 import contextlib
 from datetime import datetime, timezone
+from email.message import Message as Headers
 import http.client
 import http.server
 import io
@@ -8,6 +9,8 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -23,7 +26,28 @@ from token_meter import CollectorError
 
 ED25519_SIGNATURE = (b"untrusted comment: test\n" + base64.b64encode(b"ED" + bytes(72))
                      + b"\ntrusted comment: test\n" + base64.b64encode(bytes(64)) + b"\n")
+SLACK_ENV = "TOKEN_METER_SLACK_WEBHOOK_URL"
+# Deliberately short synthetic components; never a provisioned URL.
+FAKE_WEBHOOK = "https://hooks.slack.com/services/A/B/C"
 WINDOWS = [{"label": "5時間枠", "used_percent": 1, "reset_at": "2030-01-01T00:00:00+00:00"}]
+
+
+class UnexpectedNetwork(BaseException):
+    """Escape even the production exception boundary if the test attempts real HTTP."""
+
+
+def setUpModule():
+    """Fail immediately on a real HTTP connection, except the old loopback redirect test."""
+    original = http.client.HTTPConnection.connect
+
+    def offline_connect(connection):
+        if connection.host != "127.0.0.1":
+            raise UnexpectedNetwork("unexpected external HTTP connection")
+        return original(connection)
+
+    patch = mock.patch.object(http.client.HTTPConnection, "connect", offline_connect)
+    patch.start()
+    unittest.addModuleCleanup(patch.stop)
 
 
 def codex_window(minutes, percent=5, resets_at=1893456000):
@@ -287,7 +311,7 @@ class ChildProcesses(QuietTestCase):
         program = "import os; print(os.environ['CODEX_HOME'], *os.environ)"
         withheld = {name: "secret" for name in (
             "RESEND_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL",
-            "OPENAI_API_KEY", "CODEX_ACCESS_TOKEN", "TOKEN_METER_TO", "UNRELATED_VARIABLE")}
+            "OPENAI_API_KEY", "CODEX_ACCESS_TOKEN", "TOKEN_METER_TO", SLACK_ENV, "UNRELATED_VARIABLE")}
         with mock.patch.dict(os.environ, {**withheld, "CODEX_HOME": "home"}):
             exit_code, output = token_meter.run_child(
                 [sys.executable, "-c", program], tempfile.gettempdir(), 20)
@@ -427,6 +451,140 @@ class Sending(unittest.TestCase):
         self.assertEqual(requested_paths, ["/old"])
 
 
+class SlackSending(unittest.TestCase):
+    def test_unmocked_connection_is_forbidden(self):
+        with mock.patch.object(socket, "create_connection", side_effect=UnexpectedNetwork) as dial:
+            with self.assertRaises(UnexpectedNetwork):
+                http.client.HTTPSConnection("hooks.slack.com").connect()
+            dial.assert_not_called()
+
+    def response(self, status, body):
+        response = io.BytesIO(body)
+        response.status = response.code = status
+        response.reason = "synthetic"
+        response.headers = Headers()
+        response.info = lambda: response.headers
+        response.geturl = lambda: response.url
+        response.headers["Location"] = "https://other.invalid/" + FAKE_WEBHOOK
+        return response
+
+    def test_url_guard_rejects_nonstandard_inputs_before_transport(self):
+        for url in (" ", FAKE_WEBHOOK + "\n", FAKE_WEBHOOK + "\r", FAKE_WEBHOOK + " ",
+                    FAKE_WEBHOOK + "?", FAKE_WEBHOOK + "#", FAKE_WEBHOOK + "/",
+                    FAKE_WEBHOOK + "%41", FAKE_WEBHOOK + ".", FAKE_WEBHOOK + "\\",
+                    FAKE_WEBHOOK + "é", FAKE_WEBHOOK + "\x00",
+                    FAKE_WEBHOOK.replace("https", "http"), FAKE_WEBHOOK.replace("/services/", "/"),
+                    FAKE_WEBHOOK.replace("hooks.slack.com", "hooks.slack.com.invalid"),
+                    FAKE_WEBHOOK.replace("hooks.slack.com", "user@hooks.slack.com"),
+                    FAKE_WEBHOOK.replace("hooks.slack.com", "hooks.slack.com:443"),
+                    FAKE_WEBHOOK.replace("/B/", "//"),
+                    FAKE_WEBHOOK.replace("https:", "HTTPS:"),
+                    FAKE_WEBHOOK.replace("slack.com", "slack-gov.com")):
+            with (self.subTest(url=url),
+                  mock.patch("http.client.HTTPSConnection") as transport,
+                  self.assertRaisesRegex(CollectorError, "^Slack webhook URL is invalid$")):
+                token_meter.send_slack(url, "synthetic")
+            transport.assert_not_called()
+
+    def test_actual_opener_uses_direct_https_once_and_closes_response(self):
+        response = self.response(200, b"ok")
+        with (mock.patch.dict(os.environ, {"HTTPS_PROXY": "http://proxy.invalid:9999",
+                                          "https_proxy": "http://proxy.invalid:9999",
+                                          "HTTP_PROXY": "http://proxy.invalid:9999",
+                                          "NO_PROXY": "", "no_proxy": ""}),
+              mock.patch("http.client.HTTPSConnection") as transport,
+              mock.patch.object(response, "read", wraps=response.read) as read):
+            transport.return_value.getresponse.return_value = response
+            token_meter.send_slack(FAKE_WEBHOOK, "synthetic")
+        read.assert_called_once_with(3)
+        transport.assert_called_once()
+        transport.return_value.set_tunnel.assert_not_called()
+        self.assertEqual(transport.call_args.args, ("hooks.slack.com",))
+        self.assertEqual(transport.call_args.kwargs["timeout"], 30)
+        context = transport.call_args.kwargs.get("context")
+        if context is not None:
+            self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+            self.assertTrue(context.check_hostname)
+        request = transport.return_value.request
+        request.assert_called_once()
+        self.assertEqual(request.call_args.args[:2], ("POST", "/services/A/B/C"))
+        self.assertEqual(json.loads(request.call_args.args[2]), {"text": "synthetic"})
+        self.assertEqual(request.call_args.args[3]["Content-Type"], "application/json")
+        self.assertTrue(response.closed)
+
+    def test_http_statuses_and_body_are_safe_and_never_retried(self):
+        cases = [(status, b"private " + FAKE_WEBHOOK.encode(), f"HTTP status {status}")
+                 for status in (201, 204, 300, 301, 302, 303, 304, 305, 306, 307, 308, 399, 400, 429, 500)]
+        cases += [(200, body, "unexpected success response") for body in
+                  (b"", b"ok\n", b"okay", FAKE_WEBHOOK.encode())]
+        for status, body, expected in cases:
+            with (self.subTest(status=status, expected=expected),
+                  mock.patch("http.client.HTTPSConnection") as transport,
+                  self.assertRaisesRegex(CollectorError, expected) as raised):
+                response = self.response(status, body)
+                transport.return_value.getresponse.return_value = response
+                token_meter.send_slack(FAKE_WEBHOOK, "synthetic")
+            self.assertNotIn(FAKE_WEBHOOK, str(raised.exception))
+            transport.assert_called_once()
+            transport.return_value.request.assert_called_once()
+            self.assertTrue(response.closed)
+
+    def test_ambiguous_failures_are_unknown_and_never_retried(self):
+        for failure in (TimeoutError(FAKE_WEBHOOK), ssl.SSLError(FAKE_WEBHOOK),
+                        http.client.RemoteDisconnected(FAKE_WEBHOOK),
+                        ConnectionResetError(FAKE_WEBHOOK), RuntimeError(FAKE_WEBHOOK)):
+            for boundary in ("request", "getresponse", "read"):
+                response = self.response(200, b"ok")
+                with (self.subTest(failure=type(failure).__name__, boundary=boundary),
+                      mock.patch("http.client.HTTPSConnection") as transport,
+                      mock.patch.object(response, "read") as read,
+                      self.assertRaisesRegex(CollectorError,
+                                             "^Slack delivery is unknown; no automatic retry$")):
+                    connection = transport.return_value
+                    connection.getresponse.return_value = response
+                    if boundary == "read":
+                        read.side_effect = failure
+                    else:
+                        getattr(connection, boundary).side_effect = failure
+                    token_meter.send_slack(FAKE_WEBHOOK, "synthetic")
+                transport.assert_called_once()
+                connection.request.assert_called_once()
+                if boundary == "read":
+                    self.assertTrue(response.closed)
+
+
+class SlackText(QuietTestCase):
+    def test_plan_wide_order_clamp_round_and_jst(self):
+        claude = token_meter.parse_claude_usage(claude_output([
+            claude_row("weekly_scoped", model="Example"), claude_row("weekly_all", 130),
+            claude_row("session", 2.5, "2030-01-01T20:59:30Z")]))
+        codex = token_meter.parse_codex_rate_limits({"rateLimits": {
+            "primary": codex_window(10080, -1), "secondary": codex_window(300, 2.49)}})
+        services = {"chatgpt": {"windows": codex}, "claude": {"windows": claude}}
+        fetched = datetime(2030, 1, 1, 17, 5, 59, tzinfo=timezone.utc)
+        text = token_meter.build_slack_text(services, fetched)
+        self.assertEqual(text.splitlines(), [
+            "[usage] service=claude window=5h used=3% reset=2030-01-02 05:59 JST fetched=2030-01-02 02:05 JST",
+            "[usage] service=claude window=weekly used=100% reset=2030-01-01 09:00 JST fetched=2030-01-02 02:05 JST",
+            "[usage] service=codex window=5h used=2% reset=2030-01-01 09:00 JST fetched=2030-01-02 02:05 JST",
+            "[usage] service=codex window=weekly used=0% reset=2030-01-01 09:00 JST fetched=2030-01-02 02:05 JST"])
+        self.assertNotEqual(text, token_meter.build_slack_text(
+            services, fetched.replace(minute=6)))
+
+    def test_duplicate_and_jst_overflow_drop_only_the_affected_windows(self):
+        claude = token_meter.parse_claude_usage(claude_output([
+            claude_row("session"), claude_row("session"), claude_row("weekly_all", 5,
+                        "9999-12-31T20:00:00Z"), claude_row("weekly_scoped", model="Example"),
+            claude_row("weekly_all", None)]))
+        services = {"claude": {"windows": claude}, "chatgpt": {"windows": WINDOWS}}
+        text = token_meter.build_slack_text(services, datetime(2030, 1, 1, tzinfo=timezone.utc))
+        self.assertEqual(text.splitlines(), [
+            "[usage] service=codex window=5h used=1% reset=2030-01-01 09:00 JST fetched=2030-01-01 09:00 JST"])
+        self.assertIn("skipped duplicate plan-wide window", self.stderr.getvalue())
+        self.assertIn("skipped window with invalid JST reset time", self.stderr.getvalue())
+        self.assertEqual(len(claude), 4)
+
+
 class Signing(unittest.TestCase):
     def test_only_ed25519_signatures_are_accepted(self):
         """Both Ed25519 forms pass; SLH-DSA and malformed files are rejected."""
@@ -455,16 +613,25 @@ class Signing(unittest.TestCase):
 
 
 class CommandLine(QuietTestCase):
-    def run_main(self, arguments, environment):
+    def run_main(self, arguments, environment, *, chatgpt=WINDOWS, claude=WINDOWS,
+                 mail_error=None, sign_error=None, slack_error=None):
         """Run main with fake collection and signing; return its exit code, output, and sender."""
         stdout = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="\n")
         stderr = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="\n")
         with (mock.patch.dict(os.environ, environment),
-              mock.patch.object(token_meter, "collect_chatgpt", return_value=WINDOWS),
-              mock.patch.object(token_meter, "collect_claude", return_value=WINDOWS),
-              mock.patch.object(token_meter, "sign_payload", return_value=ED25519_SIGNATURE) as sign,
-              mock.patch.object(token_meter, "send_request") as send,
+              mock.patch.object(token_meter, "collect_chatgpt",
+                                side_effect=chatgpt if isinstance(chatgpt, Exception) else None,
+                                return_value=chatgpt) as self.chatgpt,
+              mock.patch.object(token_meter, "collect_claude",
+                                side_effect=claude if isinstance(claude, Exception) else None,
+                                return_value=claude) as self.claude,
+              mock.patch.object(token_meter, "sign_payload", return_value=ED25519_SIGNATURE,
+                                side_effect=sign_error) as sign,
+              mock.patch.object(token_meter, "send_request", side_effect=mail_error) as send,
+              mock.patch.object(token_meter, "send_slack", side_effect=slack_error) as self.slack,
               contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr)):
+            if SLACK_ENV not in environment:
+                os.environ.pop(SLACK_ENV, None)
             exit_code = token_meter.main(arguments)
             stdout.flush()
             stderr.flush()
@@ -533,6 +700,90 @@ class CommandLine(QuietTestCase):
                 self.assertIn(name, output)
                 sign.assert_not_called()
                 send.assert_not_called()
+
+    def test_parent_webhook_is_not_inherited_and_explicit_empty_keeps_legacy(self):
+        with mock.patch.dict(os.environ, {SLACK_ENV: FAKE_WEBHOOK}):
+            for environment in ({}, {SLACK_ENV: ""}):
+                code, output, _, send = self.run_main(["--dry-run"], environment)
+                self.assertEqual(code, 0)
+                self.assertNotIn("Slack", output)
+                self.slack.assert_not_called()
+                send.assert_not_called()
+
+    def test_independent_routes_and_safe_errors(self):
+        settings = {"RESEND_API_KEY": "key", "TOKEN_METER_FROM": "sender",
+                    "TOKEN_METER_TO": "recipient", SLACK_ENV: FAKE_WEBHOOK}
+        failure = RuntimeError(FAKE_WEBHOOK)
+        for mail_error, sign_error, slack_error, overrides in (
+                (None, None, None, {}), (failure, None, None, {}),
+                (None, failure, None, {}), (None, None, failure, {"RESEND_API_KEY": ""}),
+                (None, None, None, {"RESEND_API_KEY": ""}), (None, None, failure, {})):
+            with self.subTest(mail=bool(mail_error), sign=bool(sign_error),
+                              slack=bool(slack_error), overrides=overrides):
+                code, output, sign, send = self.run_main([], {**settings, **overrides},
+                    mail_error=mail_error, sign_error=sign_error, slack_error=slack_error)
+                mail_ok = not (mail_error or sign_error or overrides)
+                self.assertEqual(code, int(not mail_ok or bool(slack_error)))
+                self.assertEqual("sent: chatgpt, claude" in output, mail_ok)
+                self.assertEqual("Slack sent" in output, not bool(slack_error))
+                self.assertNotIn(FAKE_WEBHOOK, output)
+                self.slack.assert_called_once()
+                self.chatgpt.assert_called_once()
+                self.claude.assert_called_once()
+                self.assertEqual(send.call_count, int(not (sign_error or overrides)))
+                self.assertEqual(sign.call_count, int(not overrides))
+                if not overrides:
+                    fetched = json.loads(sign.call_args.args[0])["fetched_at"]
+                    self.assertIn("fetched=" + token_meter.jst_minute(datetime.fromisoformat(fetched)),
+                                  self.slack.call_args.args[1])
+
+    def test_collectors_partial_failure_and_model_only_windows(self):
+        settings = {"RESEND_API_KEY": "key", "TOKEN_METER_FROM": "sender",
+                    "TOKEN_METER_TO": "recipient", SLACK_ENV: FAKE_WEBHOOK}
+        failure = CollectorError("synthetic")
+        model_only = token_meter.parse_claude_usage(
+            claude_output([claude_row("weekly_scoped", model="Example")]))
+        for chatgpt, claude, code, mail, slack in (
+                (failure, WINDOWS, 0, 1, 1), (WINDOWS, failure, 0, 1, 1),
+                (failure, failure, 1, 0, 0), (failure, model_only, 1, 1, 0)):
+            with self.subTest(code=code, mail=mail, slack=slack):
+                result, _, _, send = self.run_main([], settings, chatgpt=chatgpt, claude=claude)
+                self.assertEqual((result, send.call_count, self.slack.call_count), (code, mail, slack))
+
+    def test_dry_run_routes_and_artifacts(self):
+        settings = {"RESEND_API_KEY": "", "TOKEN_METER_FROM": "", "TOKEN_METER_TO": ""}
+        model_only = token_meter.parse_claude_usage(
+            claude_output([claude_row("weekly_scoped", model="Example")]))
+        for url, sign_error, windows, code, preview in (
+                (FAKE_WEBHOOK, None, WINDOWS, 0, True), (FAKE_WEBHOOK + "?", None, WINDOWS, 1, False),
+                (FAKE_WEBHOOK, RuntimeError(FAKE_WEBHOOK), WINDOWS, 1, True),
+                (FAKE_WEBHOOK, None, model_only, 1, False)):
+            with self.subTest(code=code, preview=preview), tempfile.TemporaryDirectory() as directory:
+                result, output, sign, send = self.run_main(
+                    ["--dry-run", "--output-dir", directory], {**settings, SLACK_ENV: url},
+                    chatgpt=CollectorError("synthetic"), claude=windows, sign_error=sign_error)
+                self.assertEqual(result, code)
+                self.assertEqual("Slack preview:" in output, preview)
+                self.assertNotIn(FAKE_WEBHOOK, output)
+                self.slack.assert_not_called()
+                send.assert_not_called()
+                if not sign_error:
+                    self.assertEqual({p.name for p in Path(directory).iterdir()},
+                                     {"usage.json", "usage.json.minisig", "message.txt"})
+                    payload = Path(directory, "usage.json").read_bytes()
+                    self.assertEqual(Path(directory, "message.txt").read_bytes(),
+                                     token_meter.build_body(payload, ED25519_SIGNATURE).encode())
+                else:
+                    self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_invalid_url_does_not_stop_mail(self):
+        code, output, _, send = self.run_main([], {
+            "RESEND_API_KEY": "key", "TOKEN_METER_FROM": "sender", "TOKEN_METER_TO": "recipient",
+            SLACK_ENV: " "})
+        self.assertEqual(code, 1)
+        self.assertIn("Slack webhook URL is invalid", output)
+        send.assert_called_once()
+        self.slack.assert_not_called()
 
 
 if __name__ == "__main__":
