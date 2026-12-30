@@ -190,7 +190,7 @@ sh scripts/check-files.sh bash-syntax path/to/script.sh
 
 ### 規定文書チェック
 
-CI の `syntax-and-secrets` ジョブは、構文・設定チェックとは別に規定文書の検査を実行します。
+CI の `syntax-and-instructions` ジョブは、構文・設定チェックとは別に規定文書の検査を実行します。
 `scripts/check-ci.ps1` も同じ検査をコンテナで実行します。
 
 - 参照検証 `link-targets/agents/tools/validate-instructions.py` は短時間で終わるため、`validate-instructions` フックとして manual ステージにも入っています。`prek run --all-files --stage manual` で実行されます。

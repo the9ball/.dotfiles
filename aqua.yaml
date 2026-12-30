@@ -39,7 +39,7 @@ packages:
 # Windows-native nano for terminal editing (SSH / psmux / Codex).
 - name: chawyehsu/nano-for-windows@v9.4
   registry: local
-- name: twpayne/chezmoi@v2.75.0
+- name: twpayne/chezmoi@v2.75.1
   tags: [ci]
 - name: nodejs/node@v26.15.1
 - name: openai/codex@rust-v0.180.0
@@ -47,7 +47,7 @@ packages:
 - name: ahmetb/kubectx@v0.11.0
 # kubensも同様に、chezmoi/.chezmoiexternal.tomlの補完スクリプトのタグとsha256を揃える。
 - name: ahmetb/kubectx/kubens@v0.11.0
-- name: aws/aws-cli@2.44.8
+- name: aws/aws-cli@2.44.10
 - name: 99designs/aws-vault@v7.2.0
 - name: cli/cli@v2.108.0
 - name: jqlang/jq@jq-1.8.2

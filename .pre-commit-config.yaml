@@ -71,6 +71,13 @@ repos:
         stages: [manual]
         pass_filenames: false
         files: '^(scripts/(ci-gitleaks-range|test-ci-gitleaks-range)\.sh|\.pre-commit-config\.yaml)$'
+      - id: test-claude-delegation
+        name: Claude delegation gate regression
+        language: system
+        entry: python3 -B scripts/test-claude-delegation.py
+        stages: [manual]
+        pass_filenames: false
+        files: '^(scripts/(claude-delegation|test-claude-delegation)\.py|\.github/workflows/(claude\.yml|ci\.yaml)|docs/claude-delegation-runbook\.md|\.pre-commit-config\.yaml)$'
       - id: test-winget-versions
         name: Pinned winget version regression
         language: system
@@ -114,3 +121,24 @@ repos:
         stages: [manual]
         pass_filenames: false
         files: '^(tools/token-meter/|\.pre-commit-config\.yaml$)'
+      - id: github-dashboard-tests
+        name: GitHub dashboard unit tests
+        language: system
+        entry: sh -c 'cd tools/github-dashboard && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s . -p "test_*.py"'
+        stages: [manual]
+        pass_filenames: false
+        files: '^(tools/github-dashboard/|\.pre-commit-config\.yaml$)'
+      - id: muse-backup-tests
+        name: Muse backup unit tests
+        language: system
+        entry: sh -c 'cd tools/muse-backup && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s . -p "test_*.py"'
+        stages: [manual]
+        pass_filenames: false
+        files: '^(tools/muse-backup/|\.pre-commit-config\.yaml$)'
+      - id: pr-watch-tests
+        name: Pull request watch unit tests
+        language: system
+        entry: sh -c 'cd tools/pr-watch && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s . -p "test_*.py"'
+        stages: [manual]
+        pass_filenames: false
+        files: '^(tools/pr-watch/|\.pre-commit-config\.yaml$)'

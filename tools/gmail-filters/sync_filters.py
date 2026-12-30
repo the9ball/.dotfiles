@@ -7,6 +7,7 @@
 """Private Linux CLI for confirmed additive Gmail filter synchronization."""
 
 from contextlib import contextmanager, nullcontext
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import secrets
@@ -14,11 +15,13 @@ import stat
 import sys
 from collections import Counter
 
+from bitwarden import synchronized_items
 from gmail_api import authorized, logout, token_cache
 from gmail_filters import Parser
-from safe_io import (InputError, JSON_LIMIT, parse_json, publish_outputs,
-                     read_stream_bounded, require_supported_filesystem, require_supported_platform)
+from safe_io import (InputError, JSON_LIMIT, parse_json, private_work_directory, publish_outputs,
+                     read_stream_bounded, require_supported_platform)
 from sync_engine import apply_plan, build_plan, canonical
+from sync_settings import SETTINGS_NAME, read_settings
 from vault import normalize_domain, read_vault
 
 JOURNAL = 'gmail-filters-journal.json'
@@ -37,18 +40,11 @@ def sync_directory():
 @contextmanager
 def locked():
     """Validate the private Linux working directory and reject concurrent execution."""
-    import fcntl
+    with private_work_directory() as directory:
+        import fcntl
 
-    require_supported_platform()
-    directory = os.open('.', os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        information = os.fstat(directory)
-        if information.st_uid != os.geteuid() or information.st_mode & 0o077:
-            raise InputError('UNSAFE_WORK_DIRECTORY')
-        require_supported_filesystem(directory)
-    finally:
-        os.close(directory)
-    descriptor = os.open(LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        descriptor = os.open(LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK,
+                             0o600, dir_fd=directory)
     try:
         information = os.fstat(descriptor)
         if not stat.S_ISREG(information.st_mode) or information.st_uid != os.geteuid() or information.st_mode & 0o077:
@@ -149,24 +145,44 @@ def main(arguments=None):
         arguments = list(sys.argv[1:] if arguments is None else arguments)
         if arguments and arguments[0] == 'logout':
             parser.add_argument('command', choices=('logout',))
-            parser.add_argument('--token-cache', required=True)
+            parser.add_argument('--token-cache')
             parsed = parser.parse_args(arguments)
+            cache_path = parsed.token_cache
+            if cache_path is None:
+                cache_path = read_settings().get('token-cache')
+            if cache_path is None:
+                raise InputError('INVALID_ARGUMENTS')
             require_supported_platform()
-            return logout(parsed.token_cache)
+            return logout(cache_path)
         parser.add_argument('command', choices=('plan', 'apply'))
         parser.add_argument('--token-cache')
         for option in ('domain', 'client-secret', 'report'):
-            parser.add_argument('--' + option, required=True)
+            parser.add_argument('--' + option)
         parser.add_argument('--confirm')
+        parser.add_argument('--stdin', action='store_true')
         parsed = parser.parse_args(arguments)
+        if not parsed.stdin and not stat.S_ISCHR(os.fstat(sys.stdin.fileno()).st_mode):
+            raise InputError('STDIN_OPTION_REQUIRED')
+        settings = read_settings()
+        for key in ('domain', 'client-secret', 'token-cache'):
+            attribute = key.replace('-', '_')
+            if getattr(parsed, attribute) is None:
+                setattr(parsed, attribute, settings.get(key))
+        if parsed.domain is None or parsed.client_secret is None:
+            raise InputError('INVALID_ARGUMENTS')
         domain = normalize_domain(parsed.domain)
-        if Path(parsed.report).name != parsed.report or parsed.report in (JOURNAL, LOCK):
+        automatic_report = parsed.report is None
+        if automatic_report:
+            timestamp = datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S-%f')
+            parsed.report = f'report-{parsed.command}-{timestamp}.txt'
+        if Path(parsed.report).name != parsed.report or parsed.report in (JOURNAL, LOCK, SETTINGS_NAME):
             raise InputError('INVALID_OUTPUT_PATH')
         with (token_cache(parsed.token_cache, (parsed.client_secret, parsed.report))
               if parsed.token_cache else nullcontext(None)) as cache, locked():
             store = Store()
             journal = store.read()
-            collected, organizations = read_vault(parse_json(read_stream_bounded(sys.stdin.buffer, JSON_LIMIT)), domain)
+            collected, organizations = read_vault(parse_json(
+                read_stream_bounded(sys.stdin.buffer, JSON_LIMIT) if parsed.stdin else synchronized_items()), domain)
             with (authorized(parsed.client_secret, cache) if cache is not None
                   else authorized(parsed.client_secret)) as connection:
                 filters = connection.list_filters()
@@ -181,6 +197,8 @@ def main(arguments=None):
                           'changes': [{'before': operation.get('old'), 'after': operation.get('body'),
                                        'new_label': operation.get('name')} for operation in candidate['operations']]}
                 publish_outputs([(parsed.report, canonical(report).encode())])
+                if automatic_report:
+                    print('REPORT', parsed.report)
                 print(candidate['status'], 'operations=' + str(len(candidate['operations'])))
                 for code, count in sorted(Counter(row[2] for row in candidate['decisions']).items()):
                     print(code, count)
