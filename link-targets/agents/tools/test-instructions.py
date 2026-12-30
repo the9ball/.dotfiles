@@ -1591,6 +1591,7 @@ class InstructionTests(unittest.TestCase):
             "For explanatory-documentation-only changes exempt from this Skill, the reviews in steps 2 and 4 still apply, the exempt ready conditions replace the ready check, and no final gate is recorded.",
         ):
             self.assertIn(rule, draft_flow)
+        self.assertIn("subject to the same exception for service and model family", lifecycle)
         orchestration = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/codex-orchestration/SKILL.md")
         self.assertEqual(orchestration.count("except the push and Draft operations in step 1 of a verified \"Draft review flow\""), 2)
         repository = VALIDATOR.read_source(root, "AGENTS.md")
@@ -1604,10 +1605,15 @@ class InstructionTests(unittest.TestCase):
             self.assertIn(f"| {case} |", transitions)
         standing = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/external-operation-authorization/tests/standing-authorization.md")
         for name, text, digest in (
-            ("lifecycle Draft review flow", draft_flow.strip(), "93c8ded07e6dbaff72593fa27a225011444db84a57cbf6280ea4caa11864aeab"),
+            ("lifecycle Draft review flow", draft_flow.strip(), "ebcb264743a5f69c73cd61df2bbd910b4f77362c520e21ab7a1144220c56b447"),
             ("lifecycle Qualified independent review", lifecycle.split("\n### Qualified independent review\n", 1)[1].split("\n### ", 1)[0].strip(), "73c65b6e420a38f829493f3698f2af65e2ca28d142a6e857dbe0d421a0433c4a"),
             ("repository Draft review flow", repository.split("\n## Draft でのレビューからマージまでの流れ\n", 1)[1].split("\n## ", 1)[0].strip(), "5e098923c6f322b85b7db94d5c7e719fb9bf141e944df3a3ff7493aac961d2c3"),
             ("Draft review flow tabletop cases", "\n".join(line for line in transitions.splitlines() if line.startswith("| Draft review flow ")), "f1403a07e7f03f26a1e168b6fa07953a11cecf327f6e269ae07597ce0eef7fd0"),
+            ("references to Draft review flow outside its section", "\n".join(
+                sentence for source in (lifecycle.replace(draft_flow, ""), orchestration, authorization, repository.split("\n## Issue・Pull Request 運用\n", 1)[1],
+                                        "\n".join(line for line in transitions.splitlines() if not line.startswith("| Draft review flow ")))
+                for line in source.splitlines() for sentence in re.split(r"(?<=[.。]) *", line)
+                if re.search(r"Draft review flow|draft_review_flow|Draft でのレビューからマージまでの流れ", sentence)), "883c45263becdc3bcc44f83c9f38b2a65b490ea9db5f268fd7256d4782926a33"),
             ("exempt PR tabletop case", "\n".join(line for line in standing.splitlines() if line.startswith("| S1-2a: ")), "9f0d7a86bb801e7526e1a05de3f4be949873d9949909340f5bbd9bf157e9e546"),
         ):
             with self.subTest(name=name):
