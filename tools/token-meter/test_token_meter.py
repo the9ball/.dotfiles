@@ -9,7 +9,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import socket
 import ssl
 import subprocess
 import sys
@@ -41,7 +40,8 @@ def setUpModule():
     original = http.client.HTTPConnection.connect
 
     def offline_connect(connection):
-        if connection.host != "127.0.0.1":
+        if (type(connection) is not http.client.HTTPConnection
+                or connection.host != "127.0.0.1" or connection._tunnel_host is not None):
             raise UnexpectedNetwork("unexpected external HTTP connection")
         return original(connection)
 
@@ -453,10 +453,18 @@ class Sending(unittest.TestCase):
 
 class SlackSending(unittest.TestCase):
     def test_unmocked_connection_is_forbidden(self):
-        with mock.patch.object(socket, "create_connection", side_effect=UnexpectedNetwork) as dial:
-            with self.assertRaises(UnexpectedNetwork):
-                http.client.HTTPSConnection("hooks.slack.com").connect()
-            dial.assert_not_called()
+        for connection, tunnel in (
+                (http.client.HTTPSConnection("hooks.slack.com"), False),
+                (http.client.HTTPSConnection("127.0.0.1"), False),
+                (http.client.HTTPSConnection("127.0.0.1"), True),
+                (http.client.HTTPConnection("127.0.0.1"), True),
+                (http.client.HTTPConnection("other.invalid"), False)):
+            if tunnel:
+                connection.set_tunnel("hooks.slack.com", 443)
+            with mock.patch.object(connection, "_create_connection", side_effect=UnexpectedNetwork) as dial:
+                with self.assertRaises(UnexpectedNetwork):
+                    connection.connect()
+                dial.assert_not_called()
 
     def response(self, status, body):
         response = io.BytesIO(body)
