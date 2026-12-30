@@ -1,6 +1,7 @@
 """Synthetic tests; never call remote services or use host data."""
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -229,9 +230,9 @@ class DispatcherTests(unittest.TestCase):
     def test_latest_and_freshness_boundary(self):
         """Check latest-observation selection and the inclusive freshness boundary."""
         self.data["quota_windows"][0]["observed_at"] = "2025-12-31T23:00:00Z"
-        self.data["quota_windows"].append(observed("A", 89))
+        self.data["quota_windows"].insert(0, observed("A", 89))
         self.assertEqual(assignments(propose(self.data)[0]), [("B", "primary")])
-        self.data["quota_windows"].pop()
+        self.data["quota_windows"].pop(0)
         self.assertEqual(assignments(propose(self.data)[0]), [("A", "primary")])
 
     def test_reobserve_uses_earliest_expiry_or_now(self):
@@ -275,6 +276,24 @@ class DispatcherTests(unittest.TestCase):
         self.data = sample()
         self.data["tasks"][0]["existing_families"] = [{"family": None, "verified": False}]
         self.hold("independence")
+
+    def test_unknown_existing_families_and_primary_without_review(self):
+        """Unknown existing identities HOLD; a primary without review need not be verified."""
+        for existing in ([{"family": None, "verified": False}] * 2,
+                         [{"family": None, "verified": True}]):
+            for phase, seats in (("implementation", 0), ("review", 1)):
+                with self.subTest(existing=existing, phase=phase):
+                    self.data = sample()
+                    self.data["tasks"] = [task(phase=phase, seats=seats, existing_families=existing)]
+                    self.hold("independence")
+        self.data = sample()
+        self.data["tasks"][0]["existing_families"] = [{"family": "A", "verified": True}] * 2
+        with self.assertRaises(ValueError):
+            propose(self.data)
+        self.data = sample()
+        self.data["agents"][0]["verified"] = False
+        self.data["tasks"][0]["allowed"] = [{"agent": "A", "role": "primary"}]
+        self.assertEqual(assignments(propose(self.data)[0]), [("A", "primary")])
 
     def test_missing_counterpart_is_not_independence_failure(self):
         """Preserve the actual exclusion when a different required role is unavailable."""
@@ -373,6 +392,11 @@ class DispatcherTests(unittest.TestCase):
         cases = [
             lambda d: d.pop("as_of"), lambda d: d.update(extra=1),
             lambda d: d["agents"][0].update(slots=True),
+            lambda d: d["quota_windows"][0].update(used_pct=True),
+            lambda d: d["tasks"][0]["allowed"].append({"agent": "missing", "role": "primary"}),
+            lambda d: d.update(fixed_primary="missing"),
+            lambda d: d["tasks"][0]["allowed"].append({"agent": "A", "role": "unknown"}),
+            lambda d: d["tasks"][0]["key"].update(task_id="   "),
             lambda d: d["quota_windows"][0].update(used_pct=101),
             lambda d: d["quota_windows"].append(deepcopy(d["quota_windows"][0])),
             lambda d: d["tasks"].append(task(phase="review", seats=1)),
@@ -497,6 +521,64 @@ class DispatcherTests(unittest.TestCase):
         self.data["tasks"][0]["allowed"] = [{"agent": "A", "role": "primary"}]
         self.hold("UNKNOWN")
 
+    def test_empty_required_windows_with_empty_cost(self):
+        """An explicit empty estimate does not make an empty window list usable."""
+        self.data["agents"][0]["required_windows"] = []
+        self.data["quota_windows"].pop(0)
+        for estimate in self.data["cost_estimates"][:2]:
+            estimate["windows"] = []
+        self.data["tasks"][0]["allowed"] = [{"agent": "A", "role": "primary"}]
+        self.hold("UNKNOWN")
+
+    def test_remaining_strategy_weakest_window_and_output_fields(self):
+        """Rank by minimum mandatory availability; pin raw digest and per-window values."""
+        self.data["tasks"][0]["allowed"] = [{"agent": a, "role": "primary"} for a in "AB"]
+        self.data["agents"][0]["required_windows"].append({**window("A", "day"), "model_specific": False})
+        self.data["quota_windows"][0]["used_pct"] = 0
+        self.data["quota_windows"].append(observed("A", 80, "day"))
+        self.data["cost_estimates"][0]["windows"].append(window("A", "day", 1))
+        encoded = raw(self.data) + b"\n"
+        remaining = q.allocate(q.decode(encoded), "remaining", sha256(encoded).hexdigest())
+        self.assertEqual(assignments(remaining["results"][0]), [("B", "primary")])
+        self.data["tasks"][0]["allowed"] = [{"agent": "A", "role": "primary"}]
+        self.data["agents"][0]["handoff"] = "high"
+        self.data["cost_estimates"][0]["success"] = "low"
+        encoded = raw(self.data) + b"\n"
+        output = q.run(encoded)
+        self.assertEqual(output["input_sha256"], sha256(encoded).hexdigest())
+        r = output["results"][0]
+        self.assertEqual(assignments(r), [("A", "primary")])
+        by_window = {w["window"]: w for w in r["windows"]}
+        for name, predicted, available in (("week", 8, 90), ("day", 1, 10)):
+            with self.subTest(window=name):
+                w = by_window[name]
+                self.assertEqual((w["predicted_p90_pct"], w["available_pct"]), (predicted, available))
+                self.assertAlmostEqual(w["pressure"], predicted / available * (1 + 6 / 7))
+        self.assertAlmostEqual(r["score"], 1 / 10 * (1 + 6 / 7) + .5 + 1 / 72 + .3)
+
+    def test_cli_rational_conversion_limits(self):
+        """Bound decimal coefficient and exponent before exact rational conversion."""
+        cmd = [sys.executable, "-B", str(Path(__file__).with_name("quota_dispatcher.py")), "-"]
+        original = raw(self.data)
+        for field, literal in ((b'"used_pct": 40', b'1e-10000000'),
+                               (b'"period_hours": 168', b'1e99999999999'),
+                               (b'"used_pct": 40', b'0.' + b'1' * 101),
+                               (b'"used_pct": 40', b'1e-101'),
+                               (b'"period_hours": 168', b'1e101')):
+            with self.subTest(field=field, literal=literal):
+                payload = original.replace(field, field.split(b":")[0] + b": " + literal, 1)
+                result = subprocess.run(cmd, input=payload, capture_output=True, timeout=5)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (2, b"", b"invalid synthetic input\n"))
+        for field, literal in ((b'"used_pct": 40', b'1e-100'),
+                               (b'"period_hours": 168', b'1e100'),
+                               (b'"used_pct": 40', b'0.' + b'1' * 100)):
+            with self.subTest(field=field, literal=literal):
+                payload = original.replace(field, field.split(b":")[0] + b": " + literal, 1)
+                result = subprocess.run(cmd, input=payload, capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(json.loads(result.stdout)["input_sha256"], sha256(payload).hexdigest())
+
     def test_unlisted_observation_and_model_estimate_rejected(self):
         """Reject undeclared observations and costs for exempt windows."""
         self.data["quota_windows"].append(observed("A", 0, "day"))
@@ -593,12 +675,20 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(result["comparison"]["remaining"]["proposals"], 2)
         self.assertEqual(result["relations"]["remaining"], "worse")
         self.assertEqual(result["verdict"], "no_improvement")
+        self.data["fixed_primary"] = "C"
+        result = q.run(raw(self.data), True)
+        self.assertEqual(result["relations"], {"fixed": "better", "remaining": "worse"})
+        self.assertEqual(result["verdict"], "no_improvement")
 
     def test_comparison(self):
         """Check baseline comparison labels and priority of proposal count."""
         result = q.run(raw(self.data), True)
         self.assertEqual(set(result["comparison"]), {"quota", "fixed", "remaining"})
         self.assertEqual(result["verdict"], "equal")
+        self.data.pop("fixed_primary")
+        with self.assertRaises(ValueError):
+            q.run(raw(self.data), True)
+        self.assertEqual(q.run(raw(self.data))["results"][0]["status"], "proposed")
         self.assertEqual(q.quality({"proposals": 2, "quota_holds": 3, "max_pressure": 5}) >
                          q.quality({"proposals": 1, "quota_holds": 0, "max_pressure": 0}), True)
 

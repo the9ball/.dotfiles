@@ -52,8 +52,13 @@ def flag(value):
 def number(value, minimum=0, maximum=None, integral=False, positive=False):
     """Check numeric type, finiteness, and requested bounds without coercion."""
     require(type(value) in ((int,) if integral else (int, D)))
-    require(D(value).is_finite() and value >= minimum
-            and (maximum is None or value <= maximum) and (not positive or value > 0))
+    decimal = D(value)
+    require(decimal.is_finite())
+    parts = decimal.as_tuple()
+    # Bound exact rational conversion before constructing powers of ten.
+    require(len(parts.digits) <= 100 and abs(parts.exponent) <= 100)
+    require(value >= minimum and (maximum is None or value <= maximum)
+            and (not positive or value > 0))
     return value
 
 
@@ -164,7 +169,9 @@ def load_task(obj):
     # Validate each permission pair before constructing the unique route-role set.
     allowed = set(unique(((string(v["agent"]), enum(v["role"], ROLES)), None)
                          for v in map(lambda v: fields(v, "agent role"), array(obj["allowed"]))))
-    existing = list(unique((f[0], f) for f in map(family, array(obj["existing_families"]))).values())
+    existing = list(map(family, array(obj["existing_families"])))
+    # Unknown identities do not identify the same person or family.
+    unique((f[0], f) for f in existing if f[0] is not None)
     return k, Task(k, string(obj["kind"]), string(obj["difficulty"]), number(obj["priority"], 1, integral=True),
                    stamp(obj["deadline"]) if "deadline" in obj else None,
                    flag(obj["dependencies_resolved"]), flag(obj["authorized"]), allowed, existing, seats)
