@@ -179,8 +179,7 @@ class DispatcherTests(unittest.TestCase):
             a["required_windows"].append({**window(a["id"], "day"), "model_specific": False})
         for c in self.data["cost_estimates"]:
             c["windows"].append(window(c["agent"], "day", 0))
-        for a in "ABC":
-            self.data["quota_windows"].append(observed(a, 90, "day"))
+        self.data["quota_windows"].extend(observed(a, 90, "day") for a in "ABC")
         self.hold("exhausted", True)
 
     def test_shared_group_combined(self):
@@ -283,10 +282,13 @@ class DispatcherTests(unittest.TestCase):
 
     def test_independence(self):
         """Hold work when required model identity evidence is unknown."""
-        self.data["tasks"][0]["review_seats"] = 1
-        for a in self.data["agents"]:
-            a["verified"] = False
-        self.hold("independence")
+        for unverified in ("ABC", "A", "B"):
+            with self.subTest(unverified=unverified):
+                self.data = {**sample(), "agents": [agent(a, verified=a not in unverified) for a in "ABC"]}
+                self.data["tasks"][0]["review_seats"] = 1
+                if unverified != "ABC":
+                    self.data["tasks"][0]["allowed"] = [{"agent": "A", "role": "primary"}, {"agent": "B", "role": "review"}]
+                self.hold("independence")
         self.data = sample()
         self.data["tasks"][0]["existing_families"] = [{"family": None, "verified": False}]
         self.hold("independence")
@@ -343,8 +345,7 @@ class DispatcherTests(unittest.TestCase):
         self.data["tasks"][0]["review_seats"] = 4
         self.hold("insufficient-seats")
         result = propose(self.data)[0]
-        self.assertNotIn("independence", result["reasons"])
-        self.assertFalse(result["quota_hold"])
+        self.assertEqual(("independence" in result["reasons"], result["quota_hold"]), (False, False))
         self.data["tasks"][0]["review_seats"] = 3
         self.hold("independence")
         self.assertNotIn("insufficient-seats", propose(self.data)[0]["reasons"])
@@ -560,8 +561,7 @@ class DispatcherTests(unittest.TestCase):
         """An explicit empty estimate does not make an empty window list usable."""
         self.data["agents"][0]["required_windows"] = []
         self.data["quota_windows"].pop(0)
-        for estimate in self.data["cost_estimates"][:2]:
-            estimate["windows"] = []
+        self.data["cost_estimates"][:2] = [cost("A", role=r, windows=[]) for r in ("primary", "review")]
         self.data["tasks"][0]["allowed"] = [{"agent": "A", "role": "primary"}]
         self.hold("UNKNOWN")
 
