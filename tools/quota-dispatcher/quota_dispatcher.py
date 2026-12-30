@@ -375,7 +375,7 @@ def allocate(parsed, strategy, digest):
             details = [{"agent": aid, "role": role, "reasons": reasons.get((aid, role)) or
                         sorted(group_reasons[aid, role]) or ["counterpart-unavailable"]}
                        for aid in sorted(agents) for role in roles]
-            task_reasons = {r for item in details for r in item["reasons"]}
+            task_reasons = {r for item in details for r in item["reasons"] if r != "counterpart-unavailable"}
             if len(eligible["review"]) < task.seats:
                 task_reasons.add("insufficient-seats")
             if not task.dependencies:

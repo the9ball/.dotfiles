@@ -107,6 +107,21 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(assignments(propose(self.data)[0]), [("A", "primary"), ("B", "review"), ("C", "review")])
         self.assertEqual(q.run(raw(self.data)), q.run(raw(self.data)))
 
+    def test_score_minimum_success_and_maximum_handoff(self):
+        """Use the weakest success and largest handoff across all seats."""
+        self.data["tasks"][0].update(review_seats=1, allowed=[
+            {"agent": "A", "role": "primary"},
+            {"agent": "B", "role": "review"}, {"agent": "C", "role": "review"}])
+        self.data["cost_estimates"][3]["success"] = "medium"
+        # Equal window pressure: 8 / 50 * (1 + 6 / 7).
+        pressure = 8 / 50 * (1 + 6 / 7)
+        for handoff, reviewer, penalty in (("low", "C", 0.2), ("high", "B", 0.3)):
+            with self.subTest(handoff=handoff):
+                self.data["agents"][2]["handoff"] = handoff
+                r = propose(self.data)[0]
+                self.assertEqual(assignments(r), [("A", "primary"), (reviewer, "review")])
+                self.assertAlmostEqual(r["score"], pressure + 2 / 72 + penalty)
+
     def test_all_exhausted_even_zero(self):
         """Check that zero predicted consumption cannot use a depleted window."""
         for o in self.data["quota_windows"]:
@@ -213,6 +228,7 @@ class DispatcherTests(unittest.TestCase):
                 self.hold(reason)
                 result = propose(self.data)[0]
                 self.assertNotIn("independence", result["reasons"])
+                self.assertNotIn("counterpart-unavailable", result["reasons"])
                 self.assertEqual(next(v["reasons"] for v in result["excluded"]
                                       if (v["agent"], v["role"]) == ("A", "primary")),
                                  ["counterpart-unavailable"])
@@ -378,7 +394,18 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(len({tuple(r["key"]) for r in result["results"]}), 20)
         remaining = {o["group"]: 90 - o["used_pct"] for o in data["quota_windows"]}
         slots = {a["id"]: a["slots"] for a in data["agents"]}
-        for task_obj, r in zip(data["tasks"], result["results"]):
+        expected = ["BC", "B", "BC", "B", "BC", "B", "BC", "B",
+                    "BA", "B", "CA", "A", "BA", "C", "CA", "B", "", "", "", ""]
+        for task_obj, r, planned in zip(data["tasks"], result["results"], expected):
+            with self.subTest(task=task_obj["key"]["task_id"]):
+                self.assertEqual(tuple(r["key"]), tuple(task_obj["key"][k] for k in
+                                 ("repo", "task_id", "phase", "target")))
+                self.assertEqual(r["status"], "proposed" if planned else "hold")
+                if planned:
+                    self.assertEqual(assignments(r), [(a, "primary" if i == 0 else "review")
+                                                       for i, a in enumerate(planned)])
+                else:
+                    self.assertNotIn("assignments", r)
             if r["status"] != "proposed":
                 continue
             chosen = assignments(r)
@@ -393,9 +420,13 @@ class DispatcherTests(unittest.TestCase):
                 self.assertGreater(remaining[a], 0)
                 self.assertGreaterEqual(remaining[a], amount)
                 remaining[a] -= amount
-        self.assertEqual([(m["proposals"], m["quota_holds"]) for m in
-                          (result["comparison"]["quota"], result["comparison"]["fixed"], result["comparison"]["remaining"])],
-                         [(16, 4), (4, 16), (15, 5)])
+        for strategy, proposals, holds, peak in (
+                ("quota", 16, 4, 8 / 7), ("fixed", 4, 16, 13 / 7),
+                ("remaining", 15, 5, 13 / 9)):
+            with self.subTest(strategy=strategy):
+                metrics = result["comparison"][strategy]
+                self.assertEqual((metrics["proposals"], metrics["quota_holds"]), (proposals, holds))
+                self.assertAlmostEqual(metrics["max_pressure"], peak)
         self.assertEqual(result["verdict"], "improved")
 
     def test_comparison(self):

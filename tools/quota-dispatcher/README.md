@@ -63,7 +63,7 @@ pressure（最大値）、score、duration_hours を含みます。hold には q
 excluded（agent・role 別理由）を含みます。理由は UNKNOWN、exhausted（枯渇）、dependency、
 authorization、capability、independence、concurrency、deadline。複数理由を列挙できます。
 適格な担当自身には違反がなく、必要な別席の候補不足で組合せが成立しない場合は
-実際の理由を別席の excluded で示し、該当担当には counterpart-unavailable と記録します。
+実際の理由を別席の excluded で示し、該当担当の excluded だけに counterpart-unavailable と記録します。
 適格レビュー候補の人数が必要席数より少ない場合は、タスク理由に insufficient-seats も記録します。
 利用枠制約だけを無視したら成立する候補があった HOLD のみ quota_hold が true です。
 
@@ -86,3 +86,8 @@ quota_holds, max_pressure を出し、提案数→枯渇HOLD数→最大pressure
 relations は各相手との better/equal/worse、両者に劣らず少なくとも片方に勝る場合だけ
 verdict が improved、両者と同等なら equal、それ以外 no_improvement です。
 改善なしも有効な結果です。実測値と誤認されない合成比較です。
+
+固定比較 fixture は20件すべて implementation で、各 agent の必須 window は1つです。
+inflight、共有 group、複数の必須 window、review 単独タスクは含みません。
+比較の結論はこの固定ケースの予測値についてのもので、これらの条件下の性能を示す
+ものではありません。個別機能の挙動は合成単体テストで確認します。
