@@ -1231,6 +1231,11 @@ class HoldFix6Tests(unittest.TestCase):
             "tools/token-meter/sitecustomize.py",
             "tools/pr-watch/test_pr_watch.py",
             "tools/pr-watch/sitecustomize.py",
+            "tools/quota-dispatcher/test_quota_dispatcher.py",
+            "tools/quota-dispatcher/nested/test_quota_dispatcher.py",
+            "tools/quota-dispatcher/unittest.py",
+            "tools/quota-dispatcher/sitecustomize.py",
+            "tools/quota-dispatcher/usercustomize.py",
         ):
             with self.assertRaises(delegation.GateError, msg=path):
                 delegation.validate_changed_paths([path], packet)
@@ -1239,7 +1244,8 @@ class HoldFix6Tests(unittest.TestCase):
         # Product modules imported by the forbidden tests stay editable.
         for path in ("tools/gmail-filters/planner.py",
                      "tools/token-meter/token_meter.py",
-                     "tools/pr-watch/pr_watch.py"):
+                     "tools/pr-watch/pr_watch.py",
+                     "tools/quota-dispatcher/quota_dispatcher.py"):
             delegation.validate_changed_paths([path], packet)
 
     def test_redispatch_ci_resume_without_edit(self):
@@ -1420,6 +1426,7 @@ class HoldFix7Tests(unittest.TestCase):
             "tools/gmail-filters/planner.py",
             "tools/token-meter/token_meter.py",
             "tools/token-meter/docs/ui-design.md",
+            "tools/quota-dispatcher/quota_dispatcher.py",
             "scripts/instruction-test-results.py",
             "tests/codex-config.py",
             "tests/fixtures/sample.txt",
@@ -1433,13 +1440,14 @@ class HoldFix7Tests(unittest.TestCase):
                      "tests/codex-config.py",
                      "link-targets/agents/tools/check-downloads-guards.py",
                      "tools/token-meter/docs/new.py",
+                     "tools/quota-dispatcher/quota_dispatcher.py",
                      "tests/fixtures/new.py",
                      "tools/gmail-filters/notes.md",
                      "scripts/new-tool.py"):
             delegation.validate_changed_paths(
                 [path], packet, existing_paths=existing)
         shadow_dirs = ("tools/gmail-filters", "tools/token-meter",
-                       "tools/pr-watch",
+                       "tools/pr-watch", "tools/quota-dispatcher",
                        "scripts", "tests", "link-targets/agents/tools")
         for shadow_dir in shadow_dirs:
             for name in ("json.py", "JSON.py", "os/__init__.py",
@@ -1472,6 +1480,15 @@ class HoldFix7Tests(unittest.TestCase):
         with self.assertRaises(delegation.GateError):
             delegation.validate_changed_paths(
                 ["tools/gmail-filters/new_tool.py"], packet)
+        delegation.validate_changed_paths(
+            ["tools/quota-dispatcher/quota_dispatcher.py"], packet)
+        for path in ("tools/quota-dispatcher/new_tool.py",
+                     "tools/quota-dispatcher/newpkg/__init__.py",
+                     "tools/quota-dispatcher/newpkg/module.py"):
+            with self.assertRaises(delegation.GateError, msg=path):
+                delegation.validate_changed_paths([path], packet)
+        self.assertEqual(delegation.KNOWN_SHADOW_DIR_ENTRIES[
+            "tools/quota-dispatcher"], frozenset())
 
     def test_package_judges_new_module_against_checkout_head(self):
         # planner.py is a known product module, but in this repo it
@@ -1658,7 +1675,7 @@ class WorkflowPinTests(unittest.TestCase):
                     # ci.yaml runs it with working-directory docker-ssh.
                     token = "docker-ssh/scripts/Build-DockerRouter.ps1"
                 if token in ("tools/gmail-filters", "tools/token-meter",
-                             "tools/pr-watch"):
+                             "tools/pr-watch", "tools/quota-dispatcher"):
                     # prek unittest discovery: test_*.py in that dir.
                     token = token + "/test_sample.py"
                 if token.endswith((".sh", ".ps1", ".py", ".csproj")):
@@ -1677,6 +1694,7 @@ class WorkflowPinTests(unittest.TestCase):
                 "tools/gmail-filters/test_sample.py",
                 "tools/token-meter/test_sample.py",
                 "tools/pr-watch/test_sample.py",
+                "tools/quota-dispatcher/test_sample.py",
                 "tests/chezmoi-templates.py",
                 "scripts/check-files.sh",
                 "link-targets/agents/tools/test-instructions.py"):
@@ -1716,6 +1734,13 @@ class WorkflowPinTests(unittest.TestCase):
             self.assertTrue(delegation.is_forbidden_path(path), path)
         # Every forbidden entry is mirrored into the edit job's
         # disallowedTools (defense in depth; the gate is authoritative).
+        for required in (
+                "tools/quota-dispatcher/test_*.py",
+                "tools/quota-dispatcher/*/test_*.py",
+                "tools/quota-dispatcher/unittest.py",
+                "tools/quota-dispatcher/sitecustomize.py",
+                "tools/quota-dispatcher/usercustomize.py"):
+            self.assertIn(required, delegation.FORBIDDEN_PATHS)
         for forbidden in delegation.FORBIDDEN_PATHS:
             pattern = forbidden + "**" if forbidden.endswith("/") else forbidden
             self.assertIn(f"Edit(./{pattern})", self.claude, forbidden)
@@ -1726,6 +1751,8 @@ class WorkflowPinTests(unittest.TestCase):
                        "tools/gmail-filters/test_*.py",
                        "tools/token-meter/test_*.py",
                        "tools/pr-watch/test_*.py",
+                       "tools/quota-dispatcher/test_*.py",
+                       "`tools/pr-watch`, `tools/quota-dispatcher`,",
                        "prek.toml", ".gitleaks.toml", ".shellcheckrc",
                        "Directory.Build.props", "Directory.Build.rsp",
                        "Directory.Packages.props",

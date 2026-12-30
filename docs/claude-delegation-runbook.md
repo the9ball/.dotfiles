@@ -36,7 +36,7 @@ line must be exactly `@claude implement`, followed by `key: value` lines:
   `tests/dotfiles-sync-winget-operation.ps1`, `tests/winget-upgrade.ps1`),
   prek hooks (`.pre-commit-config.yaml`, `tests/chezmoi-templates.py`,
   `tools/gmail-filters/test_*.py`, `tools/token-meter/test_*.py`,
-  `tools/pr-watch/test_*.py`),
+  `tools/pr-watch/test_*.py`, `tools/quota-dispatcher/test_*.py`),
   tool config files at any depth where the tool searches upward or
   per-directory (`prek.toml`, which takes precedence over
   `.pre-commit-config.yaml` and would replace the hook set;
@@ -50,7 +50,7 @@ line must be exactly `@claude implement`, followed by `key: value` lines:
   and `nuget.config`, which steer the dotnet build; and
   `.gitattributes`, which can install filters), shadow modules in
   every directory CI/prek puts on `sys.path` (`tools/gmail-filters`,
-  `tools/token-meter`, `tools/pr-watch`,
+  `tools/token-meter`, `tools/pr-watch`, `tools/quota-dispatcher`,
   `scripts`, `tests`, `link-targets/agents/tools`: any
   stdlib/startup module or package name there, including
   `unittest.py`/`sitecustomize.py`/`usercustomize.py`, plus any

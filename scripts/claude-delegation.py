@@ -104,7 +104,7 @@ FORBIDDEN_PATHS = (
     # repo file CI/prek executes from the PR merge tree: the winget
     # pin check, instruction checks, gitleaks range, Docker router
     # build and regression tests, prek hook entries (including the
-    # gmail-filters/token-meter/pr-watch unittest discovery), and aqua
+    # gmail-filters/token-meter/pr-watch/quota-dispatcher unittest discovery), and aqua
     # tool/policy definitions. Entries containing "*" are globs
     # (fnmatch, so "*" also crosses "/" and covers nested test
     # modules). Product modules imported by those tests stay
@@ -212,6 +212,11 @@ FORBIDDEN_PATHS = (
     "tools/pr-watch/unittest.py",
     "tools/pr-watch/sitecustomize.py",
     "tools/pr-watch/usercustomize.py",
+    "tools/quota-dispatcher/test_*.py",
+    "tools/quota-dispatcher/*/test_*.py",
+    "tools/quota-dispatcher/unittest.py",
+    "tools/quota-dispatcher/sitecustomize.py",
+    "tools/quota-dispatcher/usercustomize.py",
     "scripts/unittest.py",
     "scripts/sitecustomize.py",
     "scripts/usercustomize.py",
@@ -233,6 +238,7 @@ PYTHON_SHADOW_DIRS = (
     "tools/gmail-filters",
     "tools/token-meter",
     "tools/pr-watch",
+    "tools/quota-dispatcher",
     "scripts",
     "tests",
     "link-targets/agents/tools",
@@ -262,11 +268,13 @@ KNOWN_EDITABLE_TOP_LEVEL_MODULES = frozenset({
     "tools/gmail-filters/vault.py",
     "tools/token-meter/token_meter.py",
     "tools/pr-watch/pr_watch.py",
+    "tools/quota-dispatcher/quota_dispatcher.py",
 })
 KNOWN_SHADOW_DIR_ENTRIES = {
     "tools/gmail-filters": frozenset(),
     "tools/token-meter": frozenset({"docs"}),
     "tools/pr-watch": frozenset(),
+    "tools/quota-dispatcher": frozenset(),
     "scripts": frozenset({"windows-psmux-daily"}),
     "tests": frozenset({"dockerrouter", "fixtures"}),
     "link-targets/agents/tools": frozenset(),
