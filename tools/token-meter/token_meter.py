@@ -516,6 +516,9 @@ def send_slack(url, text):
         with opener.open(request, timeout=SEND_TIMEOUT_SECONDS) as response:
             status = response.status
             body = response.read(3) if status == 200 else None
+            # A bounded read can return short at premature EOF without raising IncompleteRead.
+            if body is not None and len(body) < 3 and response.length:
+                raise EOFError
     except urllib.error.HTTPError as error:
         try:
             with error:

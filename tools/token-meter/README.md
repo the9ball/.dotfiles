@@ -171,7 +171,6 @@ APIキーやWebhook URLを書いたファイルは、`chmod 600`で本人だけ�
 | `claude: skipped a usage row` | Claudeの未対応の枠か、値を読み取れない枠です。その枠だけを省略します。 |
 | `Resend rejected the mail with HTTP status 401`または`403` | APIキー、キーのドメイン制限、送信元ドメインの登録状態を確認します。 |
 | `Resend could not be reached or did not answer in time` | 送信されたかどうかは不明です。Resendの管理画面で確認します。 |
-
 | `Slack webhook URL is invalid` | 標準形式のURLか確認します。URLそのものはログに出しません。 |
 | `Slack has no usable plan-wide window` | 有効な5時間枠・週間枠がないので投稿しません。 |
 | `Slack rejected the post with HTTP status ...` / `Slack returned an unexpected success response` | Slackの設定、チャンネル、および応答状況を確認します。 |

@@ -461,6 +461,7 @@ class SlackSending(unittest.TestCase):
     def response(self, status, body):
         response = io.BytesIO(body)
         response.status = response.code = status
+        response.length = None
         response.reason = "synthetic"
         response.headers = Headers()
         response.info = lambda: response.headers
@@ -528,6 +529,25 @@ class SlackSending(unittest.TestCase):
             transport.assert_called_once()
             transport.return_value.request.assert_called_once()
             self.assertTrue(response.closed)
+
+    def test_truncated_content_length_does_not_accept_an_ok_prefix(self):
+        # Use HTTPResponse's real bounded-read implementation, not BytesIO.read alone.
+        for length, body, accepted in ((2, b"ok", True), (3, b"ok", False), (2, b"o", False)):
+            with self.subTest(length=length, body=body), mock.patch("http.client.HTTPSConnection") as transport:
+                socket = mock.Mock()
+                socket.makefile.return_value = io.BytesIO(
+                    f"HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n".encode() + body)
+                response = http.client.HTTPResponse(socket)
+                response.begin()
+                transport.return_value.getresponse.return_value = response
+                if accepted:
+                    token_meter.send_slack(FAKE_WEBHOOK, "synthetic")
+                else:
+                    with self.assertRaisesRegex(CollectorError,
+                                                "^Slack delivery is unknown; no automatic retry$"):
+                        token_meter.send_slack(FAKE_WEBHOOK, "synthetic")
+                transport.assert_called_once()
+                self.assertTrue(response.closed)
 
     def test_ambiguous_failures_are_unknown_and_never_retried(self):
         for failure in (TimeoutError(FAKE_WEBHOOK), ssl.SSLError(FAKE_WEBHOOK),
