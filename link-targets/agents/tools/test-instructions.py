@@ -1564,7 +1564,7 @@ class InstructionTests(unittest.TestCase):
             "A user's narrowing or revocation applies immediately.",
             "This step and the later steps apply only when the agreed completion state includes making the PR ready. When a Draft PR is the sole completion state, leave the PR Draft and report it. An instruction that asks for PR creation without limiting it to Draft, such as `PR作成まで進めて`, is treated under this flow as including Ready.",
             "A CI job is not a local agent.",
-            "A review that meets neither definition, including one from a self-hosted CI runner, from a CLI run not started from a session the user operates, such as a scheduled task on the user's machine, or from a session whose location cannot be established, fills neither role.",
+            "A review that meets neither definition, including one from a self-hosted CI runner, from a CLI run not started from such a local session, such as a scheduled task on the user's machine, or from a session whose location cannot be established, fills neither role.",
             "Record the declaration's source revision.",
             "Verified absence uses the ordinary rules; a duplicate, conflicting, invalid, ambiguous, or unverifiable declaration holds the operations that rely on this flow.",
             "An autonomous agent here is an AI agent running in an environment hosted by a service, such as Muse, ChatGPT Dot, Claude in a cloud session, or an agent running on a GitHub-hosted Actions runner.",
