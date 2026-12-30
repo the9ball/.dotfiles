@@ -318,15 +318,41 @@ def posted_path(state_directory: Path) -> Path:
     return state_directory / "posted.json"
 
 
-def record_comment(state_directory: Path, key: str, identity: str) -> None:
-    """Add one of the agent's own comments to the record, unless it is there already."""
+def questions_path(state_directory: Path) -> Path:
+    """Return the record of the agent's own questions that still wait for an answer."""
+    return state_directory / "questions.json"
+
+
+def add_identity(path: Path, key: str, identity: str) -> None:
+    """Add a comment to a record of comments by thread, unless it is there already."""
+    record = read_json(path, {})
+    identities = record.setdefault(key, [])
+    if identity not in identities:
+        identities.append(identity)
+        write_json(path, record)
+
+
+def record_comment(state_directory: Path, key: str, identity: str,
+                   is_question: bool = False) -> None:
+    """Record one of the agent's own comments, and that it waits for an answer if it asks."""
     state_directory.mkdir(parents=True, exist_ok=True)
     with locked_state(state_directory):
-        posted = read_json(posted_path(state_directory), {})
-        identities = posted.setdefault(key, [])
-        if identity not in identities:
-            identities.append(identity)
-            write_json(posted_path(state_directory), posted)
+        add_identity(posted_path(state_directory), key, identity)
+        if is_question:
+            add_identity(questions_path(state_directory), key, identity)
+
+
+def close_question(state_directory: Path, key: str, identity: str) -> None:
+    """Stop waiting for an answer, or raise WatchError when the question is not waiting."""
+    state_directory.mkdir(parents=True, exist_ok=True)
+    with locked_state(state_directory):
+        questions = read_json(questions_path(state_directory), {})
+        if identity not in questions.get(key, []):
+            raise WatchError("回答待ちの質問として記録されていません。")
+        questions[key].remove(identity)
+        if not questions[key]:
+            del questions[key]
+        write_json(questions_path(state_directory), questions)
 
 
 def review_reason(pull_request: PullRequest, entries: list[dict]) -> str | None:
@@ -459,6 +485,7 @@ class Watcher:
         """Print the new comments by others on followed threads, with the lock held."""
         started, comments = result
         posted = read_json(posted_path(self.state_directory), {})
+        questions = read_json(questions_path(self.state_directory), {})
         followed = self.followed_keys()
         state = read_json(self.comments_path, {})
         entry = state.setdefault(repository, {"since": self.first_since, "notified": {}})
@@ -469,7 +496,10 @@ class Watcher:
                     or comment.identity in entry["notified"]
                     or not entry["since"] <= comment.created <= settled):
                 continue
-            print(f"新しいコメント: {comment.key} 投稿者={comment.author} {comment.url}", flush=True)
+            waiting = len(questions.get(comment.key, []))
+            note = f" 回答待ちの質問={waiting}件" if waiting else ""
+            print(f"新しいコメント: {comment.key} 投稿者={comment.author}{note} {comment.url}",
+                  flush=True)
             # Saved line by line after printing, for the same reasons as in process.
             entry["notified"][comment.identity] = comment.created
             write_json(self.comments_path, state)
@@ -504,11 +534,19 @@ class Watcher:
 
 
 def print_status(repositories: list[str], state_directory: Path) -> None:
-    """Print the current state of every watched pull request without recording anything."""
+    """Print the watched pull requests and waiting questions without recording anything."""
     state_directory.mkdir(parents=True, exist_ok=True)
     # On Windows, reading the file while it is being replaced fails on either side.
     with locked_state(state_directory):
         reviews = read_json(reviews_path(state_directory), {})
+        questions = read_json(questions_path(state_directory), {})
+    # Printed first, so that a failure to reach GitHub does not hide them.
+    for key, identities in questions.items():
+        repository, _, number = key.partition("#")
+        if repository in repositories:
+            for identity in identities:
+                # GitHub redirects this address when the number belongs to a pull request.
+                print(f"回答待ちの質問: {key} https://github.com/{repository}/issues/{number}#{identity}")
     for repository in repositories:
         pull_requests = fetch_pull_requests(repository)
         if not pull_requests:
@@ -605,8 +643,12 @@ def build_parser() -> argparse.ArgumentParser:
     record.add_argument("--date", type=date_argument, default=date.today().isoformat(),
                         help="レビューした日（既定は今日）")
     posted = commands.add_parser("record-comment", help="自分が投稿したコメントを記録する")
-    posted.add_argument("comment", type=comment_argument, metavar="COMMENT_URL")
-    for command in (watch, status, record, posted):
+    posted.add_argument("--question", action="store_true",
+                        help="判断を求める質問として、回答待ちにする")
+    closed = commands.add_parser("close-question", help="質問を回答待ちから外す")
+    for command in (posted, closed):
+        command.add_argument("comment", type=comment_argument, metavar="COMMENT_URL")
+    for command in (watch, status, record, posted, closed):
         command.add_argument("--state-dir", type=Path, required=True, help="状態を保存するディレクトリ")
     return parser
 
@@ -622,7 +664,9 @@ def main(arguments: list[str] | None = None) -> int:
         if options.command == "record":
             record_review(options.state_dir, options.pull_request, options.head, options.date)
         elif options.command == "record-comment":
-            record_comment(options.state_dir, *options.comment)
+            record_comment(options.state_dir, *options.comment, options.question)
+        elif options.command == "close-question":
+            close_question(options.state_dir, *options.comment)
         elif options.command == "status":
             print_status(options.repositories, options.state_dir)
         else:

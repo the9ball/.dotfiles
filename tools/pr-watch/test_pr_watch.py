@@ -481,6 +481,25 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertIn("issuecomment-2", lines[0])
 
+    def test_comment_on_thread_with_waiting_question_says_so(self):
+        """The number of waiting questions is added only on their own thread, until closed."""
+        other_key = "owner/repo#7"
+        for identity in ("issuecomment-8", "issuecomment-9"):
+            pr_watch.record_comment(self.state, KEY, identity, is_question=True)
+        pr_watch.record_comment(self.state, other_key, "issuecomment-7")
+        self.comments = [comment(1), comment(2, key=other_key), comment(8)]
+        self.now += 60
+        lines = self.poll()
+        self.assertEqual(len(lines), 2)
+        self.assertIn("回答待ちの質問=2件", next(line for line in lines if KEY in line))
+        self.assertNotIn("回答待ち", next(line for line in lines if other_key in line))
+        for identity in ("issuecomment-8", "issuecomment-9"):
+            pr_watch.close_question(self.state, KEY, identity)
+        self.comments = [comment(3)]
+        lines = self.poll()
+        self.assertEqual(len(lines), 1)
+        self.assertNotIn("回答待ち", lines[0])
+
     def test_comments_are_reported_in_order_of_time(self):
         """The oldest comment comes first, whatever order GitHub returns."""
         self.record(NEW_HEAD)
@@ -655,6 +674,61 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(completed.returncode, 0)
             self.assertEqual(pr_watch.read_json(pr_watch.posted_path(Path(temporary)), {}),
                              {KEY: ["issuecomment-2", "discussion_r3"]})
+
+    def test_question_waits_until_closed(self):
+        """A question is the agent's own comment too, and can be closed only while it waits."""
+        url = "https://github.com/Owner/Repo/pull/1#issuecomment-"
+        with tempfile.TemporaryDirectory() as temporary:
+            state = Path(temporary)
+
+            def run(command, number, *options):
+                """Run a command on one comment and return its exit code."""
+                return self.run_script(command, f"{url}{number}", *options,
+                                       "--state-dir", temporary).returncode
+
+            def waiting():
+                """Return the questions that wait for an answer."""
+                return pr_watch.read_json(pr_watch.questions_path(state), {})
+
+            self.assertEqual(run("record-comment", 1), 0)
+            self.assertEqual(waiting(), {})
+            # A comment recorded without the option can still become a question.
+            for number in (1, 2, 2):
+                self.assertEqual(run("record-comment", number, "--question"), 0)
+            self.assertEqual(waiting(), {KEY: ["issuecomment-1", "issuecomment-2"]})
+            self.assertEqual(run("close-question", 1), 0)
+            self.assertEqual(waiting(), {KEY: ["issuecomment-2"]})
+            self.assertEqual(run("close-question", 1), 1)
+            self.assertEqual(run("close-question", 2), 0)
+            self.assertEqual(waiting(), {})
+            self.assertEqual(pr_watch.read_json(pr_watch.posted_path(state), {}),
+                             {KEY: ["issuecomment-1", "issuecomment-2"]})
+
+    def test_comment_records_change_only_under_lock(self):
+        """Recording a comment and closing a question need the lock, or updates could be lost."""
+        with tempfile.TemporaryDirectory() as temporary:
+            state = Path(temporary)
+            pr_watch.record_comment(state, KEY, "issuecomment-1", is_question=True)
+            with mock.patch("pr_watch.LOCK_TIMEOUT_SECONDS", 0), pr_watch.locked_state(state):
+                with self.assertRaises(WatchError):
+                    pr_watch.record_comment(state, KEY, "issuecomment-2", is_question=True)
+                with self.assertRaises(WatchError):
+                    pr_watch.close_question(state, KEY, "issuecomment-1")
+            for path in (pr_watch.posted_path(state), pr_watch.questions_path(state)):
+                self.assertEqual(pr_watch.read_json(path, {}), {KEY: ["issuecomment-1"]})
+
+    def test_status_lists_waiting_questions_of_the_repositories(self):
+        """Questions are listed even on closed threads and when GitHub cannot be read."""
+        with tempfile.TemporaryDirectory() as temporary:
+            state = Path(temporary)
+            pr_watch.record_comment(state, "owner/repo#7", "issuecomment-1", is_question=True)
+            pr_watch.record_comment(state, "owner/other#8", "issuecomment-2", is_question=True)
+            output = io.StringIO()
+            with mock.patch("pr_watch.fetch_pull_requests", side_effect=pr_watch.WatchError("x")), \
+                    contextlib.redirect_stdout(output), self.assertRaises(pr_watch.WatchError):
+                pr_watch.print_status([REPOSITORY], state)
+        self.assertEqual(output.getvalue().splitlines(), [
+            "回答待ちの質問: owner/repo#7 https://github.com/owner/repo/issues/7#issuecomment-1"])
 
     def test_concurrent_records_are_all_kept(self):
         """Separate processes that record at the same moment lose nothing."""
