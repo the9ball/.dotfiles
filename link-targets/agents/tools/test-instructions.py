@@ -1982,6 +1982,12 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("a failed or missing applicable required pre-push check holds it", transitions)
         self.assertIn("The unrun optional local all-files check alone does not hold the Draft handoff or count as passed", transitions)
         self.assertIn("missing or failing required CI holds the ready check and gate", transitions)
+        self.assertIn("別途必須とされた検証・テスト・独立した push 前レビュー、計画で定めた検証、コミット範囲の秘密情報検査は引き続き適用する。", agents)
+        self.assertIn("未実施を成功として扱わない。", agents)
+        self.assertIn("任意の場合も未実施を成功として扱わず", setup)
+        self.assertIn("run the checks expressly required before push by applicable instructions or plan acceptance criteria yourself", orchestration)
+        self.assertIn("meet all checks expressly required before push by applicable instructions or plan acceptance criteria", lifecycle)
+        self.assertIn("A direct pre-approval purports to accept a failure of a check explicitly mandated by applicable instructions, branch protection, or plan acceptance criteria.", transitions)
 
     def test_conditional_pre_approval_has_narrow_current_scope(self) -> None:
         """Pin the prerequisites, exclusions, and current-target treatment of pre-approval."""
