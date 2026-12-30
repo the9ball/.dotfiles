@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -12,7 +13,7 @@ from unittest import mock
 import review_workspace
 from pr_watch import WatchError
 
-KEY = "owner/repo#1"
+KEY = "owner/repo#12"
 
 
 def git(directory, *arguments):
@@ -42,7 +43,7 @@ class WorkspaceTests(unittest.TestCase):
         cls.merge_base = cls.commit("base")
         git(cls.remote, "switch", "--quiet", "-c", "work")
         cls.head = cls.commit("change")
-        git(cls.remote, "update-ref", "refs/pull/1/head", cls.head)
+        git(cls.remote, "update-ref", "refs/pull/12/head", cls.head)
         git(cls.remote, "switch", "--quiet", "main")
         git(cls.remote, "branch", "--quiet", "-D", "work")
         cls.base_head = cls.commit("later")
@@ -155,6 +156,16 @@ class WorkspaceTests(unittest.TestCase):
         review_workspace.remove_workspace(workspace)
         self.assertFalse(workspace.exists())
 
+    def test_remove_refuses_a_replaced_directory(self):
+        """A copied record does not make another directory at the same path removable."""
+        workspace = Path(self.create()["workspace"])
+        moved = workspace.rename(self.temporary / "moved")
+        workspace.mkdir()
+        shutil.copy(moved / review_workspace.RECORD_NAME, workspace)
+        with self.assertRaises(WatchError):
+            review_workspace.remove_workspace(workspace)
+        self.assertTrue((workspace / review_workspace.RECORD_NAME).is_file())
+
     def test_remove_refuses_unreadable_records(self):
         """A record that is not the expected JSON object is an error, not a crash."""
         workspace = Path(self.create()["workspace"])
@@ -177,7 +188,9 @@ class WorkspaceTests(unittest.TestCase):
         (copied / review_workspace.RECORD_NAME).write_text(record, encoding="utf-8")
         for directory in (renamed, nested):
             (directory / review_workspace.RECORD_NAME).write_text(
-                json.dumps({"workspace": directory.as_posix()}), encoding="utf-8")
+                json.dumps({"workspace": directory.as_posix(),
+                            "workspace_identity": review_workspace.directory_identity(directory)}),
+                encoding="utf-8")
         indirect = workspace / ".." / workspace.name
         for path in (unrecorded, copied, renamed, nested, indirect, Path(workspace.name),
                      self.temporary, self.temporary / "pr-review-missing"):
@@ -218,7 +231,7 @@ class FetchTargetTests(unittest.TestCase):
         """Return the target read from the given API response."""
         with mock.patch.object(review_workspace, "run_gh", return_value=response) as run_gh:
             target = review_workspace.fetch_target(KEY)
-        run_gh.assert_called_once_with(["api", "repos/owner/repo/pulls/1"])
+        run_gh.assert_called_once_with(["api", "repos/owner/repo/pulls/12"])
         return target
 
     def test_open(self):

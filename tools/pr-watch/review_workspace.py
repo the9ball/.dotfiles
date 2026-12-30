@@ -81,6 +81,12 @@ def remove_tree(directory: Path) -> None:
     shutil.rmtree(directory, onexc=make_writable_and_retry)
 
 
+def directory_identity(directory: Path) -> str:
+    """Return what tells a directory from another one that takes its path later."""
+    # A string, because the number can exceed what other JSON readers keep exactly.
+    return str(directory.stat().st_ino)
+
+
 def create_workspace(key: str) -> dict:
     """Create a workspace with one clone per reviewer and return its record.
 
@@ -98,6 +104,7 @@ def create_workspace(key: str) -> dict:
         call_directory = Path(tempfile.mkdtemp(prefix="codex-invocation-", dir=workspace))
         record = {
             "workspace": workspace.as_posix(),
+            "workspace_identity": directory_identity(workspace),
             "pull_request": key,
             "head": target["head"],
             "base_ref": target["base_ref"],
@@ -126,7 +133,8 @@ def remove_workspace(workspace: Path) -> None:
         record = read_json(record_path, {})
     except ValueError:
         record = {}
-    if not isinstance(record, dict) or record.get("workspace") != resolved.as_posix():
+    if (not isinstance(record, dict) or record.get("workspace") != resolved.as_posix()
+            or record.get("workspace_identity") != directory_identity(resolved)):
         raise WatchError("このスクリプトが作った記録がないので、削除しません")
     for entry in resolved.iterdir():
         if entry == record_path:
