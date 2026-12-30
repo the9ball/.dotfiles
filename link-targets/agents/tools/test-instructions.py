@@ -1985,9 +1985,26 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("別途必須とされた検証・テスト・独立した push 前レビュー、計画で定めた検証、コミット範囲の秘密情報検査は引き続き適用する。", agents)
         self.assertIn("未実施を成功として扱わない。", agents)
         self.assertIn("任意の場合も未実施を成功として扱わず", setup)
-        self.assertIn("run the checks expressly required before push by applicable instructions or plan acceptance criteria yourself", orchestration)
+        self.assertIn("run the checks required by applicable instructions or the plan, including any expressly required before push, yourself", orchestration)
         self.assertIn("meet all checks expressly required before push by applicable instructions or plan acceptance criteria", lifecycle)
         self.assertIn("A direct pre-approval purports to accept a failure of a check explicitly mandated by applicable instructions, branch protection, or plan acceptance criteria.", transitions)
+
+        # Pin the complete changed normative paragraphs and tabletop rows, not unrelated sections.
+        for source, prefixes, digest in (
+            (agents, ('- CI 相当のローカル全ファイルチェック', '- 別途必須とされた検証', '- 任意の検証でも実行結果', '- `pre-push` フックの導入は任意とする'),
+             "5ced44a511427832a77963baf110e22446b03eef72dae7c1cfd5e9168e2169d5"),
+            (setup, ('CI 相当のローカル全ファイルチェックは任意', 'Windows のホストで直接実行すると', 'Docker Engine を利用できない隔離 Linux 環境でも', '代替する必須の push 前検証', '一部のツールが動かない実行環境'),
+             "97ef29c665f51f22bffb025443b00642bf1ea824ea5460a5eedbec2995442a24"),
+            (orchestration, ('- Inspect the actual diff for scope and line endings',),
+             "d0dcaca36cda37e2a3cfd46805290e0c74f87d07e0381669e232d89e2cb67303"),
+            (lifecycle, ('A mandatory trigger alone does not bar this intermediate handoff.', '**Standing outgoing review.**'),
+             "0240c9afd7e65f690e9679257f55f8178617a8358e9aa574d9acafc9064898dc"),
+            (transitions, ('| ChatGPT early Draft handoff |', '| D4: Required verification |'),
+             "b053360be1ae5843e039015f7d926cfe2ebbf94c6144b5ba5355d3ce64930b0b"),
+        ):
+            with self.subTest(prefixes=prefixes):
+                selected = "\n".join(line for line in source.splitlines() if line.startswith(prefixes))
+                self.assertEqual(hashlib.sha256(selected.encode("utf-8")).hexdigest(), digest)
 
     def test_conditional_pre_approval_has_narrow_current_scope(self) -> None:
         """Pin the prerequisites, exclusions, and current-target treatment of pre-approval."""
