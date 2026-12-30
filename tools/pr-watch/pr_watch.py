@@ -1,4 +1,4 @@
-"""Watch open GitHub pull requests and report the ones that need a review.
+"""Watch GitHub for pull requests that need a review and comments that follow one.
 
 Each standard output line of the ``watch`` command is meant to become one
 notification for the agent that runs it, so nothing is printed while there is
@@ -9,7 +9,7 @@ import argparse
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime
 import json
 import math
 import os
@@ -37,6 +37,14 @@ FAILURES_BEFORE_REPORT = 3
 OWNER_CHECK_SECONDS = 5
 LOCK_TIMEOUT_SECONDS = 30
 LOCK_RETRY_SECONDS = 0.05
+# Read again on the next poll, since a comment can become readable after its timestamp
+# and the clocks of this machine and GitHub differ.
+COMMENT_OVERLAP_SECONDS = 600
+# Leaves the agent time to record a comment that it has just posted itself.
+COMMENT_SETTLE_SECONDS = 60
+COMMENT_URL_PATTERN = re.compile(
+    r"https://github\.com/([A-Za-z0-9_-]+/[A-Za-z0-9._-]+)/(?:pull|issues)/([1-9][0-9]*)"
+    r"#(issuecomment-[0-9]+|discussion_r[0-9]+|pullrequestreview-[0-9]+)")
 PASSING_RESULTS = {"SUCCESS", "NEUTRAL", "SKIPPED"}
 PENDING_CONTEXT_STATES = {"PENDING", "EXPECTED"}
 CI_LABELS = {"passed": "成功", "failed": "失敗", "none": "なし", "pending": "実行中",
@@ -44,7 +52,7 @@ CI_LABELS = {"passed": "成功", "failed": "失敗", "none": "なし", "pending"
 
 
 class WatchError(Exception):
-    """A pull request list could not be read, with a message safe to print."""
+    """GitHub or the state could not be read, with a message safe to print."""
 
 
 @dataclass(frozen=True)
@@ -55,6 +63,17 @@ class PullRequest:
     head: str
     is_draft: bool
     ci: str
+    url: str
+
+
+@dataclass(frozen=True)
+class Comment:
+    """A comment, inline comment, or submitted review on a pull request or an issue."""
+
+    key: str
+    identity: str
+    author: str
+    created: str
     url: str
 
 
@@ -138,12 +157,10 @@ def run_command(command: list[str], timeout_seconds: float) -> subprocess.Comple
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
-def fetch_pull_requests(repository: str) -> list[PullRequest]:
-    """Read the open pull requests of a repository, raising WatchError on any failure."""
-    command = ["gh", "pr", "list", "--repo", repository, "--state", "open",
-               "--limit", str(PULL_REQUEST_LIMIT), "--json", PULL_REQUEST_FIELDS]
+def run_gh(arguments: list[str]) -> list:
+    """Return the JSON array printed by ``gh``, raising WatchError when it cannot be read."""
     try:
-        completed = run_command(command, GH_TIMEOUT_SECONDS)
+        completed = run_command(["gh", *arguments], GH_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired as error:
         raise WatchError(f"gh が {GH_TIMEOUT_SECONDS} 秒以内に終わりませんでした") from error
     except OSError as error:
@@ -153,12 +170,79 @@ def fetch_pull_requests(repository: str) -> list[PullRequest]:
         print(completed.stderr, file=sys.stderr, flush=True)
         raise WatchError(f"gh が終了コード {completed.returncode} で失敗しました")
     try:
-        rows = json.loads(completed.stdout)
+        return json.loads(completed.stdout)
+    except ValueError as error:
+        raise unreadable_output(error) from error
+
+
+def unreadable_output(error: Exception) -> WatchError:
+    """Return the error for ``gh`` output that does not have the expected form."""
+    return WatchError(f"gh の出力を解釈できませんでした（{type(error).__name__}）")
+
+
+def fetch_pull_requests(repository: str) -> list[PullRequest]:
+    """Read the open pull requests of a repository, raising WatchError on any failure."""
+    rows = run_gh(["pr", "list", "--repo", repository, "--state", "open",
+                   "--limit", str(PULL_REQUEST_LIMIT), "--json", PULL_REQUEST_FIELDS])
+    try:
         if len(rows) >= PULL_REQUEST_LIMIT:
             raise WatchError(f"open な PR が {PULL_REQUEST_LIMIT} 件以上あり、一部を取得できません")
         return parse_pull_requests(repository, rows)
     except (ValueError, KeyError, TypeError, AttributeError) as error:
-        raise WatchError(f"gh の出力を解釈できませんでした（{type(error).__name__}）") from error
+        raise unreadable_output(error) from error
+
+
+def parse_comment_url(url: str) -> tuple[str, str]:
+    """Return the ``owner/name#number`` and the identity in a comment's URL, or raise ValueError."""
+    match = COMMENT_URL_PATTERN.fullmatch(url)
+    if match is None:
+        raise ValueError("not a GitHub comment URL")
+    repository, number, identity = match.groups()
+    return f"{repository.lower()}#{number}", identity
+
+
+def fetch_comments(repository: str, since: str, review_numbers: list[str]) -> list[Comment]:
+    """Read the comments of a repository updated since a time, raising WatchError on any failure.
+
+    GitHub lists submitted reviews only per pull request and without a time
+    filter, so they are read in full for the given pull request numbers and
+    for the pull requests of the inline comments.
+    """
+    def read(path: str, *filters: str) -> list:
+        """Return the rows of all pages; ``gh`` would send a POST without the method."""
+        pages = run_gh(["api", "--method", "GET", "--paginate", "--slurp",
+                        f"repos/{repository}/{path}", "-f", "per_page=100", *filters])
+        return [row for page in pages for row in page]
+
+    try:
+        issue_rows = read("issues/comments", "-f", f"since={since}")
+        inline_rows = read("pulls/comments", "-f", f"since={since}")
+        inline_numbers = [parse_comment_url(row["html_url"])[0].partition("#")[2]
+                          for row in inline_rows]
+        # The account's own reviews include those that it has not submitted yet.
+        reviews = [row for number in dict.fromkeys([*review_numbers, *inline_numbers])
+                   for row in read(f"pulls/{number}/reviews") if row["state"] != "PENDING"]
+        submitted = {row["id"]: row["submitted_at"] for row in reviews}
+        comments = []
+        for row in [*issue_rows, *inline_rows, *reviews]:
+            # An inline comment also creates a review, which has no text of its own.
+            if not row["body"]:
+                continue
+            key, identity = parse_comment_url(row["html_url"])
+            # An inline comment keeps the time of its draft, which may be long before
+            # others could read it.
+            created = (row.get("submitted_at") or submitted.get(row.get("pull_request_review_id"))
+                       or row["created_at"])
+            comments.append(Comment(key, identity, (row["user"] or {}).get("login", "ghost"),
+                                    created, row["html_url"]))
+        return comments
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        raise unreadable_output(error) from error
+
+
+def github_time(timestamp: float) -> str:
+    """Return a time in GitHub's format, in which text order is time order."""
+    return datetime.fromtimestamp(timestamp, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def read_json(path: Path, default: dict) -> dict:
@@ -229,6 +313,22 @@ def record_review(state_directory: Path, key: str, head: str, reviewed_on: str) 
             write_json(reviews_path(state_directory), reviews)
 
 
+def posted_path(state_directory: Path) -> Path:
+    """Return the record of the agent's own comments, written only by ``record-comment``."""
+    return state_directory / "posted.json"
+
+
+def record_comment(state_directory: Path, key: str, identity: str) -> None:
+    """Add one of the agent's own comments to the record, unless it is there already."""
+    state_directory.mkdir(parents=True, exist_ok=True)
+    with locked_state(state_directory):
+        posted = read_json(posted_path(state_directory), {})
+        identities = posted.setdefault(key, [])
+        if identity not in identities:
+            identities.append(identity)
+            write_json(posted_path(state_directory), posted)
+
+
 def review_reason(pull_request: PullRequest, entries: list[dict]) -> str | None:
     """Return why the current head needs a review, or None when it does not."""
     if any(entry["head"] == pull_request.head for entry in entries):
@@ -239,17 +339,19 @@ def review_reason(pull_request: PullRequest, entries: list[dict]) -> str | None:
 
 
 class Watcher:
-    """Poll repositories and print one line per pull request that becomes reviewable.
+    """Poll repositories and print one line per reviewable pull request or new comment.
 
     The heads seen and the notifications sent are kept in the state directory,
     so a restarted watcher neither repeats a notification nor restarts the
-    wait for a stable head.
+    wait for a stable head, and reports the comments posted while none ran.
     """
 
     def __init__(self, repositories: list[str], state_directory: Path, stable_seconds: float,
                  daily_limit: int,
                  fetch: Callable[[str], list[PullRequest]] = fetch_pull_requests,
-                 clock: Callable[[], float] = time.time) -> None:
+                 clock: Callable[[], float] = time.time,
+                 fetch_comments: Callable[[str, str, list[str]], list[Comment]] = fetch_comments,
+                 ) -> None:
         """Claim the state directory, which makes any earlier watcher on it stop."""
         self.repositories = repositories
         self.state_directory = state_directory
@@ -257,9 +359,12 @@ class Watcher:
         self.daily_limit = daily_limit
         self.fetch = fetch
         self.clock = clock
-        self.failures = dict.fromkeys(repositories, 0)
+        self.fetch_comments = fetch_comments
+        self.first_since = github_time(clock() - COMMENT_OVERLAP_SECONDS)
+        self.failures = {}
         state_directory.mkdir(parents=True, exist_ok=True)
         self.watch_path = state_directory / "watch.json"
+        self.comments_path = state_directory / "comments.json"
         self.owner_path = state_directory / "owner"
         self.owner_token = uuid.uuid4().hex
         with locked_state(state_directory):
@@ -275,25 +380,36 @@ class Watcher:
     def poll(self) -> None:
         """Check every repository once, printing notifications and failure changes."""
         for repository in self.repositories:
-            try:
-                pull_requests = self.fetch(repository)
-            except WatchError as error:
-                if not self.is_owner():
-                    return
-                self.failures[repository] += 1
-                if self.failures[repository] == FAILURES_BEFORE_REPORT:
-                    print(f"取得エラー: {repository} の取得が {FAILURES_BEFORE_REPORT} 回続けて"
-                          f"失敗しました。監視は続けます。{error}", flush=True)
-                continue
-            # The lock keeps a new watcher from claiming the state between the
-            # ownership check and the last write, which would repeat notifications.
-            with locked_state(self.state_directory):
-                if not self.is_owner():
-                    return
-                if self.failures[repository] >= FAILURES_BEFORE_REPORT:
-                    print(f"取得回復: {repository} を再び取得できました。", flush=True)
-                self.failures[repository] = 0
-                self.process(repository, pull_requests)
+            # Separate, so that failing to read comments does not hold back reviews.
+            if not (self.poll_part(repository, repository, self.fetch, self.process)
+                    and self.poll_part(repository, f"{repository}（コメント）",
+                                       self.read_comments, self.process_comments)):
+                return
+
+    def poll_part[Result](self, repository: str, label: str, fetch: Callable[[str], Result],
+                          process: Callable[[str, Result], None]) -> bool:
+        """Fetch and process one kind of data; return False once another watcher took over."""
+        failures = self.failures.get(label, 0)
+        try:
+            result = fetch(repository)
+        except WatchError as error:
+            if not self.is_owner():
+                return False
+            self.failures[label] = failures + 1
+            if self.failures[label] == FAILURES_BEFORE_REPORT:
+                print(f"取得エラー: {label} の取得が {FAILURES_BEFORE_REPORT} 回続けて"
+                      f"失敗しました。監視は続けます。{error}", flush=True)
+            return True
+        # The lock keeps a new watcher from claiming the state between the
+        # ownership check and the last write, which would repeat notifications.
+        with locked_state(self.state_directory):
+            if not self.is_owner():
+                return False
+            if failures >= FAILURES_BEFORE_REPORT:
+                print(f"取得回復: {label} を再び取得できました。", flush=True)
+            self.failures[label] = 0
+            process(repository, result)
+        return True
 
     def process(self, repository: str, pull_requests: list[PullRequest]) -> None:
         """Update one repository's state and print its notifications, with the lock held."""
@@ -321,6 +437,47 @@ class Watcher:
             entry["notified_ci"] = pull_request.ci
             write_json(self.watch_path, state | updated)
         write_json(self.watch_path, updated)
+
+    def read_comments(self, repository: str) -> tuple[float, list[Comment]]:
+        """Return when reading began and the comments since the last successful reading."""
+        with locked_state(self.state_directory):
+            state = read_json(self.comments_path, {})
+            open_keys = read_json(self.watch_path, {})
+            followed = self.followed_keys()
+        since = state.get(repository, {}).get("since", self.first_since)
+        numbers = [key.partition("#")[2] for key in open_keys
+                   if key.startswith(f"{repository}#") and key in followed]
+        started = self.clock()
+        return started, self.fetch_comments(repository, since, numbers)
+
+    def followed_keys(self) -> set[str]:
+        """Return the pull requests and issues that the agent reviewed or commented on."""
+        return {*read_json(reviews_path(self.state_directory), {}),
+                *read_json(posted_path(self.state_directory), {})}
+
+    def process_comments(self, repository: str, result: tuple[float, list[Comment]]) -> None:
+        """Print the new comments by others on followed threads, with the lock held."""
+        started, comments = result
+        posted = read_json(posted_path(self.state_directory), {})
+        followed = self.followed_keys()
+        state = read_json(self.comments_path, {})
+        entry = state.setdefault(repository, {"since": self.first_since, "notified": {}})
+        settled = github_time(self.clock() - COMMENT_SETTLE_SECONDS)
+        for comment in sorted(comments, key=lambda comment: comment.created):
+            # The time filter of GitHub also returns older comments that were edited.
+            if (comment.key not in followed or comment.identity in posted.get(comment.key, [])
+                    or comment.identity in entry["notified"]
+                    or not entry["since"] <= comment.created <= settled):
+                continue
+            print(f"新しいコメント: {comment.key} 投稿者={comment.author} {comment.url}", flush=True)
+            # Saved line by line after printing, for the same reasons as in process.
+            entry["notified"][comment.identity] = comment.created
+            write_json(self.comments_path, state)
+        # Never moved back, or comments no longer remembered would be reported again.
+        entry["since"] = max(entry["since"], github_time(started - COMMENT_OVERLAP_SECONDS))
+        entry["notified"] = {identity: created for identity, created in entry["notified"].items()
+                             if created >= entry["since"]}
+        write_json(self.comments_path, state)
 
     def format_notification(self, pull_request: PullRequest, reason: str,
                             entries: list[dict]) -> str:
@@ -378,6 +535,15 @@ def pull_request_argument(value: str) -> str:
     return f"{repository_argument(repository)}#{number}"
 
 
+def comment_argument(value: str) -> tuple[str, str]:
+    """Validate a comment URL and return the thread and the comment's identity."""
+    try:
+        return parse_comment_url(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(
+            "コメントの URL（https://github.com/…#issuecomment-… など）を指定してください") from error
+
+
 def head_argument(value: str) -> str:
     """Validate a full commit SHA, since a short one would never match a head."""
     if not re.fullmatch(r"[0-9a-f]{40}", value):
@@ -419,9 +585,9 @@ def limit_argument(value: str) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     """Return the command line parser."""
-    parser = argparse.ArgumentParser(description="open な PR を監視し、レビューが必要なものを知らせる")
+    parser = argparse.ArgumentParser(description="レビューが必要な PR と、レビュー後のコメントを知らせる")
     commands = parser.add_subparsers(dest="command", required=True)
-    watch = commands.add_parser("watch", help="監視を続け、レビューが必要になった PR を 1 行ずつ出力する")
+    watch = commands.add_parser("watch", help="監視を続け、レビューが必要な PR と新しいコメントを 1 行ずつ出力する")
     status = commands.add_parser("status", help="現在の状態を 1 回だけ出力する")
     for command in (watch, status):
         command.add_argument("--repo", action="append", required=True, type=repository_argument,
@@ -438,7 +604,9 @@ def build_parser() -> argparse.ArgumentParser:
     record.add_argument("head", type=head_argument, metavar="HEAD_SHA")
     record.add_argument("--date", type=date_argument, default=date.today().isoformat(),
                         help="レビューした日（既定は今日）")
-    for command in (watch, status, record):
+    posted = commands.add_parser("record-comment", help="自分が投稿したコメントを記録する")
+    posted.add_argument("comment", type=comment_argument, metavar="COMMENT_URL")
+    for command in (watch, status, record, posted):
         command.add_argument("--state-dir", type=Path, required=True, help="状態を保存するディレクトリ")
     return parser
 
@@ -453,6 +621,8 @@ def main(arguments: list[str] | None = None) -> int:
     try:
         if options.command == "record":
             record_review(options.state_dir, options.pull_request, options.head, options.date)
+        elif options.command == "record-comment":
+            record_comment(options.state_dir, *options.comment)
         elif options.command == "status":
             print_status(options.repositories, options.state_dir)
         else:
