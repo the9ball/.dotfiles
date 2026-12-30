@@ -285,7 +285,13 @@ class DispatcherTests(unittest.TestCase):
                 with self.subTest(existing=existing, phase=phase):
                     self.data = sample()
                     self.data["tasks"] = [task(phase=phase, seats=seats, existing_families=existing)]
-                    self.hold("independence")
+                    result = subprocess.run(
+                        [sys.executable, "-B", str(Path(__file__).with_name("quota_dispatcher.py")), "-"],
+                        input=raw(self.data), capture_output=True, timeout=5)
+                    self.assertEqual(result.returncode, 0)
+                    outcome = json.loads(result.stdout)["results"][0]
+                    self.assertEqual(outcome["status"], "hold")
+                    self.assertIn("independence", outcome["reasons"])
         self.data = sample()
         self.data["tasks"][0]["existing_families"] = [{"family": "A", "verified": True}] * 2
         with self.assertRaises(ValueError):
@@ -293,7 +299,9 @@ class DispatcherTests(unittest.TestCase):
         self.data = sample()
         self.data["agents"][0]["verified"] = False
         self.data["tasks"][0]["allowed"] = [{"agent": "A", "role": "primary"}]
-        self.assertEqual(assignments(propose(self.data)[0]), [("A", "primary")])
+        result = propose(self.data)[0]
+        self.assertEqual(result["status"], "proposed")
+        self.assertEqual(assignments(result), [("A", "primary")])
 
     def test_missing_counterpart_is_not_independence_failure(self):
         """Preserve the actual exclusion when a different required role is unavailable."""
@@ -562,7 +570,7 @@ class DispatcherTests(unittest.TestCase):
         original = raw(self.data)
         for field, literal in ((b'"used_pct": 40', b'1e-10000000'),
                                (b'"period_hours": 168', b'1e99999999999'),
-                               (b'"used_pct": 40', b'0.' + b'1' * 101),
+                               (b'"used_pct": 40', b'1' * 101 + b'e-99'),
                                (b'"used_pct": 40', b'1e-101'),
                                (b'"period_hours": 168', b'1e101')):
             with self.subTest(field=field, literal=literal):
