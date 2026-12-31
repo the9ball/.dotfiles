@@ -145,7 +145,8 @@ jobs:
   # operation. Edit jobs use a separate per-Issue group from
   # postflight/Ready (one group would queue a run's own jobs against
   # each other), so the orchestrator must not issue the next packet
-  # for the same Issue until the previous DONE/HOLD is confirmed.
+  # for the same Issue until the previous DONE/HOLD (or STAGED, for
+  # an implement or fix-review run, which never pushes) is confirmed.
   # There is no pre-push exception: the package step's own scan
   # matches only high-confidence patterns, so the full pinned
   # gitleaks scan runs over the whole package before upload, and

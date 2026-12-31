@@ -218,13 +218,23 @@ This is not complete tamper-proofing of the comment body.
 ## Serialization
 
 The orchestrator must not issue the next packet for the same Issue
-until the previous request's DONE/HOLD is confirmed. Edit jobs use a
+until the previous request's result is confirmed: DONE or HOLD, or
+STAGED for an implement or fix-review run, which never pushes and
+ends there whatever comes next (its publish, a rerun after the staged
+artifact expired, or a fix after pre-push review blockers). Confirm
+also that the run itself concluded, since a late step failure can
+still post a HOLD after STAGED. Only DONE, HOLD, and STAGED comments
+posted by `github-actions[bot]` (the workflow token) count as
+results. Postflight and the Ready gate likewise treat only a comment
+by `github-actions[bot]` that starts with the DONE marker as an
+existing DONE record, so a comment by anyone else that quotes the
+marker does not suppress the notification. Edit jobs use a
 separate per-Issue concurrency group from postflight/Ready on purpose:
 merging them into one group would make jobs of the same workflow run
 queue against each other. Postflight and Ready share one group, so
 writes are serialized, but a second packet issued early can still
 start an edit job from a stale head, burn Claude quota, and then HOLD
-on head/tree mismatch in postflight. Waiting for DONE/HOLD is an
+on head/tree mismatch in postflight. Waiting for that result is an
 orchestrator obligation, not something the workflow enforces.
 
 ## CI and Ready

@@ -1635,6 +1635,27 @@ def post_comment(api: GhApi, number: int, body: str) -> None:
     api.request("POST", f"repos/{api.repo}/issues/{number}/comments", {"body": body})
 
 
+# Comments this gate posts are written with the workflow's GITHUB_TOKEN,
+# so they are authored by this login and start with their marker. Only
+# those count as an existing DONE record: a comment by anyone else that
+# merely quotes the marker (and head) must not suppress the
+# notification. The review/question jobs share the same token, so the
+# marker must also open the comment, as every gate comment does.
+AUTOMATION_COMMENT_LOGIN = "github-actions[bot]"
+
+
+def has_automation_comment(comments, marker: str, *needles: str) -> bool:
+    for comment in comments:
+        user = comment.get("user") or {}
+        if (user.get("login") != AUTOMATION_COMMENT_LOGIN
+                or user.get("type") != "Bot"):
+            continue
+        body = comment.get("body") or ""
+        if body.startswith(marker) and all(needle in body for needle in needles):
+            return True
+    return False
+
+
 def ci_run_title(pr_number, head_sha):
     return f"CI dispatch PR #{pr_number} head {head_sha}"
 
@@ -1658,8 +1679,7 @@ def post_postflight_done(api, packet, trigger_number, pr_number, pr_url,
         f"- CI: {ci_state} `ci.yaml` dispatched from master for the exact PR/head above\n\n{report}"
     )
     comments = api.get_list(f"repos/{api.repo}/issues/{pr_number}/comments")
-    if not any(marker in (c.get("body") or "") and head_sha in (c.get("body") or "")
-               for c in comments):
+    if not has_automation_comment(comments, marker, head_sha):
         post_comment(api, pr_number, body)
     if (packet["mode"] == "implement"
             or (packet["mode"] == "publish"
@@ -1667,8 +1687,7 @@ def post_postflight_done(api, packet, trigger_number, pr_number, pr_url,
             and trigger_number != pr_number:
         issue_comments = api.get_list(
             f"repos/{api.repo}/issues/{trigger_number}/comments")
-        if not any(marker in (c.get("body") or "") and head_sha in (c.get("body") or "")
-                   for c in issue_comments):
+        if not has_automation_comment(issue_comments, marker, head_sha):
             post_comment(api, trigger_number,
                 f"{marker}\n\n- PR: {pr_url}\n- head: `{head_sha}`\n"
                 "- Canonical DONE record: the PR comment with this marker/head.\n"
@@ -2796,7 +2815,7 @@ def command_ready_gate(_args) -> None:
         f"request `{packet['request_id']}` ready gate: DONE"
     )
     comments = api.get_list(f"repos/{api.repo}/issues/{trigger_number}/comments")
-    if not any(marker in (c.get("body") or "") for c in comments):
+    if not has_automation_comment(comments, marker):
         post_comment(api, trigger_number,
             f"{marker}\n\n- head: `{packet['expected_head']}`\n"
             "- Verified exact head, both CI proofs (head-attached ci-required "
