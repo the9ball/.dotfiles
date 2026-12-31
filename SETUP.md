@@ -156,7 +156,7 @@ WSLでの具体的なコマンドは、[`codex-wsl/SETUP.md`](codex-wsl/SETUP.md
 GitHub Actions の [CI ワークフロー](.github/workflows/ci.yaml) も、master を base とする PR と master への push で、同じ定義と `prek run --all-files --stage manual` を実行します。
 ワークフロー自体も actionlint の検査対象です。
 
-push 前は、Docker の Linux エンジン（Windows では Docker Desktop）を起動し、リポジトリのルートから PowerShell 7 で次を実行します。
+CI 相当のローカル全ファイルチェックは任意の補助検証です。実行する場合は Docker の Linux エンジン（Windows では Docker Desktop）を起動し、リポジトリのルートから PowerShell 7 で次を実行します。
 
 ```powershell
 pwsh -NoProfile -File scripts/check-ci.ps1
@@ -166,7 +166,7 @@ pwsh -NoProfile -File scripts/check-ci.ps1
 ツールは `aqua.yaml` の `ci` タグの宣言から導入するため、Aqua の自動更新に追従します。
 ビルドやチェックに失敗した場合はその終了コードを返します。
 ビルドには Ubuntu のパッケージ配布元と GitHub への接続が必要です。
-Windows のホストで直接実行すると、PATH 上の `sh` や actionlint と ShellCheck の連携が CI と異なる結果になることがあるため、コンテナでの実行を基準にします。
+Windows のホストで直接実行すると、PATH 上の `sh` や actionlint と ShellCheck の連携が CI と異なる結果になることがあるため、CI 相当の検証にはコンテナでの実行を基準にします。
 
 コンテナを使わずに直接実行する場合は、Windows では Git Bash、WSL では WSL 内のシェルから実行してください。
 
@@ -210,7 +210,7 @@ unittest は skip があっても成功するため、詳細出力の全件が�
 
 ### 隔離 Linux 環境向けの代替手順
 
-Docker Engine を利用できない隔離 Linux 環境で push 前検証を代替する場合は、リポジトリルートの `AGENTS.local.md` にユーザーが環境固有の手順を記載するか、その記載内容と配置を明示的に承認してください。エージェントによる自己承認は認めません。
+Docker Engine を利用できない隔離 Linux 環境でも、任意の補助検証として次の手順を利用できます。別途必須とされた全ファイルチェックの代替として使う場合は、リポジトリルートの `AGENTS.local.md` にユーザーが環境固有の手順を記載するか、その記載内容と配置を明示的に承認してください。エージェントによる自己承認は認めません。
 
 前提として `git`、`python3`、`ca-certificates`、`curl`、`bash` および `sha256sum`、`cmp` が利用できることを確認します。aqua は [CI ワークフロー](.github/workflows/ci.yaml) の `BOOTSTRAP_AQUA_VERSION` と同じバージョンを用意し、公式配布アーカイブを [`Dockerfile.ci`](Dockerfile.ci) の対応アーキテクチャの SHA-256 で照合してから導入します。既に導入済みの場合も、この照合を経たことを確認し、確認できなければ検証済みのアーカイブから導入し直します。aqua の bin ディレクトリを PATH に追加した上で、リポジトリのルートから次を実行します。
 
@@ -225,7 +225,7 @@ sha256sum aqua-policy.yaml | cmp -s - chezmoi/.aqua-policy.sha256 &&
     sh scripts/check-instructions.sh test
 ```
 
-失敗時は push せず、成功時も Ubuntu 24.04 との環境差を報告します。例えば Ubuntu の `/bin/sh` は dash、Alpine の `/bin/sh` は通常 BusyBox ash であり、構文の受理判定が異なる可能性があります。この代替手順は GitHub Actions の全ジョブやコミット範囲の秘密情報スキャンを代替するものではありません。
+代替する必須の push 前検証が失敗・未実施の場合は push を保留します。任意の場合も未実施を成功として扱わず、失敗・未検証範囲を報告し、既知の重大な不具合を隠さないでください。成功時も Ubuntu 24.04 との環境差を報告します。例えば Ubuntu の `/bin/sh` は dash、Alpine の `/bin/sh` は通常 BusyBox ash であり、構文の受理判定が異なる可能性があります。この代替手順は GitHub Actions の全ジョブやコミット範囲の秘密情報スキャンを代替するものではありません。
 
 ### pre-push フック（任意）
 
@@ -242,7 +242,7 @@ pre-push フックを導入すると、push 時に変更ファイルの有無に
 `prek`、`shellcheck`、`jq`、`yq`、`actionlint`、`gitleaks` が PATH にない場合は、リポジトリのルートで `aqua install` を実行し、Aqua の bin を PATH に追加してから再実行します。
 ローカルレジストリの承認が必要な場合は、上の Aqua 導入手順を参照してください。
 WSL でも WSL 側の Aqua とツールを用意します。
-一部のツールが動かない実行環境もあるため、pre-push の導入は任意です。
+一部のツールが動かない実行環境もあるため、pre-push の導入は任意です。導入済みのフックは無効化・迂回しないでください。
 利用できないツールのチェックは、その環境で検証済みとは扱いません。
 
 通常の構文チェックではテンプレート（`*.tmpl`、chezmoi の `.chezmoitemplates/`、`modify_*`、`create_*`）と外部取り込みの `git-completion/` を除外します。
