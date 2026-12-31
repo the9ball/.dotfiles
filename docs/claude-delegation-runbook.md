@@ -227,7 +227,7 @@ still post a HOLD after STAGED. Only DONE, HOLD, and STAGED comments
 posted by `github-actions[bot]` (the workflow token) count as
 results. Postflight and the Ready gate likewise count a comment as
 an existing DONE record only when `github-actions[bot]` posted it,
-its first line is exactly the DONE marker, and its `- head:` line
+its first line is exactly the DONE marker, and a `- head:` line
 names the head being reported. A comment by anyone else that quotes
 the marker, or a workflow comment that only mentions it, does not
 suppress the notification. Edit jobs use a separate per-Issue

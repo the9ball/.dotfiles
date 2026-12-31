@@ -960,7 +960,7 @@ class HoldFix2Tests(unittest.TestCase):
             api.pr = dict(api.pr); api.pr["draft"] = False
             api.get_list = lambda endpoint, key=None: list(stored)
             api.request = lambda method, endpoint, payload: stored.append(
-                {"user": bot, "body": payload["body"]}) or {}
+                {"user": bot, "body": payload["body"], "endpoint": endpoint}) or {}
             env = {"COMMENT_BODY": packet_body("ready"), "TRIGGER_NUMBER": "500",
                    "TRIGGER_IS_PR": "true", "GITHUB_REPOSITORY": api.repo}
             with mock.patch.dict(os.environ, env), mock.patch.object(
@@ -970,7 +970,8 @@ class HoldFix2Tests(unittest.TestCase):
                     delegation, "set_ready"), mock.patch.object(
                     delegation, "write_outputs"):
                 delegation.command_ready_gate(None)
-        self.assertEqual(len(stored), 1)
+        self.assertEqual([item["endpoint"] for item in stored],
+                         ["repos/the9ball/.dotfiles/issues/500/comments"])
 
     def _run_ready_gate_with_comments(self, comments):
         api = FakeApi(); api.branch_exists = True
