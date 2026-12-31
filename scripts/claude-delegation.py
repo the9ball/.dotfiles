@@ -1636,22 +1636,25 @@ def post_comment(api: GhApi, number: int, body: str) -> None:
 
 
 # Comments this gate posts are written with the workflow's GITHUB_TOKEN,
-# so they are authored by this login and start with their marker. Only
-# those count as an existing DONE record: a comment by anyone else that
-# merely quotes the marker (and head) must not suppress the
-# notification. The review/question jobs share the same token, so the
-# marker must also open the comment, as every gate comment does.
+# so they are authored by this login, their first line is exactly their
+# marker, and they carry the head on its own "- head: `<sha>`" line.
+# Only such a comment counts as an existing DONE record: a comment by
+# anyone else that merely quotes the marker (and head) must not suppress
+# the notification. The review/question jobs share the same token, so a
+# workflow comment counts only when its first line is the marker itself
+# and the head appears on that metadata line, not merely in its text.
 AUTOMATION_COMMENT_LOGIN = "github-actions[bot]"
 
 
-def has_automation_comment(comments, marker: str, *needles: str) -> bool:
+def has_automation_comment(comments, marker: str, head_sha: str) -> bool:
+    head_line = f"- head: `{head_sha}`"
     for comment in comments:
         user = comment.get("user") or {}
         if (user.get("login") != AUTOMATION_COMMENT_LOGIN
                 or user.get("type") != "Bot"):
             continue
-        body = comment.get("body") or ""
-        if body.startswith(marker) and all(needle in body for needle in needles):
+        lines = (comment.get("body") or "").splitlines()
+        if lines and lines[0] == marker and head_line in lines[1:]:
             return True
     return False
 
@@ -2815,7 +2818,7 @@ def command_ready_gate(_args) -> None:
         f"request `{packet['request_id']}` ready gate: DONE"
     )
     comments = api.get_list(f"repos/{api.repo}/issues/{trigger_number}/comments")
-    if not has_automation_comment(comments, marker):
+    if not has_automation_comment(comments, marker, packet["expected_head"]):
         post_comment(api, trigger_number,
             f"{marker}\n\n- head: `{packet['expected_head']}`\n"
             "- Verified exact head, both CI proofs (head-attached ci-required "

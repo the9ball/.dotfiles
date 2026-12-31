@@ -868,7 +868,13 @@ class HoldFix2Tests(unittest.TestCase):
         # The workflow token also posts Claude's review/question replies,
         # so a workflow comment that only quotes the marker is not a record.
         bot = {"login": "github-actions[bot]", "type": "Bot"}
-        for body in (f"> {quoted}", f"Earlier notice:\n{quoted}"):
+        marker = self._done_marker(packet, 'postflight')
+        for body in (f"> {quoted}", f"Earlier notice:\n{quoted}",
+                     # Same bot, marker with a suffix on its first line.
+                     f"{marker} is not reached yet\n- head: `{HEAD}`",
+                     # Same bot and marker, head only in the report text.
+                     f"{marker}\n- head: `{'d' * 40}`\n\nsee {HEAD}",
+                     f"{marker}\n\nhead: {HEAD}"):
             with self.subTest(body=body):
                 api = FakeApi()
                 posted = []
@@ -955,9 +961,18 @@ class HoldFix2Tests(unittest.TestCase):
             {"user": {"login": "github-actions[bot]", "type": "Bot"},
              "body": f"> {marker}"}])
         self.assertEqual(posted, ["repos/the9ball/.dotfiles/issues/500/comments"])
+        bot = {"login": "github-actions[bot]", "type": "Bot"}
+        head = packet["expected_head"]
+        for body in (marker, f"{marker} (not)\n- head: `{head}`",
+                     f"{marker}\n- head: `{'d' * 40}`",
+                     f"{marker}\n\nmentions {head}"):
+            with self.subTest(body=body):
+                posted = self._run_ready_gate_with_comments([
+                    {"user": bot, "body": body}])
+                self.assertEqual(
+                    posted, ["repos/the9ball/.dotfiles/issues/500/comments"])
         posted = self._run_ready_gate_with_comments([
-            {"user": {"login": "github-actions[bot]", "type": "Bot"},
-             "body": marker}])
+            {"user": bot, "body": f"{marker}\n\n- head: `{head}`\n- more"}])
         self.assertEqual(posted, [])
 
 
@@ -1879,7 +1894,7 @@ class WorkflowPinTests(unittest.TestCase):
         for marker in ("review_attestation", "stage1-result", "mutation-result",
                        "canonical postflight DONE", "Artifact expiry",
                        "STAGED for an implement or fix-review run",
-                       "by `github-actions[bot]` that starts with the DONE marker",
+                       "by `github-actions[bot]` whose first line is exactly the DONE marker",
                        "master SHA, not the PR head",
                        "second resolution", "high-confidence patterns only",
                        "Lifecycle-stable fields", "1,000,000 bytes",

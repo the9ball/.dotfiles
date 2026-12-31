@@ -226,9 +226,11 @@ also that the run itself concluded, since a late step failure can
 still post a HOLD after STAGED. Only DONE, HOLD, and STAGED comments
 posted by `github-actions[bot]` (the workflow token) count as
 results. Postflight and the Ready gate likewise treat only a comment
-by `github-actions[bot]` that starts with the DONE marker as an
-existing DONE record, so a comment by anyone else that quotes the
-marker does not suppress the notification. Edit jobs use a
+by `github-actions[bot]` whose first line is exactly the DONE marker
+and whose `- head:` line names the same head as an existing DONE
+record, so a comment by anyone else that quotes the marker, or a
+workflow comment that only mentions it, does not suppress the
+notification. Edit jobs use a
 separate per-Issue concurrency group from postflight/Ready on purpose:
 merging them into one group would make jobs of the same workflow run
 queue against each other. Postflight and Ready share one group, so
