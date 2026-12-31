@@ -933,6 +933,45 @@ class HoldFix2Tests(unittest.TestCase):
             HEAD, "dispatched", "summary: ok")
         self.assertEqual(posted, ["repos/the9ball/.dotfiles/issues/488/comments"])
 
+    def test_postflight_done_recognizes_its_own_posted_records(self):
+        # Feed back exactly what postflight posts: a rerun must find
+        # both records and post nothing more.
+        packet = delegation.parse_packet(packet_body())
+        bot = {"login": "github-actions[bot]", "type": "Bot"}
+        stored = {}
+        api = FakeApi()
+        api.get_list = lambda endpoint, key=None: list(stored.get(endpoint, []))
+        api.request = lambda method, endpoint, payload: stored.setdefault(
+            endpoint, []).append({"user": bot, "body": payload["body"]}) or {}
+        for _ in range(2):
+            delegation.post_postflight_done(
+                api, packet, 488, 500, "https://example.invalid/pull/500",
+                HEAD, "dispatched", "summary: ok")
+        self.assertEqual(sorted((k, len(v)) for k, v in stored.items()), [
+            ("repos/the9ball/.dotfiles/issues/488/comments", 1),
+            ("repos/the9ball/.dotfiles/issues/500/comments", 1),
+        ])
+
+    def test_ready_done_recognizes_its_own_posted_record(self):
+        bot = {"login": "github-actions[bot]", "type": "Bot"}
+        stored = []
+        for _ in range(2):
+            api = FakeApi(); api.branch_exists = True
+            api.pr = dict(api.pr); api.pr["draft"] = False
+            api.get_list = lambda endpoint, key=None: list(stored)
+            api.request = lambda method, endpoint, payload: stored.append(
+                {"user": bot, "body": payload["body"]}) or {}
+            env = {"COMMENT_BODY": packet_body("ready"), "TRIGGER_NUMBER": "500",
+                   "TRIGGER_IS_PR": "true", "GITHUB_REPOSITORY": api.repo}
+            with mock.patch.dict(os.environ, env), mock.patch.object(
+                    delegation, "GhApi", return_value=api), mock.patch.object(
+                    delegation, "validate_ready",
+                    side_effect=lambda *_args: dict(api.pr)), mock.patch.object(
+                    delegation, "set_ready"), mock.patch.object(
+                    delegation, "write_outputs"):
+                delegation.command_ready_gate(None)
+        self.assertEqual(len(stored), 1)
+
     def _run_ready_gate_with_comments(self, comments):
         api = FakeApi(); api.branch_exists = True
         api.pr = dict(api.pr); api.pr["draft"] = False
@@ -1894,7 +1933,7 @@ class WorkflowPinTests(unittest.TestCase):
         for marker in ("review_attestation", "stage1-result", "mutation-result",
                        "canonical postflight DONE", "Artifact expiry",
                        "STAGED for an implement or fix-review run",
-                       "by `github-actions[bot]` whose first line is exactly the DONE marker",
+                       "its first line is exactly the DONE marker",
                        "master SHA, not the PR head",
                        "second resolution", "high-confidence patterns only",
                        "Lifecycle-stable fields", "1,000,000 bytes",
