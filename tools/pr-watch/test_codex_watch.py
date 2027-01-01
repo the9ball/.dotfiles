@@ -828,6 +828,28 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(attempt["event_ids"], [source["event_id"]])
         self.assertEqual(events[0]["generation"], 2)
 
+    def test_main_resolves_state_and_checkout_before_child_contract(self):
+        """Relative paths retain the caller's meaning when the child changes directories."""
+        checkout = self.root / "checkout"
+        checkout.mkdir()
+        previous_directory = Path.cwd()
+        try:
+            os.chdir(self.root)
+            with patch.object(adapter, "Outbox") as outbox, patch.object(legacy, "Watcher") as watcher, patch.object(adapter, "Dispatcher") as dispatcher:
+                watcher.return_value.is_owner.return_value = False
+                result = adapter.main([
+                    "watch", "--repo", "owner/repo", "--state-dir", "state",
+                    "--work-root", "checkout", "--allow-network", "--allow-comments"])
+            self.assertEqual(result, 0)
+            outbox.assert_called_once_with(self.state.resolve(), ["owner/repo"])
+            options = dispatcher.call_args.args[2]
+            self.assertEqual(options.work_root, checkout.resolve())
+            prompt = adapter.coordinator_request({"id": "attempt"}, [], options)
+            self.assertIn(f"State directory: {self.state.resolve()}", prompt)
+            self.assertIn(f"Work root: {checkout.resolve()}", prompt)
+        finally:
+            os.chdir(previous_directory)
+
     def test_parser_exposes_explicit_superseded_ack_only(self):
         """Stale handoff completion is an explicit acknowledgement flag requiring confirmation."""
         options = adapter.build_parser().parse_args([

@@ -650,6 +650,9 @@ def build_parser():
 def main(arguments=None):
     """Run the selected adapter operation; no command implicitly unpauses existing state."""
     options = build_parser().parse_args(arguments)
+    options.state_dir = options.state_dir.resolve()
+    if options.command == "watch":
+        options.work_root = options.work_root.resolve()
     outbox = Outbox(options.state_dir, options.repositories)
     try:
         if options.command != "watch":
