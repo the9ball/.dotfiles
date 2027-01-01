@@ -914,8 +914,6 @@ class HoldFix2Tests(unittest.TestCase):
             api, packet, 488, 500, "https://example.invalid/pull/500",
             HEAD, "dispatched", "summary: ok")
         self.assertEqual(posted, [])
-        record["body"] = (f"{self._done_marker(packet, 'postflight')}\n"
-                          f"- head: `{HEAD}`")
         # The workflow's record for another head is not a duplicate.
         record["body"] = (f"{self._done_marker(packet, 'postflight')}\n"
                           f"- head: `{'d' * 40}`")

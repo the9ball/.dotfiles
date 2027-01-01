@@ -1645,7 +1645,7 @@ def has_automation_comment(comments, marker: str, head_sha: str) -> bool:
     Gate comments are written with the workflow's GITHUB_TOKEN, so they
     are authored by ``AUTOMATION_COMMENT_LOGIN`` (type Bot), their first
     line is exactly their marker, and they carry the head on its own
-    ``- head: `<sha>``` line. A comment counts as an existing record only
+    metadata line, ``- head:`` followed by the backquoted SHA. A comment counts as an existing record only
     when all three hold, so a comment by anyone else that quotes the
     marker and head does not suppress the notification. The
     review/question jobs post Claude's replies with the same token, which
@@ -2762,10 +2762,12 @@ def command_ready_gate(_args) -> None:
     """Run the ready packet: validate the PR, mark it Ready, and record DONE.
 
     Reads the packet from the triggering comment, checks the exact head,
-    CI proofs, changed paths, PR body and review evidence, then marks the
-    PR ready and re-validates it, returning it to Draft if that check
-    fails. Posts the ready-gate DONE comment on the PR unless the gate
-    already recorded one for the same expected head.
+    CI proofs, changed paths, PR body and review evidence, marks a Draft
+    PR ready, and re-validates it. Whenever validation fails while the PR
+    is Ready, before or after the transition, it returns the PR to Draft
+    and posts a WARNING comment if that restore also fails. Posts the
+    ready-gate DONE comment on the PR unless the gate already recorded
+    one for the same expected head.
 
     Raises:
         GateError: When any validation fails or the PR state races.
