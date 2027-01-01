@@ -2085,6 +2085,60 @@ class ParseLedgerTest(unittest.TestCase):
             REPO)
         self.assertEqual(by_issue, {})
 
+    def test_table_row_qualifier_case_insensitive(self):
+        # A qualifier written in a different case than the
+        # target repository still keys to that repository.
+        by_pr, _ = sd.parse_ledger(
+            "| Example/Other#42 | TASK-EXAMPLE-16 | Dot | "
+            "ユーザー | 進行中 |\n"
+            "| EXAMPLE/OTHER #43 | TASK-EXAMPLE-17 | Claude | "
+            "ユーザー | 進行中 |\n",
+            REPO)
+        self.assertEqual(
+            by_pr[("example/other", 42)]["task_id"], "TASK-EXAMPLE-16")
+        self.assertEqual(
+            by_pr[("example/other", 43)]["task_id"], "TASK-EXAMPLE-17")
+
+    def test_section_qualifier_case_insensitive(self):
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-18\n- 担当: Dot\n"
+            "- 対象: Example/Other Issue #43 と EXAMPLE/OTHER#44\n",
+            REPO)
+        self.assertEqual(
+            by_issue[("example/other", 43)]["task_id"],
+            "TASK-EXAMPLE-18")
+        self.assertEqual(
+            by_issue[("example/other", 44)]["task_id"],
+            "TASK-EXAMPLE-18")
+        self.assertNotIn((REPO, 43), by_issue)
+
+    def test_default_repo_case_is_normalised(self):
+        # The --ledger-repo value itself may carry the formal
+        # capitalisation; unqualified entries must still key
+        # to the same normalised form the cards look up.
+        by_pr, by_issue = sd.parse_ledger(
+            "| #42 | TASK-EXAMPLE-19 | Dot | ユーザー | 進行中 |\n"
+            "## TASK-EXAMPLE-20\n- 担当: Claude\n"
+            "- 対象: Issue #43\n",
+            "Example/Widgets")
+        self.assertEqual(by_pr[(REPO, 42)]["task_id"],
+                         "TASK-EXAMPLE-19")
+        self.assertEqual(by_issue[(REPO, 43)]["task_id"],
+                         "TASK-EXAMPLE-20")
+
+    def test_section_trailing_slash_path_is_not_assigned(self):
+        # A bare reference right after a path that ends with a
+        # slash ("https://host/a/b/", "a/b/c/") belongs to a
+        # qualifier that could not be recognized; it is dropped
+        # (fail-closed) instead of falling back to the default
+        # repository.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-21\n- 担当: Dot\n"
+            "- 参考: https://host/a/b/ Issue #43\n"
+            "- 参考: a/b/c/ Issue #44\n",
+            REPO)
+        self.assertEqual(by_issue, {})
+
     def test_section_mixed_references(self):
         # Qualified, bare and unrecognizable references mixed
         # in one section: only the first two produce entries.
@@ -2258,6 +2312,31 @@ class RepoCardsTest(unittest.TestCase):
                               self.now)
         self.assertEqual(cards[0]["task_id"], "TASK-OTHER-1")
         self.assertEqual(cards[0]["waiting_on"], "dot")
+
+
+    def test_ledger_key_case_mismatch_still_assigns(self):
+        # Ledger maps keyed in a different case than the target
+        # repository (and vice versa) must still join, while the
+        # card keeps the repository spelling it was built for.
+        led = {"task_id": "TASK-CASE-1", "implementer": "dot",
+               "impl_label": "Dot"}
+        self.issues = [make_issue(43)]
+        cards = sd.repo_cards(REPO, {}, {},
+                              {("EXAMPLE/WIDGETS", 43): led}, {},
+                              self.now)
+        self.assertEqual(cards[0]["task_id"], "TASK-CASE-1")
+        self.assertEqual(cards[0]["repo"], REPO)
+        # Target side carrying the formal capitalisation.
+        cards = sd.repo_cards("Example/Widgets", {}, {},
+                              {(REPO, 43): led}, {}, self.now)
+        self.assertEqual(cards[0]["task_id"], "TASK-CASE-1")
+        self.assertEqual(cards[0]["repo"], "Example/Widgets")
+        # Same for a PR-table entry.
+        self.prs = [make_pr(31, draft=True)]
+        cards = sd.repo_cards(REPO, {},
+                              {("Example/Widgets", 31): led}, {}, {},
+                              self.now)
+        self.assertEqual(cards[0]["task_id"], "TASK-CASE-1")
 
 
 class ConfigureTest(unittest.TestCase):
@@ -2549,6 +2628,49 @@ class LedgerScopeTest(unittest.TestCase):
         self.assertEqual(by_repo["example/other"]["waiting_on"],
                          "claude")
         self.assertIsNone(by_repo["example/widgets"]["task_id"])
+
+    def test_case_mismatched_qualifier_applies_to_its_own_repo(self):
+        def stub(*args):
+            if args[0] == "pr-list":
+                return {"status": 200, "pulls": [], "truncated": False}
+            if args[0] == "issue-list":
+                return {"status": 200, "issues": [make_issue(1)],
+                        "truncated": False}
+            if args[0] == "checks":
+                return {"status": 200, "check_runs": [
+                    {"status": "completed", "conclusion": "success"}]}
+            raise AssertionError(args)
+        sd.gh = stub
+        with open(self.ledger, "w", encoding="utf-8") as f:
+            f.write("## TASK-EXAMPLE-22\n- 担当: Claude\n"
+                    "- 対象: Example/Other Issue #1\n")
+        with redirect_stdout(io.StringIO()):
+            sd.main()
+        with open(self.snapshot, encoding="utf-8") as f:
+            data = json.load(f)
+        by_repo = {c["repo"]: c for c in data["cards"]}
+        self.assertEqual(by_repo["example/other"]["task_id"],
+                         "TASK-EXAMPLE-22")
+        self.assertIsNone(by_repo["example/widgets"]["task_id"])
+
+    def test_main_with_capitalised_target_and_ledger_repo(self):
+        # --repos and --ledger-repo carrying the formal
+        # capitalisation: the unqualified entry still joins,
+        # and the card keeps the configured spelling.
+        sys.argv = ["sync_dashboard.py", "--gh-api", "dummy",
+                    "--watch-json", self.watch,
+                    "--ledger-md", self.ledger,
+                    "--snapshot", self.snapshot,
+                    "--repos", "Example/Widgets",
+                    "--ledger-repo", "EXAMPLE/WIDGETS"]
+        with redirect_stdout(io.StringIO()):
+            sd.main()
+        with open(self.snapshot, encoding="utf-8") as f:
+            data = json.load(f)
+        self.assertEqual(len(data["cards"]), 1)
+        card = data["cards"][0]
+        self.assertEqual(card["repo"], "Example/Widgets")
+        self.assertEqual(card["task_id"], "TASK-EXAMPLE-9")
 
     def test_qualified_section_applies_to_its_own_repo(self):
         def stub(*args):

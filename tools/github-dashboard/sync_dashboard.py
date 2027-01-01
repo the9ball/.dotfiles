@@ -205,6 +205,26 @@ SNAPSHOT = None
 REPOS = []
 
 
+def _norm_repo(repo):
+    """Canonical key form of a repository name.
+
+    Repository names are case-insensitive on GitHub, so every
+    (repo, number) key — ledger entries, watch entries, required
+    check configuration — is compared in lower case. This is
+    only the key layer: the name stored on a card for display
+    keeps the spelling it was configured with.
+    """
+    return repo.lower() if repo else repo
+
+
+def _norm_repo_keyed(mapping):
+    """Copy a (repo, number) -> value mapping with normalised keys."""
+    if not mapping:
+        return {}
+    return {(_norm_repo(repo), num): value
+            for (repo, num), value in mapping.items()}
+
+
 def configure(argv=None):
     p = argparse.ArgumentParser(
         description="Build the Issue/PR dashboard snapshot.")
@@ -254,7 +274,7 @@ def configure(argv=None):
     GH_API = a.gh_api
     WATCH_JSON = a.watch_json
     LEDGER_MD = a.ledger_md
-    LEDGER_REPO = a.ledger_repo
+    LEDGER_REPO = _norm_repo(a.ledger_repo)
     SNAPSHOT = a.snapshot
     TITLES_JSON = a.titles_json or os.path.join(
         os.path.dirname(os.path.abspath(a.snapshot)), "chat_titles.json")
@@ -263,7 +283,7 @@ def configure(argv=None):
     for entry in (a.required_checks or "").split(";"):
         repo, sep, names = entry.partition("=")
         if sep and repo.strip():
-            REQUIRED_CHECKS[repo.strip()] = {
+            REQUIRED_CHECKS[_norm_repo(repo.strip())] = {
                 n.strip() for n in names.split(",") if n.strip()}
 
 
@@ -318,14 +338,19 @@ def agent_of(text):
 # number must not run into an ASCII word character, so
 # "owner/repo#42x" is not a reference to #42. A bare
 # "Issue #n" whose line prefix ends with a path-like token
-# (LEDGER_PATH_TAIL_RE) is not read as an unqualified
-# reference either: the qualifier it belonged to could not
-# be recognized, so the reference is dropped instead of
-# being assigned to default_repo (fail-closed).
+# (LEDGER_PATH_TAIL_RE, a trailing slash included, so
+# "https://host/a/b/" and "a/b/c/" count too) is not read
+# as an unqualified reference either: the qualifier it
+# belonged to could not be recognized, so the reference
+# is dropped instead of being assigned to default_repo
+# (fail-closed). Keys are stored normalised to lower case
+# (_norm_repo): a qualifier written in a different case
+# than the target repository ("Example/Other Issue #43")
+# still lands on that repository's card.
 LEDGER_ISSUE_RE = re.compile(
     r"(?:(?<![\w./-])([\w.-]+/[\w.-]+)\s+)?Issue\s+#(\d+)(?![0-9A-Za-z_])"
     r"|(?<![\w./-])([\w.-]+/[\w.-]+)#(\d+)(?![0-9A-Za-z_])")
-LEDGER_PATH_TAIL_RE = re.compile(r"[\w.-]+(?:/[\w.-]+)+\s*$")
+LEDGER_PATH_TAIL_RE = re.compile(r"[\w.-]+(?:/[\w.-]*)+\s*$")
 
 
 def parse_ledger(text, default_repo=None):
@@ -335,7 +360,7 @@ def parse_ledger(text, default_repo=None):
             r"^\|\s*(?:([\w.-]+/[\w.-]+)\s*)?#(\d+)\s*\|"
             r"\s*([^|]*)\|\s*([^|]*)\|\s*([^|]*)\|",
             text, re.M):
-        repo = m.group(1) or default_repo
+        repo = _norm_repo(m.group(1) or default_repo)
         num = int(m.group(2))
         task = m.group(3).strip()
         if task.startswith(("（", "(")):
@@ -353,7 +378,8 @@ def parse_ledger(text, default_repo=None):
         impl_m = re.search(r"^-\s*担当:\s*(.+)$", section, re.M)
         code, label = agent_of(impl_m.group(1)) if impl_m else (None, None)
         for im in LEDGER_ISSUE_RE.finditer(section):
-            repo = im.group(1) or im.group(3) or default_repo
+            repo = _norm_repo(im.group(1) or im.group(3)
+                              or default_repo)
             num = int(im.group(2) or im.group(4))
             if im.group(1) is None and im.group(3) is None:
                 # Bare "Issue #n": drop it when the text right
@@ -502,12 +528,12 @@ def ci_status(repo, head_sha):
     repository's own jobs from an unrelated successful run, so an
     unconfigured repository is unknown, never "成功".
     """
-    key = (repo, head_sha)
+    key = (_norm_repo(repo), head_sha)
     if key in _checks_cache:
         return _checks_cache[key]
     resp = gh("checks", repo, head_sha)
     runs = resp["check_runs"]
-    required = REQUIRED_CHECKS.get(repo) or set()
+    required = REQUIRED_CHECKS.get(_norm_repo(repo)) or set()
     total = resp.get("total_count")
     if resp.get("truncated") or (total is not None
                                   and total != len(runs)):
@@ -1327,6 +1353,12 @@ def repo_cards(repo, watch, by_pr, by_issue, titles, now):
     list raises, so the caller aborts the whole run instead of
     writing a partial snapshot.
     """
+    # Key matching is case-insensitive (_norm_repo); the repo
+    # name on the cards keeps the spelling passed in here.
+    watch = _norm_repo_keyed(watch)
+    by_pr = _norm_repo_keyed(by_pr)
+    by_issue = _norm_repo_keyed(by_issue)
+    repo_key = _norm_repo(repo)
     pr_out = gh("pr-list", repo, "--state", "open")
     issue_out = gh("issue-list", repo, "--state", "open")
     if pr_out.get("truncated") or issue_out.get("truncated"):
@@ -1409,7 +1441,7 @@ def repo_cards(repo, watch, by_pr, by_issue, titles, now):
         # is primary; any other distinct chat is named in the note.
         seen, primary, others = set(), None, []
         for it in items:
-            w = watch.get((repo, it["number"]))
+            w = watch.get((repo_key, it["number"]))
             if w and w["chat_id"] not in seen:
                 seen.add(w["chat_id"])
                 if primary is None:
@@ -1463,12 +1495,12 @@ def repo_cards(repo, watch, by_pr, by_issue, titles, now):
         # entry, the ledger's entry for an attached Issue, then
         # the PR body's own declaration lines (fallback only —
         # the ledger is authoritative and wins per field).
-        pr_led = by_pr.get((repo, pr["number"])) or {}
+        pr_led = by_pr.get((repo_key, pr["number"])) or {}
         issue_led = {}
         task_id = pr_led.get("task_id")
         if not task_id:
             for it in items:
-                key = (repo, it["number"])
+                key = (repo_key, it["number"])
                 if it["kind"] == "issue" and key in by_issue \
                         and by_issue[key].get("task_id"):
                     task_id = by_issue[key]["task_id"]
@@ -1517,7 +1549,7 @@ def repo_cards(repo, watch, by_pr, by_issue, titles, now):
     for iss in sorted(issues, key=lambda i: i["number"]):
         if iss["number"] in attached:
             continue
-        led = by_issue.get((repo, iss["number"])) or {}
+        led = by_issue.get((repo_key, iss["number"])) or {}
         col = "in_progress" if led.get("task_id") else "not_started"
         items = [{"kind": "issue", "number": iss["number"],
                   "title": iss["title"], "url": iss["url"],
@@ -1601,7 +1633,7 @@ def main():
     watch = {}
     with open(WATCH_JSON, encoding="utf-8") as f:
         for w in json.load(f)["watches"]:
-            watch[(w["repo"], w["number"])] = w
+            watch[(_norm_repo(w["repo"]), w["number"])] = w
     with open(LEDGER_MD, encoding="utf-8") as f:
         by_pr, by_issue = parse_ledger(f.read(), LEDGER_REPO)
     titles = {}
