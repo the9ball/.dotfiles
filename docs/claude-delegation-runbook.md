@@ -36,7 +36,8 @@ line must be exactly `@claude implement`, followed by `key: value` lines:
   `tests/dotfiles-sync-winget-operation.ps1`, `tests/winget-upgrade.ps1`),
   prek hooks (`.pre-commit-config.yaml`, `tests/chezmoi-templates.py`,
   `tools/gmail-filters/test_*.py`, `tools/token-meter/test_*.py`,
-  `tools/pr-watch/test_*.py`),
+  `tools/pr-watch/test_*.py`, `tools/github-dashboard/test_*.py`,
+  `tools/muse-backup/test_*.py`),
   tool config files at any depth where the tool searches upward or
   per-directory (`prek.toml`, which takes precedence over
   `.pre-commit-config.yaml` and would replace the hook set;
@@ -50,7 +51,8 @@ line must be exactly `@claude implement`, followed by `key: value` lines:
   and `nuget.config`, which steer the dotnet build; and
   `.gitattributes`, which can install filters), shadow modules in
   every directory CI/prek puts on `sys.path` (`tools/gmail-filters`,
-  `tools/token-meter`, `tools/pr-watch`,
+  `tools/token-meter`, `tools/pr-watch`, `tools/github-dashboard`,
+  `tools/muse-backup`,
   `scripts`, `tests`, `link-targets/agents/tools`: any
   stdlib/startup module or package name there, including
   `unittest.py`/`sitecustomize.py`/`usercustomize.py`, plus any
@@ -66,7 +68,11 @@ line must be exactly `@claude implement`, followed by `key: value` lines:
   path that collides with an existing or changed path under that
   normalization (including case-only renames) HOLDs. A pin test extracts
   executed paths from `ci.yaml`, `.pre-commit-config.yaml`, and
-  `scripts/check-instructions.sh` and fails if any is not forbidden,
+  `scripts/check-instructions.sh` and checks their unittest discovery
+  directories from the supported prek entry form, failing on detected
+  unittest execution in unsupported forms or missing directory guards.
+  It is a static pin, not a general shell parser or runtime sandbox.
+  The pin fails if an extracted path is not forbidden,
   and mirrors every forbidden entry into the edit job's
   `disallowedTools`; adding a CI/prek entry point requires updating
   the forbidden list, the workflow, and this enumeration together.
