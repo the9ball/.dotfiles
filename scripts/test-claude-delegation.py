@@ -838,13 +838,17 @@ class HoldFix2Tests(unittest.TestCase):
         self.assertIn("Canonical DONE record", posted[1][1])
 
     def _done_marker(self, packet, stage):
+        """Return the DONE marker line the gate posts for ``packet`` at ``stage``."""
         return (f"Claude delegation `{packet['delegation_id']}` "
                 f"request `{packet['request_id']}` {stage}: DONE")
 
     def test_postflight_done_ignores_marker_quoted_by_other_authors(self):
-        # Only the workflow's own comments count as an existing DONE
-        # record; a quoted marker and head from anyone else must not
-        # suppress the PR or Issue notification.
+        """Postflight still notifies when the marker is only quoted.
+
+        Only the workflow's own comments count as an existing DONE record;
+        a quoted marker and head from anyone else, or a workflow comment
+        that only mentions them, must not suppress the PR or Issue notice.
+        """
         packet = delegation.parse_packet(packet_body())
         quoted = f"{self._done_marker(packet, 'postflight')}\n- head: `{HEAD}`"
         for user in ({"login": "the9ball", "type": "User"},
@@ -891,6 +895,7 @@ class HoldFix2Tests(unittest.TestCase):
                 ])
 
     def test_postflight_done_skips_existing_workflow_record(self):
+        """Postflight skips a head it already recorded and posts for a new head."""
         packet = delegation.parse_packet(packet_body())
         api = FakeApi()
         posted = []
@@ -904,6 +909,13 @@ class HoldFix2Tests(unittest.TestCase):
             api, packet, 488, 500, "https://example.invalid/pull/500",
             HEAD, "dispatched", "summary: ok")
         self.assertEqual(posted, [])
+        record["body"] = record["body"].replace("\n", "\r\n")
+        delegation.post_postflight_done(
+            api, packet, 488, 500, "https://example.invalid/pull/500",
+            HEAD, "dispatched", "summary: ok")
+        self.assertEqual(posted, [])
+        record["body"] = (f"{self._done_marker(packet, 'postflight')}\n"
+                          f"- head: `{HEAD}`")
         # The workflow's record for another head is not a duplicate.
         record["body"] = (f"{self._done_marker(packet, 'postflight')}\n"
                           f"- head: `{'d' * 40}`")
@@ -916,8 +928,10 @@ class HoldFix2Tests(unittest.TestCase):
         ])
 
     def test_postflight_done_checks_issue_record_separately(self):
-        # The workflow's PR record does not stand in for the Issue
-        # notice: each target is checked against its own comments.
+        """The PR record does not stand in for the Issue notice.
+
+        Each target is checked against its own comments.
+        """
         packet = delegation.parse_packet(packet_body())
         record = {"user": {"login": "github-actions[bot]", "type": "Bot"},
                   "body": f"{self._done_marker(packet, 'postflight')}\n"
@@ -934,8 +948,7 @@ class HoldFix2Tests(unittest.TestCase):
         self.assertEqual(posted, ["repos/the9ball/.dotfiles/issues/488/comments"])
 
     def test_postflight_done_recognizes_its_own_posted_records(self):
-        # Feed back exactly what postflight posts: a rerun must find
-        # both records and post nothing more.
+        """A rerun finds the PR and Issue records postflight itself posted."""
         packet = delegation.parse_packet(packet_body())
         bot = {"login": "github-actions[bot]", "type": "Bot"}
         stored = {}
@@ -953,6 +966,7 @@ class HoldFix2Tests(unittest.TestCase):
         ])
 
     def test_ready_done_recognizes_its_own_posted_record(self):
+        """A rerun of the Ready gate finds its own record and posts nothing more."""
         bot = {"login": "github-actions[bot]", "type": "Bot"}
         stored = []
         for _ in range(2):
@@ -974,6 +988,7 @@ class HoldFix2Tests(unittest.TestCase):
                          ["repos/the9ball/.dotfiles/issues/500/comments"])
 
     def _run_ready_gate_with_comments(self, comments):
+        """Run the Ready gate against ``comments`` and return the endpoints it posted to."""
         api = FakeApi(); api.branch_exists = True
         api.pr = dict(api.pr); api.pr["draft"] = False
         posted = []
@@ -992,6 +1007,7 @@ class HoldFix2Tests(unittest.TestCase):
         return posted
 
     def test_ready_done_ignores_marker_quoted_by_other_authors(self):
+        """The Ready gate counts only its own record for the expected head."""
         packet = delegation.parse_packet(packet_body("ready"))
         marker = self._done_marker(packet, "ready gate")
         posted = self._run_ready_gate_with_comments([
@@ -1918,6 +1934,7 @@ class WorkflowPinTests(unittest.TestCase):
             self.assertIn(marker, runbook)
 
     def test_dispatch_is_fixed_and_base_is_derived(self):
+        """The script, workflow and runbook keep the pinned dispatch and wording."""
         script = (ROOT / "scripts/claude-delegation.py").read_text(encoding="utf-8")
         self.assertIn('"gh", "workflow", "run", "ci.yaml"', script)
         self.assertIn('"--ref", "master"', script)

@@ -1635,18 +1635,31 @@ def post_comment(api: GhApi, number: int, body: str) -> None:
     api.request("POST", f"repos/{api.repo}/issues/{number}/comments", {"body": body})
 
 
-# Comments this gate posts are written with the workflow's GITHUB_TOKEN,
-# so they are authored by this login, their first line is exactly their
-# marker, and they carry the head on its own "- head: `<sha>`" line.
-# Only such a comment counts as an existing DONE record: a comment by
-# anyone else that merely quotes the marker (and head) must not suppress
-# the notification. The review/question jobs share the same token, so a
-# workflow comment counts only when its first line is the marker itself
-# and the head appears on that metadata line, not merely in its text.
+# Login of the workflow's GITHUB_TOKEN, which posts every gate comment.
 AUTOMATION_COMMENT_LOGIN = "github-actions[bot]"
 
 
 def has_automation_comment(comments, marker: str, head_sha: str) -> bool:
+    """Return whether the gate already posted the record ``marker`` for ``head_sha``.
+
+    Gate comments are written with the workflow's GITHUB_TOKEN, so they
+    are authored by ``AUTOMATION_COMMENT_LOGIN`` (type Bot), their first
+    line is exactly their marker, and they carry the head on its own
+    ``- head: `<sha>``` line. A comment counts as an existing record only
+    when all three hold, so a comment by anyone else that quotes the
+    marker and head does not suppress the notification. The
+    review/question jobs post Claude's replies with the same token, which
+    is why the marker must be the whole first line and the head must sit
+    on that metadata line rather than merely appear in the text.
+
+    Args:
+        comments: Issue or PR comment objects as returned by the REST API.
+        marker: The exact first line of the gate record to look for.
+        head_sha: The full head SHA the record must name.
+
+    Returns:
+        True when a matching workflow-authored record exists.
+    """
     head_line = f"- head: `{head_sha}`"
     for comment in comments:
         user = comment.get("user") or {}
@@ -2746,6 +2759,17 @@ def set_ready(api, pr_number, ready: bool):
 
 
 def command_ready_gate(_args) -> None:
+    """Run the ready packet: validate the PR, mark it Ready, and record DONE.
+
+    Reads the packet from the triggering comment, checks the exact head,
+    CI proofs, changed paths, PR body and review evidence, then marks the
+    PR ready and re-validates it, returning it to Draft if that check
+    fails. Posts the ready-gate DONE comment on the PR unless the gate
+    already recorded one for the same expected head.
+
+    Raises:
+        GateError: When any validation fails or the PR state races.
+    """
     packet, trigger_number, trigger_is_pr = packet_from_env()
     if packet["mode"] != "ready":
         fail("ready gate requires ready mode")
