@@ -216,6 +216,8 @@ class AdapterTests(unittest.TestCase):
         for events, code in (([], 0), ([{"type": "turn.completed"}], 0),
                              ([{"type": "thread.started", "thread_id": "s"}], 0),
                              ([{"type": "error"}], 0), ([{"type": "turn.failed"}], 0),
+                             ([{"type": "thread.started", "thread_id": "s"}, {"type": "error"}, {"type": "turn.completed"}], 0),
+                             ([{"type": "thread.started", "thread_id": "s"}, {"type": "turn.failed"}, {"type": "turn.completed"}], 0),
                              ([{"type": "thread.started", "thread_id": "s"}, {"type": "turn.completed"}], 1)):
             with self.subTest(events=events, code=code):
                 self.enqueue("comment", comment_id=uuid_for_test(events, code))
