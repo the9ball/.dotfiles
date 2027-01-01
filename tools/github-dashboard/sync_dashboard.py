@@ -20,13 +20,16 @@ passed in through arguments or environment variables:
   --gh-api PATH        GitHub API helper script (env GH_DASHBOARD_GH_API)
   --watch-json PATH    watch ledger JSON (env GH_DASHBOARD_WATCH_JSON)
   --ledger-md PATH     delegation ledger Markdown (env GH_DASHBOARD_LEDGER_MD)
-  --ledger-repo REPO   repository the delegation ledger covers
+  --ledger-repo REPO   repository that unqualified delegation
+                       ledger entries belong to
                        (env GH_DASHBOARD_LEDGER_REPO; required).
-                       Ledger entries are keyed by bare number, so
-                       they are applied to this repository only;
-                       other repositories never receive ledger
-                       task_id / implementer assignments for
-                       same-numbered issues/PRs.
+                       Ledger entries are keyed by (repo, number):
+                       an entry may qualify its Issue/PR with an
+                       "owner/repo" prefix to target another
+                       repository, and unqualified entries belong
+                       to this repository. A same-numbered Issue/PR
+                       of a different repository never receives an
+                       entry that was not written for it.
   --required-checks S  required CI check names per repository
                        (env GH_DASHBOARD_REQUIRED_CHECKS), in the
                        form "owner/repo=name1,name2;owner2/repo2=...".
@@ -225,9 +228,8 @@ def configure(argv=None):
                    help="comma-separated target repositories (required)")
     p.add_argument("--ledger-repo",
                    default=os.environ.get("GH_DASHBOARD_LEDGER_REPO"),
-                   help="repository the delegation ledger covers; its "
-                        "entries are applied to this repository only "
-                        "(required)")
+                   help="repository that unqualified delegation "
+                        "ledger entries belong to (required)")
     p.add_argument("--required-checks",
                    default=os.environ.get("GH_DASHBOARD_REQUIRED_CHECKS"),
                    help="required CI checks per repository, as "
@@ -298,18 +300,40 @@ def agent_of(text):
     return None, None
 
 
-def parse_ledger(text):
-    """Return (by_pr, by_issue): number -> {task_id, implementer, impl_label}."""
+# Ledger entries are keyed by (repo, number): the same Issue/PR
+# number exists in every repository, so a bare number would leak
+# one repository's assignment onto another's card. A reference may
+# carry an "owner/repo" qualifier — in a table row
+# ("owner/repo#12"), in front of "Issue #n" ("owner/repo Issue
+# #42"), or directly before the number ("owner/repo#42").
+# Unqualified references belong to default_repo (the --ledger-repo
+# configuration); no repository name is baked in here. A
+# qualifier must not start right after a word character, ".",
+# "/", ":" or "-" so that a path or URL fragment in section
+# prose (for example "https://example.com/a/b#12", or the tail
+# of "a/b/c Issue #42") is not read as a qualified reference,
+# not even by starting the match one character into the
+# owner name.
+LEDGER_ISSUE_RE = re.compile(
+    r"(?:(?<![\w./:-])([\w.-]+/[\w.-]+)\s+)?Issue\s+#(\d+)"
+    r"|(?<![\w./:-])([\w.-]+/[\w.-]+)#(\d+)")
+
+
+def parse_ledger(text, default_repo=None):
+    """Return (by_pr, by_issue): (repo, number) -> {task_id, ...}."""
     by_pr, by_issue = {}, {}
     for m in re.finditer(
-            r"^\|\s*#(\d+)\s*\|\s*([^|]*)\|\s*([^|]*)\|\s*([^|]*)\|",
+            r"^\|\s*(?:([\w.-]+/[\w.-]+)\s*)?#(\d+)\s*\|"
+            r"\s*([^|]*)\|\s*([^|]*)\|\s*([^|]*)\|",
             text, re.M):
-        num = int(m.group(1))
-        task = m.group(2).strip()
+        repo = m.group(1) or default_repo
+        num = int(m.group(2))
+        task = m.group(3).strip()
         if task.startswith(("（", "(")):
             task = None
-        code, label = agent_of(m.group(3))
-        by_pr[num] = {"task_id": task, "implementer": code, "impl_label": label}
+        code, label = agent_of(m.group(4))
+        by_pr[(repo, num)] = {"task_id": task, "implementer": code,
+                              "impl_label": label}
     # Sections: "## <task_id or title>" with 対象/担当 bullets.
     for m in re.finditer(r"^## (.+)$", text, re.M):
         heading = m.group(1).strip()
@@ -319,8 +343,10 @@ def parse_ledger(text):
         task = heading if re.fullmatch(r"[A-Z][A-Z0-9]+-[A-Z0-9-]+", heading) else None
         impl_m = re.search(r"^-\s*担当:\s*(.+)$", section, re.M)
         code, label = agent_of(impl_m.group(1)) if impl_m else (None, None)
-        for im in re.finditer(r"Issue #(\d+)", section):
-            by_issue.setdefault(int(im.group(1)), {
+        for im in LEDGER_ISSUE_RE.finditer(section):
+            repo = im.group(1) or im.group(3) or default_repo
+            num = int(im.group(2) or im.group(4))
+            by_issue.setdefault((repo, num), {
                 "task_id": task, "implementer": code, "impl_label": label})
     return by_pr, by_issue
 
@@ -1418,15 +1444,16 @@ def repo_cards(repo, watch, by_pr, by_issue, titles, now):
         # entry, the ledger's entry for an attached Issue, then
         # the PR body's own declaration lines (fallback only —
         # the ledger is authoritative and wins per field).
-        pr_led = by_pr.get(pr["number"]) or {}
+        pr_led = by_pr.get((repo, pr["number"])) or {}
         issue_led = {}
         task_id = pr_led.get("task_id")
         if not task_id:
             for it in items:
-                if it["kind"] == "issue" and it["number"] in by_issue \
-                        and by_issue[it["number"]].get("task_id"):
-                    task_id = by_issue[it["number"]]["task_id"]
-                    issue_led = by_issue[it["number"]]
+                key = (repo, it["number"])
+                if it["kind"] == "issue" and key in by_issue \
+                        and by_issue[key].get("task_id"):
+                    task_id = by_issue[key]["task_id"]
+                    issue_led = by_issue[key]
                     break
         body_led = parse_body_assignment(body)
         if not task_id:
@@ -1471,7 +1498,7 @@ def repo_cards(repo, watch, by_pr, by_issue, titles, now):
     for iss in sorted(issues, key=lambda i: i["number"]):
         if iss["number"] in attached:
             continue
-        led = by_issue.get(iss["number"]) or {}
+        led = by_issue.get((repo, iss["number"])) or {}
         col = "in_progress" if led.get("task_id") else "not_started"
         items = [{"kind": "issue", "number": iss["number"],
                   "title": iss["title"], "url": iss["url"],
@@ -1557,7 +1584,7 @@ def main():
         for w in json.load(f)["watches"]:
             watch[(w["repo"], w["number"])] = w
     with open(LEDGER_MD, encoding="utf-8") as f:
-        by_pr, by_issue = parse_ledger(f.read())
+        by_pr, by_issue = parse_ledger(f.read(), LEDGER_REPO)
     titles = {}
     if os.path.exists(TITLES_JSON):
         with open(TITLES_JSON, encoding="utf-8") as f:
@@ -1565,17 +1592,13 @@ def main():
 
     # Fetch and build per repository. Any failure raises before the
     # snapshot is touched, so a partial multi-repo snapshot is never
-    # written. The delegation ledger is applied to its own repository
-    # only: its keys are bare numbers, so applying it elsewhere would
-    # misassign task_id and implementer to same-numbered issues/PRs
-    # of other repositories.
+    # written. The delegation ledger maps are keyed by (repo,
+    # number), so they are safe to apply to every repository: an
+    # entry only ever lands on the repository it was written for.
     cards = []
     for repo in REPOS:
-        if repo == LEDGER_REPO:
-            cards.extend(repo_cards(repo, watch, by_pr, by_issue,
-                                    titles, now))
-        else:
-            cards.extend(repo_cards(repo, watch, {}, {}, titles, now))
+        cards.extend(repo_cards(repo, watch, by_pr, by_issue,
+                                titles, now))
 
     by_repo = {}
     for repo in REPOS:

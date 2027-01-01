@@ -1977,15 +1977,88 @@ class ExtractRefsTest(unittest.TestCase):
 class ParseLedgerTest(unittest.TestCase):
     def test_table_row(self):
         by_pr, _ = sd.parse_ledger(
-            "| #42 | TASK-EXAMPLE-1 | Dot | ユーザー | 進行中 |\n")
-        self.assertEqual(by_pr[42]["task_id"], "TASK-EXAMPLE-1")
-        self.assertEqual(by_pr[42]["implementer"], "dot")
+            "| #42 | TASK-EXAMPLE-1 | Dot | ユーザー | 進行中 |\n", REPO)
+        self.assertEqual(by_pr[(REPO, 42)]["task_id"], "TASK-EXAMPLE-1")
+        self.assertEqual(by_pr[(REPO, 42)]["implementer"], "dot")
+
+    def test_table_row_repo_qualified(self):
+        by_pr, _ = sd.parse_ledger(
+            "| #42 | TASK-EXAMPLE-1 | Dot | ユーザー | 進行中 |\n"
+            "| example/other#42 | TASK-EXAMPLE-3 | Claude | ユーザー | 進行中 |\n",
+            REPO)
+        self.assertEqual(by_pr[(REPO, 42)]["task_id"], "TASK-EXAMPLE-1")
+        self.assertEqual(
+            by_pr[("example/other", 42)]["task_id"], "TASK-EXAMPLE-3")
+        self.assertEqual(
+            by_pr[("example/other", 42)]["implementer"], "claude")
 
     def test_section(self):
         _, by_issue = sd.parse_ledger(
-            "## TASK-EXAMPLE-2\n- 担当: Claude\n- 対象: Issue #77 と Issue #78\n")
-        self.assertEqual(by_issue[77]["task_id"], "TASK-EXAMPLE-2")
-        self.assertEqual(by_issue[78]["implementer"], "claude")
+            "## TASK-EXAMPLE-2\n- 担当: Claude\n- 対象: Issue #77 と Issue #78\n",
+            REPO)
+        self.assertEqual(by_issue[(REPO, 77)]["task_id"], "TASK-EXAMPLE-2")
+        self.assertEqual(by_issue[(REPO, 78)]["implementer"], "claude")
+
+    def test_section_repo_qualified(self):
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-4\n- 担当: Dot\n"
+            "- 対象: example/other Issue #43 と Issue #44、"
+            "example/other#45\n",
+            REPO)
+        self.assertEqual(
+            by_issue[("example/other", 43)]["task_id"], "TASK-EXAMPLE-4")
+        self.assertEqual(by_issue[(REPO, 44)]["task_id"], "TASK-EXAMPLE-4")
+        self.assertEqual(
+            by_issue[("example/other", 45)]["implementer"], "dot")
+        self.assertNotIn((REPO, 43), by_issue)
+        self.assertNotIn(("example/other", 44), by_issue)
+
+    def test_same_number_different_repos_stay_separate(self):
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-5\n- 担当: Dot\n"
+            "- 対象: example/other Issue #43\n"
+            "## TASK-EXAMPLE-6\n- 担当: Claude\n"
+            "- 対象: Issue #43\n",
+            REPO)
+        self.assertEqual(
+            by_issue[("example/other", 43)]["implementer"], "dot")
+        self.assertEqual(by_issue[(REPO, 43)]["implementer"], "claude")
+
+    def test_table_row_repo_qualified_with_space(self):
+        by_pr, _ = sd.parse_ledger(
+            "| example/other #42 | TASK-EXAMPLE-7 | Dot | "
+            "ユーザー | 進行中 |\n",
+            REPO)
+        self.assertEqual(
+            by_pr[("example/other", 42)]["task_id"], "TASK-EXAMPLE-7")
+        self.assertEqual(
+            by_pr[("example/other", 42)]["implementer"], "dot")
+
+    def test_section_path_tail_is_not_a_qualifier(self):
+        # "a/b/c Issue #42" in prose: the path tail "b/c" is not
+        # a repository qualifier, so the reference stays
+        # unqualified (default repository).
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-12\n- 担当: Dot\n"
+            "- 参考: a/b/c Issue #42\n",
+            REPO)
+        self.assertNotIn(("b/c", 42), by_issue)
+        self.assertEqual(by_issue[(REPO, 42)]["task_id"],
+                         "TASK-EXAMPLE-12")
+
+    def test_section_url_fragment_is_not_a_reference(self):
+        # A path or URL fragment in section prose ("a/b#12" right
+        # after "/" or ":") is not a qualified Issue reference,
+        # not even by starting the match one character into the
+        # owner name, and a qualifier glued to a preceding colon
+        # is not one either.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-8\n- 担当: Dot\n"
+            "- 参考: https://example.com/a/b#12 と a/b/c#42、"
+            "https://example.com/owner/repo#12\n"
+            "- 対象:the9ball/repo#9\n",
+            REPO)
+        self.assertEqual(by_issue, {})
 
 
 def make_pr(number, body="", draft=False, head=HEAD_A, updated="2026-01-01T00:00:00Z"):
@@ -2122,9 +2195,27 @@ class RepoCardsTest(unittest.TestCase):
                "impl_label": "Claude"}
         self.prs = [make_pr(31, draft=True, body=(
             "- task_id: `TASK-BODY-9`\n- 実装担当: Dot\n"))]
-        cards = sd.repo_cards(REPO, {}, {31: led}, {}, {}, self.now)
+        cards = sd.repo_cards(REPO, {}, {(REPO, 31): led}, {}, {},
+                              self.now)
         self.assertEqual(cards[0]["task_id"], "TASK-LEDGER-1")
         self.assertEqual(cards[0]["waiting_on"], "claude")
+
+    def test_ledger_entry_for_other_repo_does_not_leak(self):
+        # A ledger entry keyed to another repository must not
+        # assign this repository's same-numbered Issue; the entry
+        # for this repository does.
+        led = {"task_id": "TASK-OTHER-1", "implementer": "dot",
+               "impl_label": "Dot"}
+        self.issues = [make_issue(43)]
+        cards = sd.repo_cards(REPO, {}, {},
+                              {("example/other", 43): led}, {},
+                              self.now)
+        self.assertIsNone(cards[0]["task_id"])
+        self.assertEqual(cards[0]["waiting_on"], "unknown")
+        cards = sd.repo_cards(REPO, {}, {}, {(REPO, 43): led}, {},
+                              self.now)
+        self.assertEqual(cards[0]["task_id"], "TASK-OTHER-1")
+        self.assertEqual(cards[0]["waiting_on"], "dot")
 
 
 class ConfigureTest(unittest.TestCase):
@@ -2299,7 +2390,8 @@ class TaskMergeTest(unittest.TestCase):
                "impl_label": "Dot"}
         self.prs = [make_pr(10, draft=True),
                     make_pr(11, body=body_a())]
-        cards = sd.repo_cards(REPO, {}, {10: led, 11: led}, {}, {},
+        cards = sd.repo_cards(REPO, {},
+                              {(REPO, 10): led, (REPO, 11): led}, {}, {},
                               self.now)
         self.assertEqual(len(cards), 1)
         card = cards[0]
@@ -2315,8 +2407,8 @@ class TaskMergeTest(unittest.TestCase):
                "impl_label": "Claude"}
         self.issues = [make_issue(3)]
         self.prs = [make_pr(10, draft=True)]
-        cards = sd.repo_cards(REPO, {}, {10: led}, {3: led}, {},
-                              self.now)
+        cards = sd.repo_cards(REPO, {}, {(REPO, 10): led},
+                              {(REPO, 3): led}, {}, self.now)
         self.assertEqual(len(cards), 1)
         self.assertEqual(
             {(i["kind"], i["number"]) for i in cards[0]["items"]},
@@ -2326,16 +2418,21 @@ class TaskMergeTest(unittest.TestCase):
         self.prs = [make_pr(10, draft=True), make_pr(11, draft=True)]
         cards = sd.repo_cards(
             REPO, {},
-            {10: {"task_id": "TASK-A", "implementer": None,
-                  "impl_label": None},
-             11: {"task_id": "TASK-B", "implementer": None,
-                  "impl_label": None}},
+            {(REPO, 10): {"task_id": "TASK-A", "implementer": None,
+                          "impl_label": None},
+             (REPO, 11): {"task_id": "TASK-B", "implementer": None,
+                          "impl_label": None}},
             {}, {}, self.now)
         self.assertEqual(len(cards), 2)
 
 
 class LedgerScopeTest(unittest.TestCase):
-    """The delegation ledger applies to its own repository only."""
+    """Ledger entries land only on the repository they name.
+
+    Unqualified entries belong to --ledger-repo; an entry qualified
+    with another repository's name applies to that repository, and
+    never leaks onto a same-numbered Issue/PR elsewhere.
+    """
 
     def setUp(self):
         sd._checks_cache.clear()
@@ -2394,6 +2491,49 @@ class LedgerScopeTest(unittest.TestCase):
         # for example/widgets: no task/implementer may leak across.
         self.assertIsNone(by_repo["example/other"]["task_id"])
         self.assertEqual(by_repo["example/other"]["waiting_on"],
+                         "unknown")
+
+    def test_qualified_row_applies_to_its_own_repo(self):
+        with open(self.ledger, "w", encoding="utf-8") as f:
+            f.write("| example/other#1 | TASK-EXAMPLE-10 | Claude | "
+                    "ユーザー | 進行中 |\n")
+        with redirect_stdout(io.StringIO()):
+            sd.main()
+        with open(self.snapshot, encoding="utf-8") as f:
+            data = json.load(f)
+        by_repo = {c["repo"]: c for c in data["cards"]}
+        self.assertEqual(by_repo["example/other"]["task_id"],
+                         "TASK-EXAMPLE-10")
+        self.assertEqual(by_repo["example/other"]["waiting_on"],
+                         "claude")
+        self.assertIsNone(by_repo["example/widgets"]["task_id"])
+
+    def test_qualified_section_applies_to_its_own_repo(self):
+        def stub(*args):
+            if args[0] == "pr-list":
+                return {"status": 200, "pulls": [], "truncated": False}
+            if args[0] == "issue-list":
+                return {"status": 200, "issues": [make_issue(1)],
+                        "truncated": False}
+            if args[0] == "checks":
+                return {"status": 200, "check_runs": [
+                    {"status": "completed", "conclusion": "success"}]}
+            raise AssertionError(args)
+        sd.gh = stub
+        with open(self.ledger, "w", encoding="utf-8") as f:
+            f.write("## TASK-EXAMPLE-11\n- 担当: Claude\n"
+                    "- 対象: example/other Issue #1\n")
+        with redirect_stdout(io.StringIO()):
+            sd.main()
+        with open(self.snapshot, encoding="utf-8") as f:
+            data = json.load(f)
+        by_repo = {c["repo"]: c for c in data["cards"]}
+        self.assertEqual(by_repo["example/other"]["task_id"],
+                         "TASK-EXAMPLE-11")
+        self.assertEqual(by_repo["example/other"]["waiting_on"],
+                         "claude")
+        self.assertIsNone(by_repo["example/widgets"]["task_id"])
+        self.assertEqual(by_repo["example/widgets"]["waiting_on"],
                          "unknown")
 
 
