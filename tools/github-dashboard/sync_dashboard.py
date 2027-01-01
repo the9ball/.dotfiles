@@ -334,7 +334,16 @@ def agent_of(text):
 # qualified reference, not even by starting the match one
 # character into the owner name; a ":" is allowed before a
 # qualifier so a reference written right after an item label
-# ("対象:owner/repo Issue #42") is still recognized. A
+# ("対象:owner/repo Issue #42") is still recognized. The
+# undecorated forms must not start right after a backtick
+# either: when a decorated form is rejected at its boundary
+# (for example "path/to/`Example/Other#43`", where the
+# opening backtick follows a "/"), the undecorated form
+# must not re-match the same qualifier from inside the
+# backticks. A qualifier is exactly one "/" between
+# word/dot/hyphen segments; a token that carries URL
+# punctuation (a "?", "#" or ":" together with a "/") or
+# extra slashes is not a qualifier at all. A
 # qualifier may also be wrapped in backticks as Markdown
 # decoration ("`owner/repo` Issue #42", "`owner/repo#42`");
 # the decorated forms are matched explicitly, because the
@@ -352,6 +361,12 @@ def agent_of(text):
 # unqualified reference either: the qualifier it belonged
 # to could not be recognized, so the reference is dropped
 # instead of being assigned to default_repo (fail-closed).
+# The same holds when the trailing token is a URL carrying
+# a query or fragment (LEDGER_URL_TAIL_RE), whose "?" or
+# "#" characters fall outside the path pattern's alphabet:
+# "https://github.com/Example/Other?tab=readme-ov-file"
+# and "https://github.com/Example/Other#readme", plain or
+# backticked, leave the reference unassigned too.
 # The same holds for a bare reference at the head of a
 # line whose previous line ends with a path-like token:
 # qualifier recognition does not cross lines, so such a
@@ -363,15 +378,39 @@ def agent_of(text):
 LEDGER_ISSUE_RE = re.compile(
     r"(?<![\w./-])`(?P<dq1>[\w.-]+/[\w.-]+)`[ \t]+"
     r"Issue[ \t]+#(?P<dn1>\d+)(?![0-9A-Za-z_])"
-    r"|(?:(?<![\w./-])(?P<q1>[\w.-]+/[\w.-]+)[ \t]+)?"
+    r"|(?:(?<![\w./`-])(?P<q1>[\w.-]+/[\w.-]+)[ \t]+)?"
     r"Issue[ \t]+#(?P<n1>\d+)(?![0-9A-Za-z_])"
     r"|(?<![\w./-])`(?P<dq2>[\w.-]+/[\w.-]+)#(?P<dn2>\d+)"
     r"(?![0-9A-Za-z_])`"
     r"|(?<![\w./-])`(?P<dq3>[\w.-]+/[\w.-]+)`#(?P<dn3>\d+)"
     r"(?![0-9A-Za-z_])"
-    r"|(?<![\w./-])(?P<q2>[\w.-]+/[\w.-]+)#(?P<n2>\d+)"
+    r"|(?<![\w./`-])(?P<q2>[\w.-]+/[\w.-]+)#(?P<n2>\d+)"
     r"(?![0-9A-Za-z_])")
 LEDGER_PATH_TAIL_RE = re.compile(r"[\w.-]+(?:/[\w.-]*)+`?\s*$")
+# A token that carries URL punctuation — a "?", "#" or ":"
+# together with a "/" — is a URL or path fragment, never a
+# qualifier: a qualifier is exactly one "/" between
+# word/dot/hyphen segments. This catches tails the path
+# pattern above cannot see because "?", "=" or "#" fall
+# outside its alphabet, such as
+# "https://github.com/Example/Other?tab=readme-ov-file" and
+# "https://github.com/Example/Other#readme".
+LEDGER_URL_TAIL_RE = re.compile(r"\S*/\S*[?#:]\S*$")
+
+
+def _unrecognized_tail(text):
+    """True when text ends with a path-like or URL-like token.
+
+    One trailing backtick is decoration and is stripped
+    before the URL check, so a backticked URL counts the
+    same as the plain form.
+    """
+    if LEDGER_PATH_TAIL_RE.search(text):
+        return True
+    token = text.rstrip()
+    if token.endswith("`"):
+        token = token[:-1]
+    return LEDGER_URL_TAIL_RE.search(token) is not None
 
 
 def parse_ledger(text, default_repo=None):
@@ -419,12 +458,12 @@ def parse_ledger(text, default_repo=None):
                 # qualifier recognition does not cross lines.
                 line_start = section.rfind("\n", 0, im.start()) + 1
                 prefix = section[line_start:im.start()]
-                if LEDGER_PATH_TAIL_RE.search(prefix):
+                if _unrecognized_tail(prefix):
                     continue
                 if prefix.strip() in ("", "-") and line_start > 0:
                     prev_start = section.rfind(
                         "\n", 0, line_start - 1) + 1
-                    if LEDGER_PATH_TAIL_RE.search(
+                    if _unrecognized_tail(
                             section[prev_start:line_start - 1]):
                         continue
             by_issue.setdefault((repo, num), {

@@ -2189,6 +2189,43 @@ class ParseLedgerTest(unittest.TestCase):
             REPO)
         self.assertEqual(by_issue, {})
 
+    def test_section_url_query_fragment_prefix_is_dropped(self):
+        # A bare reference in front of which a URL carrying a
+        # query or a fragment stands belongs to a qualifier
+        # that could not be recognized. The "?" and "#"
+        # characters fall outside the path-tail alphabet, so
+        # the URL-tail check drops these (fail-closed) instead
+        # of letting them fall back to the default repository,
+        # in the plain and the backticked form alike.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-28\n- 担当: Dot\n"
+            "- 参考: https://github.com/Example/Other"
+            "?tab=readme-ov-file Issue #43\n"
+            "- 参考: `https://github.com/Example/Other"
+            "?tab=readme-ov-file` Issue #44\n"
+            "- 参考: https://github.com/Example/Other#readme "
+            "Issue #45\n",
+            REPO)
+        self.assertEqual(by_issue, {})
+
+    def test_section_backticked_qualifier_after_path_not_rematched(self):
+        # A decorated form rejected at its boundary (here the
+        # opening backtick follows a "/") must not be
+        # re-matched by the undecorated form from inside the
+        # backticks: the reference stays unassigned. The
+        # standalone decorated form keeps working.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-29\n- 担当: Dot\n"
+            "- 参考: path/to/`Example/Other#43`\n"
+            "- 対象: `example/other#44`\n",
+            REPO)
+        self.assertNotIn(("example/other", 43), by_issue)
+        self.assertNotIn((REPO, 43), by_issue)
+        self.assertEqual(
+            by_issue[("example/other", 44)]["task_id"],
+            "TASK-EXAMPLE-29")
+        self.assertEqual(len(by_issue), 1)
+
     def test_section_path_prefix_across_newline_is_dropped(self):
         # Qualifier recognition does not cross lines, and the
         # bare fallback does not either: a bare reference at
