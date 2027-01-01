@@ -309,14 +309,23 @@ def agent_of(text):
 # Unqualified references belong to default_repo (the --ledger-repo
 # configuration); no repository name is baked in here. A
 # qualifier must not start right after a word character, ".",
-# "/", ":" or "-" so that a path or URL fragment in section
-# prose (for example "https://example.com/a/b#12", or the tail
-# of "a/b/c Issue #42") is not read as a qualified reference,
-# not even by starting the match one character into the
-# owner name.
+# "/" or "-" so that a path or URL fragment in section prose
+# (for example "https://example.com/a/b#12") is not read as a
+# qualified reference, not even by starting the match one
+# character into the owner name; a ":" is allowed before a
+# qualifier so a reference written right after an item label
+# ("対象:owner/repo Issue #42") is still recognized. The
+# number must not run into an ASCII word character, so
+# "owner/repo#42x" is not a reference to #42. A bare
+# "Issue #n" whose line prefix ends with a path-like token
+# (LEDGER_PATH_TAIL_RE) is not read as an unqualified
+# reference either: the qualifier it belonged to could not
+# be recognized, so the reference is dropped instead of
+# being assigned to default_repo (fail-closed).
 LEDGER_ISSUE_RE = re.compile(
-    r"(?:(?<![\w./:-])([\w.-]+/[\w.-]+)\s+)?Issue\s+#(\d+)"
-    r"|(?<![\w./:-])([\w.-]+/[\w.-]+)#(\d+)")
+    r"(?:(?<![\w./-])([\w.-]+/[\w.-]+)\s+)?Issue\s+#(\d+)(?![0-9A-Za-z_])"
+    r"|(?<![\w./-])([\w.-]+/[\w.-]+)#(\d+)(?![0-9A-Za-z_])")
+LEDGER_PATH_TAIL_RE = re.compile(r"[\w.-]+(?:/[\w.-]+)+\s*$")
 
 
 def parse_ledger(text, default_repo=None):
@@ -346,6 +355,16 @@ def parse_ledger(text, default_repo=None):
         for im in LEDGER_ISSUE_RE.finditer(section):
             repo = im.group(1) or im.group(3) or default_repo
             num = int(im.group(2) or im.group(4))
+            if im.group(1) is None and im.group(3) is None:
+                # Bare "Issue #n": drop it when the text right
+                # before it on the same line ends with a
+                # path-like token, because then the reference
+                # belonged to a qualifier that could not be
+                # recognized (see LEDGER_ISSUE_RE above).
+                line_start = section.rfind("\n", 0, im.start()) + 1
+                if LEDGER_PATH_TAIL_RE.search(
+                        section[line_start:im.start()]):
+                    continue
             by_issue.setdefault((repo, num), {
                 "task_id": task, "implementer": code, "impl_label": label})
     return by_pr, by_issue

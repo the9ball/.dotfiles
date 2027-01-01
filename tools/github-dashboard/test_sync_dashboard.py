@@ -2036,29 +2036,71 @@ class ParseLedgerTest(unittest.TestCase):
 
     def test_section_path_tail_is_not_a_qualifier(self):
         # "a/b/c Issue #42" in prose: the path tail "b/c" is not
-        # a repository qualifier, so the reference stays
-        # unqualified (default repository).
+        # a repository qualifier, and the bare reference is
+        # dropped too (fail-closed) instead of falling back to
+        # the default repository.
         _, by_issue = sd.parse_ledger(
             "## TASK-EXAMPLE-12\n- 担当: Dot\n"
             "- 参考: a/b/c Issue #42\n",
             REPO)
-        self.assertNotIn(("b/c", 42), by_issue)
-        self.assertEqual(by_issue[(REPO, 42)]["task_id"],
-                         "TASK-EXAMPLE-12")
+        self.assertEqual(by_issue, {})
 
     def test_section_url_fragment_is_not_a_reference(self):
         # A path or URL fragment in section prose ("a/b#12" right
         # after "/" or ":") is not a qualified Issue reference,
         # not even by starting the match one character into the
-        # owner name, and a qualifier glued to a preceding colon
-        # is not one either.
+        # owner name. A URL in front of "Issue #n" also
+        # suppresses the bare fallback.
         _, by_issue = sd.parse_ledger(
             "## TASK-EXAMPLE-8\n- 担当: Dot\n"
             "- 参考: https://example.com/a/b#12 と a/b/c#42、"
             "https://example.com/owner/repo#12\n"
-            "- 対象:the9ball/repo#9\n",
+            "- 参考: https://example.com/a/b Issue #43\n",
             REPO)
         self.assertEqual(by_issue, {})
+
+    def test_section_glued_label_qualifier_is_recognized(self):
+        # A qualifier written right after an item label (no
+        # space after the label colon) is a legitimate qualified
+        # reference, in both the "Issue" form and the "#" form.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-13\n- 担当: Dot\n"
+            "- 対象:example/other Issue #43\n"
+            "- 対象:example/other#44\n",
+            REPO)
+        self.assertEqual(
+            by_issue[("example/other", 43)]["task_id"],
+            "TASK-EXAMPLE-13")
+        self.assertEqual(
+            by_issue[("example/other", 44)]["task_id"],
+            "TASK-EXAMPLE-13")
+
+    def test_section_number_must_not_run_into_word(self):
+        # "owner/repo#43oops" and "owner/repo Issue #43oops"
+        # are not references to #43.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-14\n- 担当: Dot\n"
+            "- 参考: example/other#43oops と "
+            "example/other Issue #44oops\n",
+            REPO)
+        self.assertEqual(by_issue, {})
+
+    def test_section_mixed_references(self):
+        # Qualified, bare and unrecognizable references mixed
+        # in one section: only the first two produce entries.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-15\n- 担当: Claude\n"
+            "- 対象: example/other Issue #43 と Issue #44\n"
+            "- 参考: https://example.com/a/b Issue #45\n",
+            REPO)
+        self.assertEqual(
+            by_issue[("example/other", 43)]["implementer"],
+            "claude")
+        self.assertEqual(by_issue[(REPO, 44)]["implementer"],
+                         "claude")
+        self.assertNotIn(("example/other", 45), by_issue)
+        self.assertNotIn((REPO, 45), by_issue)
+        self.assertEqual(len(by_issue), 2)
 
 
 def make_pr(number, body="", draft=False, head=HEAD_A, updated="2026-01-01T00:00:00Z"):
