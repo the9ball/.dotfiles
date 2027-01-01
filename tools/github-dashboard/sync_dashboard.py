@@ -334,23 +334,44 @@ def agent_of(text):
 # qualified reference, not even by starting the match one
 # character into the owner name; a ":" is allowed before a
 # qualifier so a reference written right after an item label
-# ("対象:owner/repo Issue #42") is still recognized. The
-# number must not run into an ASCII word character, so
-# "owner/repo#42x" is not a reference to #42. A bare
+# ("対象:owner/repo Issue #42") is still recognized. A
+# qualifier may also be wrapped in backticks as Markdown
+# decoration ("`owner/repo` Issue #42", "`owner/repo#42`");
+# the decorated forms are matched explicitly, because the
+# closing backtick would otherwise break both the qualifier
+# match and the path-tail guard below and let the reference
+# fall back to default_repo. The number must not run into
+# an ASCII word character, so "owner/repo#42x" is not a
+# reference to #42. A qualifier and the "Issue #n" it
+# qualifies must sit on the same line: the separator is
+# horizontal whitespace only, never a newline. A bare
 # "Issue #n" whose line prefix ends with a path-like token
-# (LEDGER_PATH_TAIL_RE, a trailing slash included, so
-# "https://host/a/b/" and "a/b/c/" count too) is not read
-# as an unqualified reference either: the qualifier it
-# belonged to could not be recognized, so the reference
-# is dropped instead of being assigned to default_repo
-# (fail-closed). Keys are stored normalised to lower case
-# (_norm_repo): a qualifier written in a different case
-# than the target repository ("Example/Other Issue #43")
-# still lands on that repository's card.
+# (LEDGER_PATH_TAIL_RE, a trailing slash and a closing
+# backtick included, so "https://host/a/b/", "a/b/c/" and
+# "`https://host/a/b/`" count too) is not read as an
+# unqualified reference either: the qualifier it belonged
+# to could not be recognized, so the reference is dropped
+# instead of being assigned to default_repo (fail-closed).
+# The same holds for a bare reference at the head of a
+# line whose previous line ends with a path-like token:
+# qualifier recognition does not cross lines, so such a
+# reference is just as ambiguous and is dropped too. Keys
+# are stored normalised to lower case (_norm_repo): a
+# qualifier written in a different case than the target
+# repository ("Example/Other Issue #43") still lands on
+# that repository's card.
 LEDGER_ISSUE_RE = re.compile(
-    r"(?:(?<![\w./-])([\w.-]+/[\w.-]+)\s+)?Issue\s+#(\d+)(?![0-9A-Za-z_])"
-    r"|(?<![\w./-])([\w.-]+/[\w.-]+)#(\d+)(?![0-9A-Za-z_])")
-LEDGER_PATH_TAIL_RE = re.compile(r"[\w.-]+(?:/[\w.-]*)+\s*$")
+    r"(?<![\w./-])`(?P<dq1>[\w.-]+/[\w.-]+)`[ \t]+"
+    r"Issue[ \t]+#(?P<dn1>\d+)(?![0-9A-Za-z_])"
+    r"|(?:(?<![\w./-])(?P<q1>[\w.-]+/[\w.-]+)[ \t]+)?"
+    r"Issue[ \t]+#(?P<n1>\d+)(?![0-9A-Za-z_])"
+    r"|(?<![\w./-])`(?P<dq2>[\w.-]+/[\w.-]+)#(?P<dn2>\d+)"
+    r"(?![0-9A-Za-z_])`"
+    r"|(?<![\w./-])`(?P<dq3>[\w.-]+/[\w.-]+)`#(?P<dn3>\d+)"
+    r"(?![0-9A-Za-z_])"
+    r"|(?<![\w./-])(?P<q2>[\w.-]+/[\w.-]+)#(?P<n2>\d+)"
+    r"(?![0-9A-Za-z_])")
+LEDGER_PATH_TAIL_RE = re.compile(r"[\w.-]+(?:/[\w.-]*)+`?\s*$")
 
 
 def parse_ledger(text, default_repo=None):
@@ -378,19 +399,34 @@ def parse_ledger(text, default_repo=None):
         impl_m = re.search(r"^-\s*担当:\s*(.+)$", section, re.M)
         code, label = agent_of(impl_m.group(1)) if impl_m else (None, None)
         for im in LEDGER_ISSUE_RE.finditer(section):
-            repo = _norm_repo(im.group(1) or im.group(3)
-                              or default_repo)
-            num = int(im.group(2) or im.group(4))
-            if im.group(1) is None and im.group(3) is None:
+            repo = _norm_repo(im.group("dq1") or im.group("q1")
+                              or im.group("dq2") or im.group("dq3")
+                              or im.group("q2") or default_repo)
+            num = int(im.group("dn1") or im.group("n1")
+                      or im.group("dn2") or im.group("dn3")
+                      or im.group("n2"))
+            if not (im.group("dq1") or im.group("q1")
+                    or im.group("dq2") or im.group("dq3")
+                    or im.group("q2")):
                 # Bare "Issue #n": drop it when the text right
                 # before it on the same line ends with a
                 # path-like token, because then the reference
                 # belonged to a qualifier that could not be
-                # recognized (see LEDGER_ISSUE_RE above).
+                # recognized (see LEDGER_ISSUE_RE above). A
+                # bare reference at the head of a line is
+                # dropped the same way when the previous line
+                # ends with a path-like token, because
+                # qualifier recognition does not cross lines.
                 line_start = section.rfind("\n", 0, im.start()) + 1
-                if LEDGER_PATH_TAIL_RE.search(
-                        section[line_start:im.start()]):
+                prefix = section[line_start:im.start()]
+                if LEDGER_PATH_TAIL_RE.search(prefix):
                     continue
+                if prefix.strip() in ("", "-") and line_start > 0:
+                    prev_start = section.rfind(
+                        "\n", 0, line_start - 1) + 1
+                    if LEDGER_PATH_TAIL_RE.search(
+                            section[prev_start:line_start - 1]):
+                        continue
             by_issue.setdefault((repo, num), {
                 "task_id": task, "implementer": code, "impl_label": label})
     return by_pr, by_issue

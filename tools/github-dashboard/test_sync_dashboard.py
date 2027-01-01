@@ -2139,6 +2139,115 @@ class ParseLedgerTest(unittest.TestCase):
             REPO)
         self.assertEqual(by_issue, {})
 
+    def test_section_backticked_qualifier_is_recognized(self):
+        # A qualifier wrapped in backticks as Markdown
+        # decoration ("`owner/repo` Issue #n", "`owner/repo#n`")
+        # is an explicit qualified reference, not a bare one:
+        # the closing backtick must not push it onto the
+        # default repository.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-22\n- 担当: Dot\n"
+            "- 対象: `Example/Other` Issue #43 と "
+            "`example/other#44`、`example/other`#45\n",
+            REPO)
+        self.assertEqual(
+            by_issue[("example/other", 43)]["task_id"],
+            "TASK-EXAMPLE-22")
+        self.assertEqual(
+            by_issue[("example/other", 44)]["task_id"],
+            "TASK-EXAMPLE-22")
+        self.assertEqual(
+            by_issue[("example/other", 45)]["task_id"],
+            "TASK-EXAMPLE-22")
+        self.assertNotIn((REPO, 43), by_issue)
+        self.assertEqual(len(by_issue), 3)
+
+    def test_section_backticked_url_prefix_is_dropped(self):
+        # A bare reference in front of which a backticked URL
+        # or path stands belongs to a qualifier that could
+        # not be recognized; it is dropped (fail-closed)
+        # instead of falling back to the default repository,
+        # exactly like the undecorated form.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-23\n- 担当: Dot\n"
+            "- 参考: `https://host/a/b/` Issue #43\n"
+            "- 参考: `https://host/a/b` Issue #44\n"
+            "- 参考: `a/b/c` Issue #45\n",
+            REPO)
+        self.assertEqual(by_issue, {})
+
+    def test_section_backticked_trailing_slash_path(self):
+        # The closing-backtick form and the plain form of a
+        # trailing-slash path prefix behave the same: both
+        # bare references are dropped.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-24\n- 担当: Dot\n"
+            "- 参考: https://host/a/b/ Issue #43\n"
+            "- 参考: `https://host/a/b/` Issue #44\n"
+            "- 参考: a/b/c/ Issue #45\n"
+            "- 参考: `a/b/c/` Issue #46\n",
+            REPO)
+        self.assertEqual(by_issue, {})
+
+    def test_section_path_prefix_across_newline_is_dropped(self):
+        # Qualifier recognition does not cross lines, and the
+        # bare fallback does not either: a bare reference at
+        # the head of a line whose previous line ends with a
+        # path-like token (a path, a URL, or an unrecognized
+        # qualifier, decorated or not) is dropped instead of
+        # being assigned to the default repository.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-25\n- 担当: Dot\n"
+            "- 参考: https://host/a/b/\n"
+            "Issue #43\n"
+            "- 参考: example/other\n"
+            "Issue #44\n"
+            "- 参考: `https://host/a/b/`\n"
+            "Issue #45\n",
+            REPO)
+        self.assertEqual(by_issue, {})
+
+    def test_section_bare_issue_without_prefix_uses_default(self):
+        # A bare reference with nothing in front of it still
+        # belongs to the default repository, also at the head
+        # of a continuation line.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-26\n- 担当: Claude\n"
+            "- 対象: Issue #43\n"
+            "Issue #44\n",
+            REPO)
+        self.assertEqual(by_issue[(REPO, 43)]["task_id"],
+                         "TASK-EXAMPLE-26")
+        self.assertEqual(by_issue[(REPO, 44)]["task_id"],
+                         "TASK-EXAMPLE-26")
+        self.assertEqual(len(by_issue), 2)
+
+    def test_section_mixed_decorated_references(self):
+        # Decorated qualified, bare and unrecognizable
+        # references mixed in one section are told apart:
+        # each lands where it belongs, and the unrecognizable
+        # ones produce no entry at all.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-27\n- 担当: Claude\n"
+            "- 対象: `example/other` Issue #43 と Issue #44、"
+            "example/other#45\n"
+            "- 参考: `https://host/a/b/` Issue #46\n"
+            "- 参考: https://host/a/b/\n"
+            "Issue #47\n",
+            REPO)
+        self.assertEqual(
+            by_issue[("example/other", 43)]["implementer"],
+            "claude")
+        self.assertEqual(by_issue[(REPO, 44)]["implementer"],
+                         "claude")
+        self.assertEqual(
+            by_issue[("example/other", 45)]["implementer"],
+            "claude")
+        for num in (46, 47):
+            self.assertNotIn((REPO, num), by_issue)
+            self.assertNotIn(("example/other", num), by_issue)
+        self.assertEqual(len(by_issue), 3)
+
     def test_section_mixed_references(self):
         # Qualified, bare and unrecognizable references mixed
         # in one section: only the first two produce entries.
