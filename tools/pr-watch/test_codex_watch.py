@@ -828,6 +828,21 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(attempt["event_ids"], [source["event_id"]])
         self.assertEqual(events[0]["generation"], 2)
 
+    def test_status_reconfigures_legacy_windows_pipe_to_utf8(self):
+        """Status can print Unicode child results through a legacy Windows code page."""
+        self.enqueue("comment", comment_id="issuecomment-unicode")
+        state = self.load()
+        next(iter(state["events"].values()))["status"] = "verified \u2705"
+        self.save(state)
+        output = io.TextIOWrapper(io.BytesIO(), encoding="cp932")
+        errors = io.TextIOWrapper(io.BytesIO(), encoding="cp932")
+        with patch.object(adapter.sys, "stdout", output), patch.object(adapter.sys, "stderr", errors):
+            result = adapter.main(["status", "--repo", "owner/repo", "--state-dir", str(self.state)])
+        output.flush()
+        self.assertEqual(result, 0)
+        self.assertIn("verified \u2705", output.buffer.getvalue().decode("utf-8"))
+        self.assertEqual(errors.encoding, "utf-8")
+
     def test_main_resolves_state_and_checkout_before_child_contract(self):
         """Relative paths retain the caller's meaning when the child changes directories."""
         checkout = self.root / "checkout"

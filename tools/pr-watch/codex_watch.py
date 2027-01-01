@@ -649,6 +649,8 @@ def build_parser():
 
 def main(arguments=None):
     """Run the selected adapter operation; no command implicitly unpauses existing state."""
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8")
     options = build_parser().parse_args(arguments)
     options.state_dir = options.state_dir.resolve()
     if options.command == "watch":
