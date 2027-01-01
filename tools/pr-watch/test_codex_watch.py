@@ -579,7 +579,7 @@ class AdapterTests(unittest.TestCase):
         with patch.object(adapter, "permission_profile", return_value="safe"), patch.object(adapter.shutil, "which", return_value="C:/codex.exe"), patch.object(adapter.subprocess, "run", return_value=SimpleNamespace(returncode=0)), patch.object(self.dispatcher, "launch") as launch:
             self.dispatcher.start(attempt, events)
         launch.assert_not_called()
-        self.assertEqual(self.load()["attempts"][attempt["id"]]["state"], "no_effect")
+        self.assertEqual(self.load()["attempts"][attempt["id"]]["state"], "starting")
 
     def test_login_evidence_paths_are_recorded_before_login(self):
         """Login output and exit evidence stay in the recorded private invocation scope."""
@@ -873,6 +873,167 @@ class AdapterTests(unittest.TestCase):
             "--confirm-prior-processes-ended-and-effects-reconciled"])
         self.assertTrue(options.superseded)
         self.assertTrue(options.confirmed)
+
+    def test_normal_poll_reopen_after_dispatcher_only_closed_observation(self):
+        """An unseen close/reopen cycle clears the matching marker before the next poll."""
+        self.watcher.poll()
+        first = next(iter(self.load()["events"].values()))
+        self.assertEqual(legacy.read_json(self.state / "watch.json", {})[self.request.key]["notified_ci"], "passed")
+        self.requests = []
+        with patch.object(self.dispatcher, "start") as start:
+            self.dispatcher.tick()
+        start.assert_not_called()
+        self.assertEqual(self.load()["events"][first["id"]]["state"], "superseded")
+        self.assertIsNone(legacy.read_json(self.state / "watch.json", {})[self.request.key]["notified_ci"])
+        self.requests = [self.request]
+        self.watcher.poll()
+        state = self.load()
+        self.assertEqual(len(state["events"]), 2)
+        second = next(row for row in state["events"].values() if row["id"] != first["id"])
+        self.assertEqual(second["state"], "pending")
+        attempt, _ = self.claim()
+        self.assertEqual(attempt["event_ids"], [second["id"]])
+
+    def test_finish_and_handoff_superseding_rearm_only_matching_marker(self):
+        """Coordinator and manual stale acknowledgements both clear the exact legacy marker."""
+        self.watcher.poll()
+        attempt, events = self.claim()
+        self.requests = []
+        self.result_files(attempt, outcomes=[{"event_id": events[0]["id"], "outcome": "superseded", "status": "closed"}])
+        self.assertIsNone(legacy.read_json(self.state / "watch.json", {})[self.request.key]["notified_ci"])
+        self.requests = [self.request]
+        self.watcher.poll()
+        self.outbox.control("pause")
+        identity = self.outbox.control("handoff")[0]["event_id"]
+        self.requests = []
+        self.outbox.control("ack", [identity], confirmed=True, superseded=True, fetch=self.fetch)
+        self.assertIsNone(legacy.read_json(self.state / "watch.json", {})[self.request.key]["notified_ci"])
+
+    def test_superseding_never_clears_newer_head_or_ci_marker(self):
+        """An older event cannot rearm the legacy marker for a newer observation."""
+        self.enqueue()
+        event = next(iter(self.load()["events"].values()))
+        for head, ci in (("b" * 40, "passed"), (self.request.head, "failed")):
+            watch = {self.request.key: {"head": head, "notified_ci": ci, "first_seen": 1}}
+            legacy.write_json(self.state / "watch.json", watch)
+            with legacy.locked_state(self.state):
+                self.outbox.rearm_superseded(event)
+            self.assertEqual(legacy.read_json(self.state / "watch.json", {}), watch)
+
+    def test_retry_during_login_cannot_resurrect_starting_attempt(self):
+        """A reconciled login continuation never launches or rewrites a replacement claim."""
+        self.enqueue("comment", comment_id="issuecomment-login-race")
+        attempt, events = self.claim()
+        self.dispatcher.task_directory = self.root / "calls"
+        self.dispatcher.task_directory.mkdir()
+
+        def reconcile_during_login(command, **arguments):
+            """Reconcile the old claim while its read-only login check is in progress."""
+            self.outbox.control("retry", attempt_id=attempt["id"], confirmed=True)
+            return SimpleNamespace(returncode=0)
+
+        with patch.object(adapter, "permission_profile", return_value="safe"), patch.object(adapter.shutil, "which", return_value="C:/codex.exe"), patch.object(adapter.subprocess, "run", side_effect=reconcile_during_login), patch.object(self.dispatcher, "launch") as launch:
+            self.dispatcher.start(attempt, events)
+        launch.assert_not_called()
+        state = self.load()
+        self.assertEqual(state["attempts"][attempt["id"]]["state"], "reconciled")
+        self.assertNotIn("login", state["attempts"][attempt["id"]])
+        self.assertEqual(state["events"][events[0]["id"]]["state"], "pending")
+        self.assertIsNone(state["events"][events[0]["id"]]["attempt_id"])
+        self.assertTrue(Path(state["attempts"][attempt["id"]]["paths"]["login.status.json"]).is_file())
+
+    def test_owner_takeover_during_login_aborts_without_overwriting_old_claim(self):
+        """A new watcher owner prevents the previous coordinator from spawning after login."""
+        self.enqueue("comment", comment_id="issuecomment-owner-race")
+        attempt, events = self.claim()
+        self.dispatcher.task_directory = self.root / "calls"
+        self.dispatcher.task_directory.mkdir()
+
+        def takeover_during_login(command, **arguments):
+            """Replace the recorded watcher token before the pre-spawn ownership check."""
+            (self.state / "owner").write_text("replacement-owner", encoding="utf-8")
+            return SimpleNamespace(returncode=0)
+
+        with patch.object(adapter, "permission_profile", return_value="safe"), patch.object(adapter.shutil, "which", return_value="C:/codex.exe"), patch.object(adapter.subprocess, "run", side_effect=takeover_during_login), patch.object(self.dispatcher, "launch") as launch:
+            self.dispatcher.start(attempt, events)
+        launch.assert_not_called()
+        state = self.load()
+        self.assertEqual(state["attempts"][attempt["id"]]["state"], "starting")
+        self.assertEqual(state["events"][events[0]["id"]]["attempt_id"], attempt["id"])
+
+    def test_stale_start_exception_cannot_restore_reconciled_state(self):
+        """Preflight failure after operator retry cannot change the old attempt back to active."""
+        self.enqueue("comment", comment_id="issuecomment-preflight-race")
+        attempt, events = self.claim()
+
+        def reconcile_then_fail(environment, work_root):
+            """Simulate a retry racing with a failing profile preflight."""
+            self.outbox.control("retry", attempt_id=attempt["id"], confirmed=True)
+            raise legacy.WatchError("preflight failed")
+
+        with patch.object(adapter, "permission_profile", side_effect=reconcile_then_fail), patch.object(self.dispatcher, "launch") as launch:
+            self.dispatcher.start(attempt, events)
+        launch.assert_not_called()
+        self.assertEqual(self.load()["attempts"][attempt["id"]]["state"], "reconciled")
+
+    def test_partial_effect_reconciliation_retries_only_unhandled_comment(self):
+        """A posted first reply stays handled while the second uncertain event is requeued."""
+        self.enqueue("comment", comment_id="issuecomment-effect-a")
+        self.enqueue("comment", comment_id="issuecomment-effect-b")
+        attempt, events = self.claim()
+        self.outbox.recover()
+        handled, pending = events
+        self.outbox.control("retry", attempt_id=attempt["id"], confirmed=True,
+                            handled_event_ids=[handled["id"]])
+        state = self.load()
+        self.assertEqual(state["events"][handled["id"]]["state"], "handled")
+        self.assertIn("operator reconciliation", state["events"][handled["id"]]["status"])
+        self.assertEqual(state["events"][pending["id"]]["state"], "pending")
+        new_attempt, _ = self.claim()
+        self.assertEqual(new_attempt["event_ids"], [pending["id"]])
+
+    def test_partial_reconciliation_rejects_unknown_duplicate_or_reassigned_claim_atomically(self):
+        """Every recovery ID and event claim is checked before any sibling is changed."""
+        self.enqueue("comment", comment_id="issuecomment-claim-a")
+        self.enqueue("comment", comment_id="issuecomment-claim-b")
+        attempt, events = self.claim()
+        self.outbox.recover()
+        baseline = self.load()
+        for identities in (["unknown"], [events[0]["id"], events[0]["id"]]):
+            with self.subTest(identities=identities), self.assertRaises(legacy.WatchError):
+                self.outbox.control("retry", attempt_id=attempt["id"], confirmed=True,
+                                    handled_event_ids=identities)
+            self.assertEqual(self.load(), baseline)
+        reassigned = self.load()
+        reassigned["events"][events[1]["id"]]["attempt_id"] = "new-attempt"
+        self.save(reassigned)
+        with self.assertRaises(legacy.WatchError):
+            self.outbox.control("retry", attempt_id=attempt["id"], confirmed=True,
+                                handled_event_ids=[events[0]["id"]])
+        self.assertEqual(self.load(), reassigned)
+
+    def test_partial_handled_review_requires_real_matching_head_record(self):
+        """Operator effect confirmation cannot invent a completed code review."""
+        self.enqueue()
+        attempt, events = self.claim()
+        self.outbox.recover()
+        baseline = self.load()
+        with self.assertRaises(legacy.WatchError):
+            self.outbox.control("retry", attempt_id=attempt["id"], confirmed=True,
+                                handled_event_ids=[events[0]["id"]])
+        self.assertEqual(self.load(), baseline)
+        legacy.record_review(self.state, self.request.key, self.request.head, "2027-01-01")
+        self.outbox.control("retry", attempt_id=attempt["id"], confirmed=True,
+                            handled_event_ids=[events[0]["id"]])
+        self.assertEqual(self.load()["events"][events[0]["id"]]["state"], "handled")
+
+    def test_retry_parser_accepts_repeated_handled_event_ids(self):
+        """Partial-effect recovery remains an explicit operator-selected CLI operation."""
+        options = adapter.build_parser().parse_args([
+            "retry", "--repo", "owner/repo", "--state-dir", str(self.state),
+            "--attempt-id", "attempt", "--handled-event-id", "first", "--handled-event-id", "second",
+            "--confirm-prior-processes-ended-and-effects-reconciled"])
+        self.assertEqual(options.handled_event_id, ["first", "second"])
 
 
 def uuid_for_test(events, code):

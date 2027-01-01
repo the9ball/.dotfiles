@@ -220,6 +220,10 @@ python3 codex_watch.py retry --repo owner/name --state-dir /path/to/ignored/stat
   --attempt-id ATTEMPT_ID --confirm-prior-processes-ended-and-effects-reconciled
 ```
 
+一部の event だけ投稿・記録が済んでいる場合は、照合した ID を `--handled-event-id EVENT_ID` で指定します（複数指定可）。
+指定分は運用者による確認済みとして終端し、残りだけを配送へ戻します。レビュー event には実際の head の記録も必要です。
+投稿済みと未処理が混在する場合に、この指定を省いて一括再送しないでください。
+
 実行中のジョブや結果不明の attempt を、リース切れや失敗の終了コードだけで自動再送しません。
 子を起動できなかった `no_effect` の attempt も、明示的に復旧するまで新規配送とモード切替を保留します。
 認証・権限・profile・必要な能力が不足する場合も、別の provider、アカウント、sandbox に置き換えず保留します。
