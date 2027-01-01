@@ -18,7 +18,7 @@ import uuid
 
 import pr_watch as legacy
 
-ACTIVE = {"starting", "running", "uncertain"}
+ACTIVE = {"starting", "running", "uncertain", "no_effect"}
 OUTCOMES = {"handled", "superseded", "deferred"}
 RESULT_SCHEMA = {
     "type": "object", "additionalProperties": False,
@@ -74,11 +74,14 @@ class Outbox:
             source += f":{notification.comment_id}"
         observation = {key: metadata[key] for key in ("kind", "head", "ci", "comment_id")}
         previous = state["sources"].get(source, {})
-        if previous.get("observation") == observation:
+        prior_event = state["events"].get(previous.get("event_id"), {})
+        if (previous.get("observation") == observation
+                and prior_event.get("state") != "superseded"):
             return
         generation = previous.get("generation", 0) + 1
         identity = uuid.uuid4().hex
-        state["sources"][source] = {"observation": observation, "generation": generation}
+        state["sources"][source] = {"observation": observation, "generation": generation,
+                                    "event_id": identity}
         state["events"][identity] = {
             "id": identity, "notification": metadata, "line": line,
             "generation": generation, "state": "pending", "attempt_id": None}
@@ -90,17 +93,21 @@ class Outbox:
             state = self.load()
             if state["initialized"]:
                 return
-            watch_path = self.directory / "watch.json"
-            watch = legacy.read_json(watch_path, {})
-            reviews = legacy.read_json(legacy.reviews_path(self.directory), {})
-            for key, entry in watch.items():
-                if (key.partition("#")[0] in self.repositories
-                        and not any(row["head"] == entry["head"] for row in reviews.get(key, []))):
-                    entry["notified_ci"] = None
-            # Repeating this narrow rearm after a crash is harmless; histories stay intact.
-            legacy.write_json(watch_path, watch)
+            self.rearm_legacy()
             state["initialized"] = True
             self.save(state)
+
+    def rearm_legacy(self):
+        """Rearm unreviewed allowlisted legacy heads with the caller's lock already held."""
+        watch_path = self.directory / "watch.json"
+        watch = legacy.read_json(watch_path, {})
+        reviews = legacy.read_json(legacy.reviews_path(self.directory), {})
+        for key, entry in watch.items():
+            if (key.partition("#")[0] in self.repositories
+                    and not any(row["head"] == entry["head"] for row in reviews.get(key, []))):
+                entry["notified_ci"] = None
+        # Repeating this narrow rearm after a crash is harmless; histories stay intact.
+        legacy.write_json(watch_path, watch)
 
     def recover(self):
         """Quarantine interrupted attempts without assuming their descendants have stopped."""
@@ -111,8 +118,23 @@ class Outbox:
                     attempt["state"] = "uncertain"
             self.save(state)
 
-    def control(self, command, event_ids=(), attempt_id=None, confirmed=False):
-        """Pause, export, acknowledge or explicitly recover work under one state lock."""
+    def control(self, command, event_ids=(), attempt_id=None, confirmed=False,
+                *, superseded=False, fetch=legacy.fetch_pull_requests):
+        """Control durable work, fetching stale-handoff evidence outside the state lock."""
+        checked_events = {}
+        current = {}
+        if superseded:
+            if command != "ack" or not confirmed or not event_ids:
+                raise legacy.WatchError("Superseded acknowledgement requires explicit event confirmation")
+            with legacy.locked_state(self.directory):
+                state = self.load()
+                for identity in event_ids:
+                    event = state["events"].get(identity)
+                    if not event or event["state"] != "handoff" or event["notification"]["kind"] != "review":
+                        raise legacy.WatchError("Superseded acknowledgement requires handoff review events")
+                    checked_events[identity] = event["notification"]
+            repositories = {row["repository"] for row in checked_events.values()}
+            current = {request.key: request for repository in repositories for request in fetch(repository)}
         with legacy.locked_state(self.directory):
             state = self.load()
             active = [row for row in state["attempts"].values() if row["state"] in ACTIVE]
@@ -128,10 +150,11 @@ class Outbox:
             elif command == "resume":
                 if active or any(row["state"] == "handoff" for row in state["events"].values()):
                     raise legacy.WatchError("Resolve attempts and handoff events before resume")
+                self.rearm_legacy()
                 state["paused"] = False
             elif command == "retry":
                 attempt = state["attempts"].get(attempt_id)
-                if not attempt or attempt["state"] not in ACTIVE | {"no_effect"}:
+                if not attempt or attempt["state"] not in ACTIVE:
                     raise legacy.WatchError("Unknown or completed attempt")
                 if not confirmed or process_alive(attempt.get("pid")):
                     raise legacy.WatchError("Confirm prior process tree ended and reconcile effects")
@@ -145,10 +168,19 @@ class Outbox:
                     raise legacy.WatchError("Explicit effect reconciliation and event IDs required")
                 for identity in event_ids:
                     event = state["events"].get(identity)
-                    if not event or event["state"] != "handoff" or not self.review_recorded(event):
+                    if not event or event["state"] != "handoff":
+                        raise legacy.WatchError("Event is not awaiting handoff acknowledgement")
+                    if superseded:
+                        notification = event["notification"]
+                        request = current.get(notification["key"])
+                        if (notification != checked_events[identity]
+                                or (request is not None and request.head == notification["head"]
+                                    and (request.ci == notification["ci"] or request.ci == "pending"))):
+                            raise legacy.WatchError("Superseded handoff lacks fresh stale-review evidence")
+                    elif not self.review_recorded(event):
                         raise legacy.WatchError("Handoff acknowledgement lacks matching legacy record")
                 for identity in event_ids:
-                    state["events"][identity]["state"] = "handled"
+                    state["events"][identity]["state"] = "superseded" if superseded else "handled"
             elif command != "status":
                 raise legacy.WatchError("Unknown control operation")
             self.save(state)
@@ -435,7 +467,7 @@ class Dispatcher:
                 raise legacy.WatchError("Existing Codex login unavailable; no login changes performed")
             Path(paths["request.txt"]).write_text(coordinator_request(attempt, events, self.options), encoding="utf-8")
             Path(paths["schema.json"]).write_text(json.dumps(RESULT_SCHEMA), encoding="utf-8")
-            command = [executable, "exec", "--subagents", "--sandbox", "workspace-write", "--json",
+            command = [executable, "exec", "--subagents", "--json",
                        "--output-schema", paths["schema.json"], "-C", str(self.options.work_root),
                        "-o", paths["result.json"]]
             if not self.options.allow_network:
@@ -610,6 +642,8 @@ def build_parser():
             command.add_argument("--confirm-prior-processes-ended-and-effects-reconciled", action="store_true",
                                  required=True, dest="confirmed")
             command.add_argument("--attempt-id", required=True) if name == "retry" else command.add_argument("--event-id", action="append", required=True)
+            if name == "ack":
+                command.add_argument("--superseded", action="store_true")
     return parser
 
 
@@ -620,7 +654,8 @@ def main(arguments=None):
     try:
         if options.command != "watch":
             result = outbox.control(options.command, getattr(options, "event_id", ()),
-                                    getattr(options, "attempt_id", None), getattr(options, "confirmed", False))
+                                    getattr(options, "attempt_id", None), getattr(options, "confirmed", False),
+                                    superseded=getattr(options, "superseded", False))
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         if not options.work_root.is_dir():

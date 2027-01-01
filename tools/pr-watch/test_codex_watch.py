@@ -448,7 +448,9 @@ class AdapterTests(unittest.TestCase):
             self.dispatcher.start(attempt, events)
         command = launch.call_args.args[0]
         arguments = launch.call_args.kwargs
-        self.assertEqual(command[:6], ["C:/codex.exe", "exec", "--subagents", "--sandbox", "workspace-write", "--json"])
+        self.assertEqual(command[:4], ["C:/codex.exe", "exec", "--subagents", "--json"])
+        self.assertNotIn("--sandbox", command)
+        self.assertNotIn("workspace-write", command)
         self.assertEqual(command[-1], "-")
         self.assertIn("--output-schema", command)
         self.assertIn("explicit-model", command)
@@ -565,6 +567,7 @@ class AdapterTests(unittest.TestCase):
                     self.dispatcher.start(attempt, events)
                 launch.assert_not_called()
                 self.assertEqual(self.load()["attempts"][attempt["id"]]["state"], "no_effect")
+                self.outbox.control("retry", attempt_id=attempt["id"], confirmed=True)
 
     def test_pause_before_spawn_prevents_actual_launch(self):
         """Pause after a durable claim still prevents a new process from starting."""
@@ -723,6 +726,116 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(recorded["state"], "no_effect")
         self.assertEqual(recorded["login"], {"exit_code": None, "error": "TimeoutExpired"})
         self.assertEqual(legacy.read_json(Path(recorded["paths"]["login.status.json"]), {}), recorded["login"])
+
+    def test_stale_handoff_ack_uses_fresh_unlocked_evidence_without_fake_review(self):
+        """Closed, changed-head and changed-CI handoffs can end using explicit fresh proof."""
+        self.enqueue()
+        self.outbox.control("pause")
+        identity = self.outbox.control("handoff")[0]["event_id"]
+
+        def fetch_unlocked(repository):
+            """Prove GitHub revalidation is outside the state lock and return current PRs."""
+            with legacy.locked_state(self.state):
+                self.assertEqual(repository, "owner/repo")
+            return self.requests
+
+        for requests in ([], [replace(self.request, head="b" * 40)], [replace(self.request, ci="failed")]):
+            with self.subTest(requests=requests):
+                state = self.load()
+                state["events"][identity]["state"] = "handoff"
+                self.save(state)
+                self.requests = requests
+                self.outbox.control("ack", [identity], confirmed=True, superseded=True, fetch=fetch_unlocked)
+                self.assertEqual(self.load()["events"][identity]["state"], "superseded")
+                self.assertFalse((self.state / "reviews.json").exists())
+
+    def test_stale_handoff_ack_rejects_current_or_unavailable_evidence(self):
+        """An explicit stale flag cannot acknowledge a current head or failed GitHub read."""
+        self.enqueue()
+        self.outbox.control("pause")
+        identity = self.outbox.control("handoff")[0]["event_id"]
+        for requests in ([self.request], [replace(self.request, ci="pending")]):
+            self.requests = requests
+            with self.assertRaises(legacy.WatchError):
+                self.outbox.control("ack", [identity], confirmed=True, superseded=True, fetch=self.fetch)
+            self.assertEqual(self.load()["events"][identity]["state"], "handoff")
+        with patch.object(self, "fetch", side_effect=legacy.WatchError("unavailable")):
+            with self.assertRaises(legacy.WatchError):
+                self.outbox.control("ack", [identity], confirmed=True, superseded=True, fetch=self.fetch)
+        self.assertEqual(self.load()["events"][identity]["state"], "handoff")
+
+    def test_no_effect_attempt_blocks_handoff_resume_and_new_dispatch_until_retry(self):
+        """Unresolved spawn failures remain visible blockers until explicit reconciliation."""
+        self.enqueue("comment", comment_id="issuecomment-first")
+        with patch.object(adapter, "permission_profile", side_effect=legacy.WatchError("missing profile")):
+            self.dispatcher.tick()
+        attempt = next(iter(self.load()["attempts"].values()))
+        self.enqueue("comment", comment_id="issuecomment-next")
+        with patch.object(self.dispatcher, "start") as start:
+            self.dispatcher.tick()
+        start.assert_not_called()
+        self.outbox.control("pause")
+        for command in ("handoff", "resume"):
+            with self.subTest(command=command), self.assertRaises(legacy.WatchError):
+                self.outbox.control(command)
+        self.outbox.control("retry", attempt_id=attempt["id"], confirmed=True)
+        exported = self.outbox.control("handoff")
+        self.assertEqual(len(exported), 2)
+
+    def test_explicit_resume_rearms_claude_roundtrip_without_duplicate_outbox_events(self):
+        """A legacy-only notification during handoff is recovered on explicit Codex resume."""
+        self.outbox.initialize()
+        self.enqueue()
+        self.outbox.control("pause")
+        reviewed = "owner/repo#2"
+        legacy.record_review(self.state, reviewed, "b" * 40, "2027-01-01")
+        legacy.write_json(self.state / "watch.json", {
+            self.request.key: {"head": self.request.head, "first_seen": 1, "notified_ci": "passed"},
+            "owner/repo#3": {"head": "c" * 40, "first_seen": 1, "notified_ci": "passed"},
+            reviewed: {"head": "b" * 40, "first_seen": 1, "notified_ci": "passed"},
+            "other/repo#4": {"head": "d" * 40, "first_seen": 1, "notified_ci": "passed"}})
+        self.outbox.control("resume")
+        watch = legacy.read_json(self.state / "watch.json", {})
+        self.assertIsNone(watch[self.request.key]["notified_ci"])
+        self.assertIsNone(watch["owner/repo#3"]["notified_ci"])
+        self.assertEqual(watch[reviewed]["notified_ci"], "passed")
+        self.assertEqual(watch["other/repo#4"]["notified_ci"], "passed")
+        self.enqueue()
+        self.assertEqual(len(self.load()["events"]), 1)
+        self.request = replace(self.request, key="owner/repo#3", head="c" * 40)
+        self.enqueue()
+        self.assertEqual(len(self.load()["events"]), 2)
+
+    def test_same_head_ci_reopen_requeues_superseded_source_but_replay_deduplicates(self):
+        """A genuinely reopened review gets a new generation without crash-replay duplicates."""
+        notification = self.enqueue()
+        first = next(iter(self.load()["events"].values()))
+        self.requests = []
+        with patch.object(self.dispatcher, "start") as start:
+            self.dispatcher.tick()
+        start.assert_not_called()
+        self.assertEqual(self.load()["events"][first["id"]]["state"], "superseded")
+        self.requests = [self.request]
+        with legacy.locked_state(self.state):
+            self.outbox.sink(notification, "reopened original head")
+            self.outbox.sink(notification, "replayed after enqueue-before-legacy-state crash")
+        state = self.load()
+        self.assertEqual(len(state["events"]), 2)
+        source = next(iter(state["sources"].values()))
+        self.assertEqual(source["generation"], 2)
+        self.assertEqual(state["events"][source["event_id"]]["state"], "pending")
+        attempt, events = self.claim()
+        self.assertEqual(attempt["event_ids"], [source["event_id"]])
+        self.assertEqual(events[0]["generation"], 2)
+
+    def test_parser_exposes_explicit_superseded_ack_only(self):
+        """Stale handoff completion is an explicit acknowledgement flag requiring confirmation."""
+        options = adapter.build_parser().parse_args([
+            "ack", "--repo", "owner/repo", "--state-dir", str(self.state),
+            "--event-id", "event", "--superseded",
+            "--confirm-prior-processes-ended-and-effects-reconciled"])
+        self.assertTrue(options.superseded)
+        self.assertTrue(options.confirmed)
 
 
 def uuid_for_test(events, code):

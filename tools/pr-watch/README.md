@@ -198,11 +198,15 @@ python3 codex_watch.py ack --repo owner/name --state-dir /path/to/ignored/state 
   --event-id EVENT_ID --confirm-prior-processes-ended-and-effects-reconciled
 ```
 
+引渡し後に head が変わった、PR が閉じた、完了済み CI の結果が変わったレビュー通知は、`ack` に `--superseded` を付けます。
+現在の GitHub 情報を照合できた場合だけ失効として終端し、実施していないレビューの記録を要求しません。CI 実行中や取得失敗では失効にしません。
+
 その後に既存の Claude Code 用 watcher を起動します。
 Claude から Codex へ移る場合も、先に旧通知の停止とレビューの終了・投稿確認を行います。
 既に通知済みで未レビューの head は再評価しますが、legacy の履歴に残っていない過去コメントの全再構成は保証しません。
 切替時は `status` と回答待ちの質問も確認してください。
 Codex の起動だけでは pause を解除せず、未解決の attempt と handoff がなくなってから明示的に再開します。
+Codex を以前使用した保存先へ Claude から戻るときも、起動前に `resume` を実行します。legacy 側で通知済みの未レビュー head を再評価し、既存の outbox とレビュー記録は保持します。
 
 ```sh
 python3 codex_watch.py resume --repo owner/name --state-dir /path/to/ignored/state
@@ -216,6 +220,7 @@ python3 codex_watch.py retry --repo owner/name --state-dir /path/to/ignored/stat
 ```
 
 実行中のジョブや結果不明の attempt を、リース切れや失敗の終了コードだけで自動再送しません。
+子を起動できなかった `no_effect` の attempt も、明示的に復旧するまで新規配送とモード切替を保留します。
 認証・権限・profile・必要な能力が不足する場合も、別の provider、アカウント、sandbox に置き換えず保留します。
 
 ## レビュー用の clone の準備と片付け
