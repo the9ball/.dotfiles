@@ -2029,7 +2029,7 @@ class InstructionTests(unittest.TestCase):
             (agents, ('- CI 相当のローカル全ファイルチェック', '- 別途必須とされた検証', '- 任意の検証でも実行結果', '- `pre-push` フックの導入は任意とする'),
              "5ced44a511427832a77963baf110e22446b03eef72dae7c1cfd5e9168e2169d5"),
             (setup, ('CI 相当のローカル全ファイルチェックは任意', 'Windows のホストで直接実行すると', 'Docker Engine を利用できない隔離 Linux 環境でも', '代替する必須の push 前検証', '一部のツールが動かない実行環境'),
-             "97ef29c665f51f22bffb025443b00642bf1ea824ea5460a5eedbec2995442a24"),
+             "ddd2bb86e18f12119e5023fac9ba685ff0bb9f5a2d2310a81267c1f732f44cc9"),
             (orchestration, ('- Inspect the actual diff for scope and line endings',),
              "d0dcaca36cda37e2a3cfd46805290e0c74f87d07e0381669e232d89e2cb67303"),
             (lifecycle, ('A mandatory trigger alone does not bar this intermediate handoff.', '**Standing outgoing review.**'),
