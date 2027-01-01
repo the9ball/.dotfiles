@@ -2763,11 +2763,11 @@ def command_ready_gate(_args) -> None:
 
     Reads the packet from the triggering comment, checks the exact head,
     CI proofs, changed paths, PR body and review evidence, marks a Draft
-    PR ready, and re-validates it. Whenever validation fails while the PR
-    is Ready, before or after the transition, it returns the PR to Draft
-    and posts a WARNING comment if that restore also fails. Posts the
-    ready-gate DONE comment on the PR unless the gate already recorded
-    one for the same expected head.
+    PR ready, and re-validates it. When validation fails for a PR that was
+    Ready when the gate started, or the check after the transition fails,
+    it tries to return the PR to Draft and, if that fails, tries to post a
+    WARNING comment. Posts the ready-gate DONE comment on the PR unless
+    the gate already recorded one for the same expected head.
 
     Raises:
         GateError: When any validation fails or the PR state races.
