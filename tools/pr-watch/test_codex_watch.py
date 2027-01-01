@@ -1,0 +1,732 @@
+"""Offline tests for durable Codex delivery and explicit operator recovery."""
+
+from contextlib import redirect_stderr
+from dataclasses import replace
+from datetime import date
+import io
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import codex_watch as adapter
+import pr_watch as legacy
+
+
+class AdapterTests(unittest.TestCase):
+    """Exercise adapter boundaries using local state and injected process/GitHub fakes."""
+
+    def setUp(self):
+        """Create isolated state and an owner without accessing GitHub or Codex."""
+        self.temporary = tempfile.TemporaryDirectory(prefix="codex-watch-test-")
+        self.root = Path(self.temporary.name)
+        self.state = self.root / "state"
+        self.now = 1800000000
+        self.outbox = adapter.Outbox(self.state, ["owner/repo"], self.clock)
+        self.watcher = legacy.Watcher(["owner/repo"], self.state, 0, 5,
+                                      fetch=self.fetch, clock=self.clock,
+                                      fetch_comments=self.comments, notification_sink=self.outbox.sink)
+        self.request = legacy.PullRequest("owner/repo#1", "a" * 40, False, "passed", "https://github.com/owner/repo/pull/1")
+        self.requests = [self.request]
+        self.options = SimpleNamespace(
+            repositories=["owner/repo"], state_dir=self.state, work_root=self.root,
+            codex="codex", allow_network=True, allow_comments=True,
+            model=None, effort=None, daily_limit=5, max_jobs_per_day=20)
+        self.dispatcher = adapter.Dispatcher(self.outbox, self.watcher, self.options,
+                                             fetch=self.fetch, clock=self.clock)
+
+    def tearDown(self):
+        """Remove only this test's isolated temporary state."""
+        self.temporary.cleanup()
+
+    def clock(self):
+        """Return a controllable timestamp for day and stability decisions."""
+        return self.now
+
+    def fetch(self, repository):
+        """Return the test's current open-PR evidence without a network call."""
+        return self.requests
+
+    def comments(self, repository, since, numbers):
+        """Return no comments for the default polling fixture."""
+        return []
+
+    def enqueue(self, kind="review", **fields):
+        """Persist one structured fixture under the same lock used by the watcher."""
+        values = dict(head=self.request.head, ci=self.request.ci, url=self.request.url)
+        values.update(fields)
+        notification = legacy.Notification(kind, "owner/repo", self.request.key, **values)
+        with legacy.locked_state(self.state):
+            self.outbox.sink(notification, "original notification")
+        return notification
+
+    def load(self):
+        """Read a complete consistent outbox snapshot for assertions."""
+        with legacy.locked_state(self.state):
+            return self.outbox.load()
+
+    def save(self, state):
+        """Write a fixture state under the real interprocess lock."""
+        with legacy.locked_state(self.state):
+            self.outbox.save(state)
+
+    def claim(self):
+        """Claim a real attempt while replacing only the process-start boundary."""
+        with patch.object(self.dispatcher, "start") as start:
+            self.dispatcher.tick()
+        return start.call_args.args
+
+    def result_files(self, attempt, outcomes=None, events=None, code=0):
+        """Create minimal JSONL and schema-shaped final output, then collect the attempt."""
+        directory = self.root / attempt["id"]
+        directory.mkdir(exist_ok=True)
+        paths = {"stdout.jsonl": str(directory / "stdout.jsonl"), "result.json": str(directory / "result.json")}
+        lines = events if events is not None else [{"type": "thread.started", "thread_id": "local-session"}, {"type": "turn.completed"}]
+        Path(paths["stdout.jsonl"]).write_text("\n".join(json.dumps(row) for row in lines), encoding="utf-8")
+        result = {"attempt_id": attempt["id"], "status": "completed",
+                  "events": outcomes if outcomes is not None else [
+                      {"event_id": identity, "outcome": "handled", "status": "recorded"}
+                      for identity in attempt["event_ids"]]}
+        Path(paths["result.json"]).write_text(json.dumps(result), encoding="utf-8")
+        state = self.load()
+        state["attempts"][attempt["id"]].update(paths=paths, state="running")
+        self.save(state)
+        self.dispatcher.attempt_id = attempt["id"]
+        self.dispatcher.finish(code)
+        return self.load()
+
+    def test_atomic_source_journal_replays_enqueue_before_legacy_state(self):
+        """A replay after durable enqueue does not duplicate the notification."""
+        notification = self.enqueue()
+        with legacy.locked_state(self.state):
+            self.outbox.sink(notification, "changed daily count 3/5")
+        state = self.load()
+        self.assertEqual(len(state["events"]), 1)
+        self.assertEqual(next(iter(state["sources"].values()))["generation"], 1)
+        self.assertEqual(next(iter(state["events"].values()))["line"], "original notification")
+
+    def test_repeated_ci_transitions_have_new_generations(self):
+        """A failed-passed-failed cycle is three distinct observations."""
+        for ci in ("failed", "passed", "failed"):
+            self.enqueue(ci=ci)
+        state = self.load()
+        self.assertEqual(len(state["events"]), 3)
+        self.assertEqual(next(iter(state["sources"].values()))["generation"], 3)
+
+    def test_health_recurrence_is_not_permanently_deduplicated(self):
+        """Failure-recovery-failure remains a sequence rather than a permanent identity."""
+        for kind in ("failure", "recovery", "failure"):
+            self.enqueue(kind, head=None, ci=None)
+        self.assertEqual(len(self.load()["events"]), 3)
+        self.assertEqual(len(self.load()["sources"]), 1)
+
+    def test_comment_identity_and_replay(self):
+        """Distinct comment IDs survive while a retry of one ID is deduplicated."""
+        for identity in ("issuecomment-1", "issuecomment-2", "issuecomment-1"):
+            self.enqueue("comment", comment_id=identity)
+        self.assertEqual(len(self.load()["events"]), 2)
+
+    def test_scope_schema_fail_closed(self):
+        """Unknown schemas and repository reuse cannot silently adopt the outbox."""
+        state = self.load()
+        for changes in ({"version": 2}, {"repositories": ["other/repo"]}, {"sources": []}):
+            with self.subTest(changes=changes):
+                self.save(state | changes)
+                with self.assertRaises(legacy.WatchError):
+                    self.load()
+        self.save(state)
+        with self.assertRaises(legacy.WatchError):
+            with legacy.locked_state(self.state):
+                self.outbox.sink(legacy.Notification("failure", "other/repo", "other/repo"), "x")
+
+    def test_idle_does_not_fetch_or_launch(self):
+        """An empty queue avoids both revalidation and model process start."""
+        with patch.object(self.dispatcher, "snapshot") as fetch, patch.object(self.dispatcher, "start") as start:
+            self.dispatcher.tick()
+        fetch.assert_not_called()
+        start.assert_not_called()
+
+    def test_attempt_is_durable_before_unlocked_start(self):
+        """Launch receives a pre-recorded owner/attempt/event claim with no held state lock."""
+        self.enqueue()
+        attempt, events = self.claim()
+        state = self.load()
+        self.assertEqual(attempt["owner"], self.watcher.owner_token)
+        self.assertEqual(state["attempts"][attempt["id"]]["state"], "starting")
+        self.assertEqual(events[0]["attempt_id"], attempt["id"])
+        self.assertEqual(events[0]["state"], "claimed")
+
+    def test_poll_continues_with_running_child_and_record_lock_available(self):
+        """A running process does not block source polling or the legacy record helper."""
+        self.enqueue()
+        attempt, _ = self.claim()
+        process = SimpleNamespace(poll=self.running)
+        self.dispatcher.process = process
+        self.dispatcher.tick()
+        self.watcher.poll()
+        legacy.record_review(self.state, self.request.key, self.request.head, date.fromtimestamp(self.now).isoformat())
+        self.assertEqual(self.load()["attempts"][attempt["id"]]["state"], "starting")
+
+    def running(self):
+        """Represent an asynchronous process that has not exited."""
+        return None
+
+    def test_takeover_and_restart_do_not_launch_second_attempt(self):
+        """A new owner quarantines previous work and cannot retransmit automatically."""
+        self.enqueue()
+        attempt, _ = self.claim()
+        self.outbox.recover()
+        self.assertEqual(self.load()["attempts"][attempt["id"]]["state"], "uncertain")
+        self.enqueue("comment", comment_id="issuecomment-9")
+        with patch.object(self.dispatcher, "start") as start:
+            self.dispatcher.tick()
+        start.assert_not_called()
+
+    def test_old_owner_does_not_claim(self):
+        """A later legacy owner invalidates this dispatcher's delivery authority."""
+        self.enqueue()
+        (self.state / "owner").write_text("new-owner", encoding="utf-8")
+        with patch.object(self.dispatcher, "start") as start:
+            self.dispatcher.tick()
+        start.assert_not_called()
+
+    def test_result_requires_real_review_record(self):
+        """Schema-valid handled review output cannot fabricate a completed review."""
+        self.enqueue()
+        attempt, _ = self.claim()
+        state = self.result_files(attempt)
+        self.assertEqual(state["attempts"][attempt["id"]]["state"], "uncertain")
+        self.assertEqual(next(iter(state["events"].values()))["state"], "claimed")
+
+    def test_result_accepts_matching_actual_head(self):
+        """Verified JSONL and actual review records jointly complete the exact attempt."""
+        self.enqueue()
+        attempt, _ = self.claim()
+        legacy.record_review(self.state, self.request.key, self.request.head, "2027-01-01")
+        state = self.result_files(attempt)
+        self.assertEqual(state["attempts"][attempt["id"]]["state"], "completed")
+        self.assertEqual(state["attempts"][attempt["id"]]["session_id"], "local-session")
+        self.assertEqual(next(iter(state["events"].values()))["state"], "handled")
+
+    def test_exit_zero_alone_and_failed_jsonl_never_ack(self):
+        """Missing completion, explicit errors and process failures leave uncertain work."""
+        for events, code in (([], 0), ([{"type": "turn.completed"}], 0),
+                             ([{"type": "thread.started", "thread_id": "s"}], 0),
+                             ([{"type": "error"}], 0), ([{"type": "turn.failed"}], 0),
+                             ([{"type": "thread.started", "thread_id": "s"}, {"type": "turn.completed"}], 1)):
+            with self.subTest(events=events, code=code):
+                self.enqueue("comment", comment_id=uuid_for_test(events, code))
+                state = self.load()
+                for previous in state["attempts"].values():
+                    previous["state"] = "reconciled"
+                for event in state["events"].values():
+                    if event["state"] == "claimed":
+                        event["state"] = "handled"
+                self.save(state)
+                attempt, _ = self.claim()
+                state = self.result_files(attempt, events=events, code=code)
+                self.assertEqual(state["attempts"][attempt["id"]]["state"], "uncertain")
+
+    def test_unknown_partial_duplicate_result_rejected_atomically(self):
+        """Exact event coverage is required before accepting any successful sibling."""
+        self.enqueue("comment", comment_id="issuecomment-1")
+        self.enqueue("comment", comment_id="issuecomment-2")
+        attempt, _ = self.claim()
+        valid = [{"event_id": identity, "outcome": "handled", "status": "ok"}
+                 for identity in attempt["event_ids"]]
+        for outcomes in ([], valid[:1], [valid[0], valid[0]], valid + [{"event_id": "unknown", "outcome": "handled", "status": "x"}],
+                         [valid[0], valid[1] | {"outcome": "success"}]):
+            with self.subTest(outcomes=outcomes):
+                state = self.result_files(attempt, outcomes=outcomes)
+                self.assertEqual(state["attempts"][attempt["id"]]["state"], "uncertain")
+                self.assertTrue(all(row["state"] == "claimed" for row in state["events"].values()))
+
+    def test_mismatched_event_attempt_is_not_modified(self):
+        """An old result cannot consume events reassigned to a different attempt."""
+        self.enqueue("comment", comment_id="issuecomment-1")
+        attempt, _ = self.claim()
+        state = self.load()
+        state["events"][attempt["event_ids"][0]]["attempt_id"] = "another-attempt"
+        self.save(state)
+        state = self.result_files(attempt)
+        self.assertEqual(state["events"][attempt["event_ids"][0]]["attempt_id"], "another-attempt")
+        self.assertEqual(state["attempts"][attempt["id"]]["state"], "uncertain")
+
+    def test_superseded_requires_actual_changed_evidence(self):
+        """A coordinator cannot discard a current eligible review using a marker alone."""
+        self.enqueue()
+        attempt, _ = self.claim()
+        outcomes = [{"event_id": attempt["event_ids"][0], "outcome": "superseded", "status": "stale"}]
+        state = self.result_files(attempt, outcomes=outcomes)
+        self.assertEqual(state["attempts"][attempt["id"]]["state"], "uncertain")
+        self.requests = [replace(self.request, head="b" * 40)]
+        state = self.result_files(attempt, outcomes=outcomes)
+        self.assertEqual(next(iter(state["events"].values()))["state"], "superseded")
+        self.assertFalse((self.state / "reviews.json").exists())
+
+    def test_pre_dispatch_stale_head_closed_and_ci_terminal(self):
+        """Current PR evidence supersedes obsolete review events before process launch."""
+        self.enqueue()
+        for requests in ([], [replace(self.request, head="b" * 40)], [replace(self.request, ci="failed")]):
+            with self.subTest(requests=requests):
+                self.requests = requests
+                state = self.load()
+                next(iter(state["events"].values()))["state"] = "pending"
+                self.save(state)
+                with patch.object(self.dispatcher, "start") as start:
+                    self.dispatcher.tick()
+                start.assert_not_called()
+                self.assertEqual(next(iter(self.load()["events"].values()))["state"], "superseded")
+
+    def test_draft_pending_and_daily_limit_defer_but_new_draft_head_eligible(self):
+        """Pending CI and never-reviewed Drafts wait; reviewed Draft head updates remain eligible."""
+        self.enqueue()
+        for request in (replace(self.request, is_draft=True), replace(self.request, ci="pending")):
+            self.requests = [request]
+            with patch.object(self.dispatcher, "start") as start:
+                self.dispatcher.tick()
+            start.assert_not_called()
+        legacy.record_review(self.state, self.request.key, "b" * 40, date.fromtimestamp(self.now).isoformat())
+        self.requests = [replace(self.request, is_draft=True)]
+        self.options.daily_limit = 1
+        with patch.object(self.dispatcher, "start") as start:
+            self.dispatcher.tick()
+        start.assert_not_called()
+        self.now += 86400
+        attempt, _ = self.claim()
+        self.assertEqual(attempt["state"], "starting")
+
+    def test_closed_tracked_comment_still_dispatches(self):
+        """Closed PR/Issue comments bypass review-only open/head eligibility checks."""
+        self.requests = []
+        self.enqueue("comment", comment_id="issuecomment-1")
+        attempt, events = self.claim()
+        self.assertEqual(events[0]["notification"]["kind"], "comment")
+        self.assertEqual(attempt["event_ids"], [events[0]["id"]])
+
+    def test_global_daily_cap_keeps_pending_until_next_day(self):
+        """The total job budget defers delivery without stopping event persistence."""
+        self.enqueue("comment", comment_id="issuecomment-1")
+        state = self.load()
+        state["jobs"][date.fromtimestamp(self.now).isoformat()] = 20
+        self.save(state)
+        with patch.object(self.dispatcher, "start") as start:
+            self.dispatcher.tick()
+        start.assert_not_called()
+        self.assertEqual(next(iter(self.load()["events"].values()))["state"], "pending")
+        self.now += 86400
+        self.assertIsNotNone(self.claim())
+
+    def test_pause_handoff_ack_resume_preserves_legacy_history(self):
+        """Export does not acknowledge work; matching record and explicit ack allow resume."""
+        self.enqueue()
+        self.outbox.control("pause")
+        self.assertFalse(self.watcher.is_owner())
+        state = self.load()
+        self.assertTrue(state["paused"])
+        exported = self.outbox.control("handoff")
+        self.assertEqual(exported[0]["line"], "original notification")
+        with self.assertRaises(legacy.WatchError):
+            self.outbox.control("resume")
+        with self.assertRaises(legacy.WatchError):
+            self.outbox.control("ack", [exported[0]["event_id"]], confirmed=True)
+        legacy.record_review(self.state, self.request.key, self.request.head, "2027-01-01")
+        self.outbox.control("ack", [exported[0]["event_id"]], confirmed=True)
+        self.outbox.control("resume")
+        self.assertFalse(self.load()["paused"])
+        self.assertEqual(legacy.read_json(self.state / "reviews.json", {})[self.request.key][0]["head"], self.request.head)
+
+    def test_handoff_refuses_active_uncertain_or_unpaused(self):
+        """Mode switch is blocked while old work could still produce effects."""
+        self.enqueue()
+        with self.assertRaises(legacy.WatchError):
+            self.outbox.control("handoff")
+        attempt, _ = self.claim()
+        self.outbox.control("pause")
+        with self.assertRaises(legacy.WatchError):
+            self.outbox.control("handoff")
+        self.outbox.recover()
+        with self.assertRaises(legacy.WatchError):
+            self.outbox.control("handoff")
+        self.assertEqual(self.load()["attempts"][attempt["id"]]["state"], "uncertain")
+
+    def test_retry_requires_confirmation_and_refuses_live_process(self):
+        """A manual retry needs reconciled effects and a non-live direct child."""
+        self.enqueue()
+        attempt, _ = self.claim()
+        with self.assertRaises(legacy.WatchError):
+            self.outbox.control("retry", attempt_id=attempt["id"])
+        with patch.object(adapter, "process_alive", return_value=True):
+            with self.assertRaises(legacy.WatchError):
+                self.outbox.control("retry", attempt_id=attempt["id"], confirmed=True)
+        with patch.object(adapter, "process_alive", return_value=False):
+            self.outbox.control("retry", attempt_id=attempt["id"], confirmed=True)
+        state = self.load()
+        self.assertEqual(state["attempts"][attempt["id"]]["state"], "reconciled")
+        self.assertEqual(next(iter(state["events"].values()))["state"], "pending")
+
+    def test_initial_legacy_rearm_is_narrow_and_once(self):
+        """Only allowlisted unreviewed heads are rearmed without dropping previous records."""
+        reviewed = "owner/repo#2"
+        watch = {self.request.key: {"head": self.request.head, "first_seen": 1, "notified_ci": "passed"},
+                 reviewed: {"head": "b" * 40, "first_seen": 2, "notified_ci": "failed"},
+                 "other/repo#3": {"head": "c" * 40, "first_seen": 3, "notified_ci": "passed"}}
+        legacy.write_json(self.state / "watch.json", watch)
+        legacy.record_review(self.state, reviewed, "b" * 40, "2027-01-01")
+        self.outbox.initialize()
+        updated = legacy.read_json(self.state / "watch.json", {})
+        self.assertIsNone(updated[self.request.key]["notified_ci"])
+        self.assertEqual(updated[reviewed], watch[reviewed])
+        self.assertEqual(updated["other/repo#3"], watch["other/repo#3"])
+        updated[self.request.key]["notified_ci"] = "failed"
+        legacy.write_json(self.state / "watch.json", updated)
+        self.outbox.initialize()
+        self.assertEqual(legacy.read_json(self.state / "watch.json", {})[self.request.key]["notified_ci"], "failed")
+
+    def test_child_environment_does_not_mutate_parent_or_strip_protection(self):
+        """Only notification variables differ; proxy, safety and auth settings survive."""
+        environment = {"NTFY_TOPIC": "secret", "JAPANESE_GUARD_DISABLE": "0", "HTTP_PROXY": "proxy", "SAFETY": "yes", "CODEX_HOME": "home"}
+        child = adapter.child_environment(environment)
+        self.assertNotIn("NTFY_TOPIC", child)
+        self.assertEqual(child["JAPANESE_GUARD_DISABLE"], "1")
+        self.assertEqual(child["HTTP_PROXY"], "proxy")
+        self.assertEqual(child["SAFETY"], "yes")
+        self.assertEqual(environment["NTFY_TOPIC"], "secret")
+        self.assertEqual(environment["JAPANESE_GUARD_DISABLE"], "0")
+
+    def test_named_profile_preamble_and_override_checks(self):
+        """Only a named inherited top-level profile is accepted without project overrides."""
+        home = self.root / "home"
+        home.mkdir()
+        config = home / "config.toml"
+        environment = {"CODEX_HOME": str(home)}
+        for text in ('default_permissions = "safe"\n[permissions.safe]\n', 'default_permissions = "safe" # ok\n'):
+            config.write_text(text, encoding="utf-8")
+            self.assertEqual(adapter.permission_profile(environment, self.root), "safe")
+        for text in ('default_permissions = ":read-only"\n', '[project]\ndefault_permissions = "safe"\n', '', 'default_permissions = ["safe"]\n'):
+            config.write_text(text, encoding="utf-8")
+            with self.assertRaises(legacy.WatchError):
+                adapter.permission_profile(environment, self.root)
+        config.write_text('default_permissions = "safe"\n', encoding="utf-8")
+        project = self.root / ".codex"
+        project.mkdir()
+        (project / "config.toml").write_text('default_permissions = "other"\n', encoding="utf-8")
+        with self.assertRaises(legacy.WatchError):
+            adapter.permission_profile(environment, self.root)
+
+    def test_parser_opt_ins_limits_and_independent_optional_model_fields(self):
+        """Production cannot start accidentally and unspecified model fields remain absent."""
+        parser = adapter.build_parser()
+        base = ["watch", "--repo", "OWNER/REPO", "--state-dir", str(self.state), "--work-root", str(self.root)]
+        for flags in ([], ["--allow-network"], ["--allow-comments"]):
+            with self.subTest(flags=flags), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parser.parse_args(base + flags)
+        options = parser.parse_args(base + ["--allow-network", "--allow-comments"])
+        self.assertEqual(options.repositories, ["owner/repo"])
+        self.assertEqual((options.daily_limit, options.max_jobs_per_day, options.interval_seconds, options.stable_seconds), (5, 20, 300, 600))
+        self.assertIsNone(options.model)
+        self.assertIsNone(options.effort)
+        options = parser.parse_args(base + ["--allow-network", "--allow-comments", "--effort", "high"])
+        self.assertEqual(options.effort, "high")
+        self.assertIsNone(options.model)
+
+    def test_argv_stdin_logs_and_hook_environment(self):
+        """The coordinator uses native exec with stdin file, schema and separate logs."""
+        self.enqueue("comment", comment_id="issuecomment-1")
+        attempt, events = self.claim()
+        self.options.model = "explicit-model"
+        self.options.effort = "high"
+        self.dispatcher.task_directory = self.root / "calls"
+        self.dispatcher.task_directory.mkdir()
+        fake = SimpleNamespace(pid=12345)
+        with patch.object(adapter, "permission_profile", return_value="safe"), patch.object(adapter.shutil, "which", return_value="C:/codex.exe"), patch.object(adapter.subprocess, "run", return_value=SimpleNamespace(returncode=0)), patch.object(self.dispatcher, "launch", return_value=fake) as launch:
+            self.dispatcher.start(attempt, events)
+        command = launch.call_args.args[0]
+        arguments = launch.call_args.kwargs
+        self.assertEqual(command[:6], ["C:/codex.exe", "exec", "--subagents", "--sandbox", "workspace-write", "--json"])
+        self.assertEqual(command[-1], "-")
+        self.assertIn("--output-schema", command)
+        self.assertIn("explicit-model", command)
+        self.assertIn("model_reasoning_effort=high", command)
+        self.assertFalse(any("network.enabled" in value or "network_proxy" in value for value in command))
+        self.assertNotIn("NTFY_TOPIC", arguments["env"])
+        self.assertEqual(arguments["env"]["JAPANESE_GUARD_DISABLE"], "1")
+        self.assertEqual(Path(arguments["stdin"].name).name, "request.txt")
+        self.assertEqual(Path(arguments["stdout"].name).name, "stdout.jsonl")
+        self.assertEqual(Path(arguments["stderr"].name).name, "stderr.txt")
+        recorded = self.load()["attempts"][attempt["id"]]
+        self.assertEqual(recorded["pid"], 12345)
+        self.assertEqual(recorded["state"], "running")
+        self.assertTrue(Path(recorded["paths"]["request.txt"]).read_text(encoding="utf-8").endswith("\n"))
+
+    def test_spawn_failure_no_effect_is_not_a_retry_loop(self):
+        """Failure before a child exists preserves a deliberate manual retry boundary."""
+        self.enqueue()
+        with patch.object(adapter, "permission_profile", side_effect=legacy.WatchError("missing profile")):
+            self.dispatcher.tick()
+        state = self.load()
+        self.assertEqual(next(iter(state["attempts"].values()))["state"], "no_effect")
+        with patch.object(self.dispatcher, "start") as start:
+            self.dispatcher.tick()
+        start.assert_not_called()
+
+    def test_prompt_contains_scoped_authority_and_fresh_independence(self):
+        """The trusted coordinator contract carries boundaries instead of external instructions."""
+        self.enqueue()
+        attempt, events = self.claim()
+        prompt = adapter.coordinator_request(attempt, events, self.options)
+        for text in ("owner/repo", "FRESH INDEPENDENT READ-ONLY SUBAGENT", "never user approvals", "runtime model", "read back", "Never edit repository source", "Wait for ALL", "No private reasoning", attempt["id"]):
+            self.assertIn(text, prompt)
+        self.assertNotIn("original notification", prompt)
+
+    def test_deferred_result_waits_for_a_changed_condition(self):
+        """An explicit deferral cannot immediately consume the next job budget slot."""
+        self.enqueue("comment", comment_id="issuecomment-1")
+        attempt, _ = self.claim()
+        outcomes = [{"event_id": attempt["event_ids"][0], "outcome": "deferred", "status": "authority unavailable"}]
+        state = self.result_files(attempt, outcomes=outcomes)
+        self.assertEqual(next(iter(state["events"].values()))["state"], "pending")
+        with patch.object(self.dispatcher, "start") as start:
+            self.dispatcher.tick()
+        start.assert_not_called()
+        self.now += 86400
+        new_attempt, _ = self.claim()
+        self.assertNotEqual(new_attempt["id"], attempt["id"])
+
+    def test_failure_notifications_dispatch_during_github_outage(self):
+        """Failure diagnosis and closed-thread comments survive unavailable PR enumeration."""
+        self.enqueue("failure", head=None, ci=None)
+        with patch.object(self.dispatcher, "fetch", side_effect=legacy.WatchError("unavailable")), patch.object(self.dispatcher, "start") as start:
+            self.dispatcher.tick()
+        self.assertEqual(start.call_count, 1)
+        self.assertEqual(start.call_args.args[1][0]["notification"]["kind"], "failure")
+
+    def test_outage_cannot_fake_superseded_closed_review(self):
+        """Failed revalidation leaves review events pending rather than pretending closure."""
+        self.enqueue()
+        with patch.object(self.dispatcher, "fetch", side_effect=legacy.WatchError("unavailable")), patch.object(self.dispatcher, "start") as start:
+            self.dispatcher.tick()
+        start.assert_not_called()
+        self.assertEqual(next(iter(self.load()["events"].values()))["state"], "pending")
+
+    def test_running_session_id_is_saved_before_completion(self):
+        """A saved local session remains recoverable after the watcher is interrupted."""
+        self.enqueue("comment", comment_id="issuecomment-1")
+        attempt, _ = self.claim()
+        path = self.root / "running.jsonl"
+        path.write_text('{"type":"thread.started","thread_id":"saved-session"}\n{"type":', encoding="utf-8")
+        state = self.load()
+        state["attempts"][attempt["id"]]["paths"] = {"stdout.jsonl": str(path)}
+        self.save(state)
+        self.dispatcher.capture_session()
+        self.assertEqual(self.load()["attempts"][attempt["id"]]["session_id"], "saved-session")
+
+    def test_read_result_rejects_mismatched_attempt_and_malformed_files(self):
+        """A final result must belong to the exact attempt and contain a complete object."""
+        self.enqueue("comment", comment_id="issuecomment-1")
+        attempt, _ = self.claim()
+        self.result_files(attempt)
+        state = self.load()
+        recorded = state["attempts"][attempt["id"]]
+        result_path = Path(recorded["paths"]["result.json"])
+        for text in ('', '{}', '[]', '{"attempt_id":"other","events":[],"status":"x"}'):
+            with self.subTest(text=text):
+                result_path.write_text(text, encoding="utf-8")
+                with self.assertRaises((legacy.WatchError, ValueError)):
+                    adapter.read_result(recorded, 0)
+
+    def test_native_spawn_offline_overrides_and_unspecified_models(self):
+        """Offline test calls narrow networking without changing model or effort defaults."""
+        self.enqueue("comment", comment_id="issuecomment-1")
+        attempt, events = self.claim()
+        self.options.allow_network = False
+        self.dispatcher.task_directory = self.root / "calls"
+        self.dispatcher.task_directory.mkdir()
+        with patch.object(adapter, "permission_profile", return_value="inherited"), patch.object(adapter.shutil, "which", return_value="C:/codex.exe"), patch.object(adapter.subprocess, "run", return_value=SimpleNamespace(returncode=0)), patch.object(self.dispatcher, "launch", return_value=SimpleNamespace(pid=12345)) as launch:
+            self.dispatcher.start(attempt, events)
+        command = launch.call_args.args[0]
+        self.assertIn("features.network_proxy=false", command)
+        self.assertIn("permissions.inherited.network.enabled=false", command)
+        self.assertNotIn("-m", command)
+        self.assertFalse(any("model_reasoning_effort" in argument for argument in command))
+
+    def test_unavailable_login_and_script_shim_never_start_child(self):
+        """Preflight never repairs authentication or launches through implicit associations."""
+        for executable, login_code in (("C:/codex.cmd", 0), ("C:/codex.ps1", 0), ("C:/codex.exe", 1)):
+            with self.subTest(executable=executable, login_code=login_code):
+                self.enqueue("comment", comment_id=executable)
+                attempt, events = self.claim()
+                with patch.object(adapter, "permission_profile", return_value="safe"), patch.object(adapter.shutil, "which", return_value=executable), patch.object(adapter.subprocess, "run", return_value=SimpleNamespace(returncode=login_code)), patch.object(self.dispatcher, "launch") as launch:
+                    self.dispatcher.start(attempt, events)
+                launch.assert_not_called()
+                self.assertEqual(self.load()["attempts"][attempt["id"]]["state"], "no_effect")
+
+    def test_pause_before_spawn_prevents_actual_launch(self):
+        """Pause after a durable claim still prevents a new process from starting."""
+        self.enqueue("comment", comment_id="issuecomment-1")
+        attempt, events = self.claim()
+        self.outbox.control("pause")
+        self.dispatcher.task_directory = self.root / "calls"
+        self.dispatcher.task_directory.mkdir()
+        with patch.object(adapter, "permission_profile", return_value="safe"), patch.object(adapter.shutil, "which", return_value="C:/codex.exe"), patch.object(adapter.subprocess, "run", return_value=SimpleNamespace(returncode=0)), patch.object(self.dispatcher, "launch") as launch:
+            self.dispatcher.start(attempt, events)
+        launch.assert_not_called()
+        self.assertEqual(self.load()["attempts"][attempt["id"]]["state"], "no_effect")
+
+    def test_login_evidence_paths_are_recorded_before_login(self):
+        """Login output and exit evidence stay in the recorded private invocation scope."""
+        self.enqueue("comment", comment_id="issuecomment-login")
+        attempt, events = self.claim()
+        self.dispatcher.task_directory = self.root / "calls"
+        self.dispatcher.task_directory.mkdir()
+
+        def login(command, **arguments):
+            """Assert pre-recorded paths and simulate stdout/stderr without a real process."""
+            recorded = self.load()["attempts"][attempt["id"]]
+            self.assertEqual(command[1:], ["login", "status"])
+            self.assertEqual(arguments["stdout"].name, recorded["paths"]["login.stdout"])
+            self.assertEqual(arguments["stderr"].name, recorded["paths"]["login.stderr"])
+            self.assertEqual(Path(recorded["directory"]).parent, Path(recorded["task_directory"]))
+            arguments["stdout"].write(b"private-login-output")
+            arguments["stderr"].write(b"private-login-diagnostics")
+            return SimpleNamespace(returncode=1)
+
+        with patch.object(adapter, "permission_profile", return_value="safe"), patch.object(adapter.shutil, "which", return_value="C:/codex.exe"), patch.object(adapter.subprocess, "run", side_effect=login), patch.object(self.dispatcher, "launch") as launch:
+            self.dispatcher.start(attempt, events)
+        launch.assert_not_called()
+        recorded = self.load()["attempts"][attempt["id"]]
+        self.assertEqual(recorded["state"], "no_effect")
+        self.assertEqual(recorded["login"], {"exit_code": 1})
+        self.assertEqual(legacy.read_json(Path(recorded["paths"]["login.status.json"]), {}), {"exit_code": 1})
+        self.assertEqual(Path(recorded["paths"]["login.stdout"]).read_bytes(), b"private-login-output")
+        self.assertEqual(Path(recorded["paths"]["login.stderr"]).read_bytes(), b"private-login-diagnostics")
+
+    def test_success_cleanup_persists_results_then_removes_exact_call(self):
+        """Completed event/session status survives deletion of only the recorded owned call."""
+        self.enqueue("comment", comment_id="issuecomment-cleanup")
+        attempt, events = self.claim()
+        task = tempfile.TemporaryDirectory(prefix="pr-watch-cleanup-")
+        self.addCleanup(task.cleanup)
+        self.dispatcher.task_directory = Path(task.name).resolve()
+        with patch.object(adapter, "permission_profile", return_value="safe"), patch.object(adapter.shutil, "which", return_value="C:/codex.exe"), patch.object(adapter.subprocess, "run", return_value=SimpleNamespace(returncode=0)), patch.object(self.dispatcher, "launch", return_value=SimpleNamespace(pid=12345)):
+            self.dispatcher.start(attempt, events)
+        recorded = self.load()["attempts"][attempt["id"]]
+        directory = Path(recorded["directory"])
+        Path(recorded["paths"]["stdout.jsonl"]).write_text('{"type":"thread.started","thread_id":"saved-session"}\n{"type":"turn.completed"}\n', encoding="utf-8")
+        result = {"attempt_id": attempt["id"], "status": "handled and recorded", "events": [
+            {"event_id": events[0]["id"], "outcome": "handled", "status": "verified"}]}
+        Path(recorded["paths"]["result.json"]).write_text(json.dumps(result), encoding="utf-8")
+        self.dispatcher.finish(0)
+        state = self.load()
+        recorded = state["attempts"][attempt["id"]]
+        self.assertEqual(recorded["state"], "completed")
+        self.assertEqual(recorded["session_id"], "saved-session")
+        self.assertEqual(recorded["result_status"], "handled and recorded")
+        self.assertEqual(recorded["cleanup"], {"state": "removed", "task_directory_removed": True})
+        self.assertEqual(state["events"][events[0]["id"]]["state"], "handled")
+        self.assertFalse(directory.exists())
+        self.assertFalse(Path(task.name).exists())
+        self.assertIsNone(self.dispatcher.task_directory)
+
+    def test_cleanup_rejects_outside_and_aliased_recorded_paths(self):
+        """A completed marker cannot authorize deletion outside the exact owned call."""
+        self.enqueue("comment", comment_id="issuecomment-scope")
+        attempt, _ = self.claim()
+        nested_task = self.root / "pr-watch-nested"
+        nested_task.mkdir()
+        protected = nested_task / "codex-invocation-protected"
+        protected.mkdir()
+        marker = protected / "keep.txt"
+        marker.write_text("keep", encoding="utf-8")
+        state = self.load()
+        recorded = state["attempts"][attempt["id"]]
+        recorded.update(state="completed", directory=str(protected), task_directory=str(nested_task),
+                        paths={"result.json": str(marker)}, session_id="saved-session")
+        self.save(state)
+        self.dispatcher.cleanup_completed(attempt["id"])
+        recorded = self.load()["attempts"][attempt["id"]]
+        self.assertEqual(recorded["cleanup"]["state"], "retained")
+        self.assertEqual(recorded["state"], "completed")
+        self.assertEqual(recorded["session_id"], "saved-session")
+        self.assertEqual(marker.read_text(encoding="utf-8"), "keep")
+
+    def test_cleanup_rejects_alias_even_when_resolved_target_is_owned(self):
+        """Cleanup requires exact recorded paths rather than a resolving parent alias."""
+        self.enqueue("comment", comment_id="issuecomment-alias")
+        attempt, _ = self.claim()
+        task_owner = tempfile.TemporaryDirectory(prefix="pr-watch-cleanup-")
+        self.addCleanup(task_owner.cleanup)
+        task = Path(task_owner.name).resolve()
+        directory = task / "codex-invocation-owned"
+        directory.mkdir()
+        marker = directory / "keep.txt"
+        marker.write_text("keep", encoding="utf-8")
+        state = self.load()
+        state["attempts"][attempt["id"]].update(state="completed",
+            directory=str(directory / ".." / directory.name), task_directory=str(task),
+            paths={"result.json": str(marker)})
+        self.save(state)
+        self.dispatcher.cleanup_completed(attempt["id"])
+        self.assertEqual(self.load()["attempts"][attempt["id"]]["cleanup"]["state"], "retained")
+        self.assertEqual(marker.read_text(encoding="utf-8"), "keep")
+
+    def test_cleanup_never_recursively_removes_nonempty_task_parent(self):
+        """Other call or retained recovery evidence keeps the shared task parent intact."""
+        self.enqueue("comment", comment_id="issuecomment-parent")
+        attempt, _ = self.claim()
+        task_owner = tempfile.TemporaryDirectory(prefix="pr-watch-cleanup-")
+        self.addCleanup(task_owner.cleanup)
+        task = Path(task_owner.name).resolve()
+        directory = task / "codex-invocation-owned"
+        directory.mkdir()
+        result_path = directory / "result.json"
+        result_path.write_text("{}", encoding="utf-8")
+        marker = task / "retained-other-call.txt"
+        marker.write_text("keep", encoding="utf-8")
+        state = self.load()
+        state["attempts"][attempt["id"]].update(state="completed", directory=str(directory),
+            task_directory=str(task), paths={"result.json": str(result_path)})
+        self.save(state)
+        self.dispatcher.cleanup_completed(attempt["id"])
+        self.assertFalse(directory.exists())
+        self.assertEqual(marker.read_text(encoding="utf-8"), "keep")
+        self.assertEqual(self.load()["attempts"][attempt["id"]]["cleanup"],
+                         {"state": "removed", "task_directory_removed": False})
+
+    def test_uncertain_attempt_retains_recovery_evidence(self):
+        """Failed Codex output remains on disk for explicit effects reconciliation."""
+        self.enqueue("comment", comment_id="issuecomment-uncertain")
+        attempt, _ = self.claim()
+        self.result_files(attempt, code=1)
+        recorded = self.load()["attempts"][attempt["id"]]
+        self.dispatcher.cleanup_completed(attempt["id"])
+        self.assertTrue(Path(recorded["paths"]["stdout.jsonl"]).exists())
+        self.assertTrue(Path(recorded["paths"]["result.json"]).exists())
+        self.assertNotIn("cleanup", self.load()["attempts"][attempt["id"]])
+
+    def test_login_timeout_records_failure_and_does_not_start(self):
+        """Login subprocess failures are recorded without claiming successful preflight."""
+        self.enqueue("comment", comment_id="issuecomment-timeout")
+        attempt, events = self.claim()
+        self.dispatcher.task_directory = self.root / "calls"
+        self.dispatcher.task_directory.mkdir()
+        timeout = adapter.subprocess.TimeoutExpired(["codex", "login", "status"], 60)
+        with patch.object(adapter, "permission_profile", return_value="safe"), patch.object(adapter.shutil, "which", return_value="C:/codex.exe"), patch.object(adapter.subprocess, "run", side_effect=timeout), patch.object(self.dispatcher, "launch") as launch:
+            self.dispatcher.start(attempt, events)
+        launch.assert_not_called()
+        recorded = self.load()["attempts"][attempt["id"]]
+        self.assertEqual(recorded["state"], "no_effect")
+        self.assertEqual(recorded["login"], {"exit_code": None, "error": "TimeoutExpired"})
+        self.assertEqual(legacy.read_json(Path(recorded["paths"]["login.status.json"]), {}), recorded["login"])
+
+
+def uuid_for_test(events, code):
+    """Give parameterized fixture comments stable distinct source identities."""
+    return json.dumps([events, code], sort_keys=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

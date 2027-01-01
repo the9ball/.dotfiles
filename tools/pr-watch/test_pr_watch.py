@@ -850,5 +850,114 @@ class CommandTests(unittest.TestCase):
             self.assertEqual(len(pr_watch.read_json(pr_watch.reviews_path(Path(temporary)), {})), 40)
 
 
+class NotificationSinkTests(unittest.TestCase):
+    """Keep durable notification handoff separate from legacy stdout delivery."""
+
+    def setUp(self):
+        """Create isolated records and controlled GitHub observations."""
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.state = Path(temporary.name) / "state"
+        self.rows = [pull_request()]
+        self.comment_rows = []
+        self.fetch_error = None
+        self.received = []
+
+    def fetch(self, _repository):
+        """Return the current PR fixture or its simulated transport error."""
+        if self.fetch_error is not None:
+            raise self.fetch_error
+        return self.rows
+
+    def capture(self, event, message):
+        """Accept a structured event for assertions without acquiring another lock."""
+        self.received.append((event, message))
+
+    def watcher(self, sink):
+        """Claim a watcher whose observations are immediately stable."""
+        return pr_watch.Watcher(
+            [REPOSITORY], self.state, 0, 5, self.fetch, lambda: START,
+            lambda repository, since, numbers: self.comment_rows,
+            notification_sink=sink)
+
+    def test_sink_runs_before_detected_state_is_committed(self):
+        """A durable sink accepts the review before the legacy notification advances."""
+        before = []
+
+        def persist(event, message):
+            """Record the accepted event and inspect the uncommitted observation."""
+            before.append(pr_watch.read_json(self.state / "watch.json", {}))
+            self.capture(event, message)
+
+        watcher = self.watcher(persist)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            watcher.poll()
+        self.assertEqual(before, [{}])
+        self.assertEqual(output.getvalue(), "")
+        event, message = self.received[0]
+        self.assertEqual((event.kind, event.repository, event.key),
+                         ("review", REPOSITORY, KEY))
+        self.assertEqual((event.head, event.ci), (NEW_HEAD, "passed"))
+        self.assertIn("要レビュー:", message)
+        self.assertEqual(pr_watch.read_json(watcher.watch_path, {})[KEY]["notified_ci"],
+                         "passed")
+
+    def test_failed_sink_leaves_review_retryable(self):
+        """A failed durable write must not consume the pending review observation."""
+        def reject(event, message):
+            """Represent an outbox write that did not complete."""
+            raise WatchError("controlled sink failure")
+
+        watcher = self.watcher(reject)
+        with self.assertRaises(WatchError):
+            watcher.poll()
+        self.assertEqual(pr_watch.read_json(watcher.watch_path, {}), {})
+        self.watcher(self.capture).poll()
+        self.assertEqual(len(self.received), 1)
+
+    def test_sink_keeps_comments_on_closed_followed_threads(self):
+        """An absent open PR does not suppress its tracked comment notification."""
+        self.rows = []
+        self.comment_rows = [comment(created=START - 120)]
+        pr_watch.record_review(self.state, KEY, OLD_HEAD, "2020-01-01")
+        self.watcher(self.capture).poll()
+        event, message = self.received[0]
+        self.assertEqual((event.kind, event.key, event.comment_id),
+                         ("comment", KEY, "issuecomment-1"))
+        self.assertEqual(event.created, pr_watch.github_time(START - 120))
+        self.assertEqual(event.url, self.comment_rows[0].url)
+        self.assertIn("新しいコメント:", message)
+
+    def test_sink_keeps_failure_and_recovery_events(self):
+        """The optional transport receives the same health transitions as stdout."""
+        watcher = self.watcher(self.capture)
+        self.fetch_error = WatchError("controlled fetch failure")
+        for _ in range(pr_watch.FAILURES_BEFORE_REPORT):
+            watcher.poll()
+        self.fetch_error = None
+        self.rows = []
+        watcher.poll()
+        self.assertEqual([event.kind for event, _ in self.received],
+                         ["failure", "recovery"])
+        self.assertTrue(all(event.repository == REPOSITORY for event, _ in self.received))
+
+    def test_sink_rejects_an_event_without_metadata(self):
+        """Missing metadata fails closed rather than disappearing into an outbox."""
+        watcher = self.watcher(self.capture)
+        with self.assertRaises(WatchError):
+            watcher.notify("message")
+        self.assertFalse(watcher.notified)
+        self.assertEqual(self.received, [])
+
+    def test_stdout_mode_still_accepts_an_original_notification_line(self):
+        """Legacy callers need no structured event or durable-delivery configuration."""
+        watcher = self.watcher(None)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            watcher.notify("message")
+        self.assertEqual(output.getvalue(), "message\n")
+
+
 if __name__ == "__main__":
     unittest.main()
