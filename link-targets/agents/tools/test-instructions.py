@@ -1468,6 +1468,41 @@ class InstructionTests(unittest.TestCase):
         standing = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/external-operation-authorization/tests/standing-authorization.md")
         for case in ("Candidate-only plan/result selector", "Verified plan/result selector grants no operation authority"):
             self.assertIn(f"| {case} |", standing)
+        # Current PR presentation is separate from durable evidence and authority.
+        common = VALIDATOR.read_source(root, "autonomous-agents/custom-instructions.md")
+        authorization = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/external-operation-authorization/SKILL.md")
+        github = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/github/SKILL.md")
+        for source, clause in (
+            (common, "旧合格や承認を現行 head の証拠にしない"),
+            (common, "作成時 AI 申告 footer は byte-for-byte で維持"),
+            (authorization, "replace the current-state presentation rather than appending history"),
+            (authorization, "Never use old PASS, acceptance or review_gate as current evidence."),
+            (authorization, "HOLD when preservation is impossible or uncertain."),
+            (authorization, "Do not expose private ledger details or alter existing reviewed comments, commits, or adoption records."),
+            (authorization, "Preserve an Agent App's creation-time AI declaration footer byte-for-byte"),
+            (authorization, "supplement it with a separate current declaration of later submitting-side participants, including delegates"),
+            (authorization, "If the full submitting side cannot be established, use ordinary evidence or HOLD."),
+            (authorization, "No retroactive bulk rewrite or new authority"),
+            (lifecycle, "replace the current-status presentation without reproducing prior-head results"),
+            (order, "Keep the current exact-head ready-check section, including an explicit not-established status when evidence is pending."),
+            (order, "not as a copied old ready check or prior CLEAR, CI or acceptance."),
+            (order, "Keep their current-head evidence and the designated actor's identity, delegation boundary and authorization ceiling"),
+            (orchestration, "Replace the current-state PR body rather than accumulating FIX history"),
+            (github, "No existing-body hash precondition applies to first creation."),
+            (github, "Immediately before each authorized update of an existing PR body"),
+            (github, "send the hash of that exact current body"),
+            (github, "a body hash precondition is not a joint atomic head/body CAS"),
+            (github, "do not blindly retry or switch routes"),
+            (transitions, "preserve prior-head evidence in historical records, replace the current body without old result sections, leave gate unset."),
+            (transitions, "Same-head refresh does not duplicate results; no prior-head acceptance or gate transfers."),
+            (transitions, "Preserve fixed anchor and both comparison identities as current composite evidence"),
+            (transitions, "pending evidence cannot establish ready."),
+            (standing, "HOLD when preservation is uncertain."),
+            (standing, "independent head check and body precondition are not a joint CAS."),
+            (standing, "retain other records and immutable creation footer, supplement later participants, no retroactive rewrite or new authority."),
+        ):
+            with self.subTest(clause=clause):
+                self.assertIn(clause, source)
         guide = VALIDATOR.read_source(root, "web-agents/chatgpt/guides/orchestrator.md")
         self.assertIn("The user's rejection requires full ordinary rereview", guide)
         self.assertIn("append corrections as new commits and record autosquash as `SKIPPED` with that reason, and recommend squash at merge, unless explicitly instructed otherwise.", order)
@@ -1605,7 +1640,7 @@ class InstructionTests(unittest.TestCase):
             self.assertIn(f"| {case} |", transitions)
         standing = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/external-operation-authorization/tests/standing-authorization.md")
         for name, text, digest in (
-            ("lifecycle Draft review flow", draft_flow.strip(), "ebcb264743a5f69c73cd61df2bbd910b4f77362c520e21ab7a1144220c56b447"),
+            ("lifecycle Draft review flow", draft_flow.strip(), "e67703a7a78d7002d54723f1f3f357848bd920c2e33391457c9e3720e5826881"),
             ("lifecycle Qualified independent review", lifecycle.split("\n### Qualified independent review\n", 1)[1].split("\n### ", 1)[0].strip(), "73c65b6e420a38f829493f3698f2af65e2ca28d142a6e857dbe0d421a0433c4a"),
             ("repository Draft review flow", repository.split("\n## Draft でのレビューからマージまでの流れ\n", 1)[1].split("\n## ", 1)[0].strip(), "5e098923c6f322b85b7db94d5c7e719fb9bf141e944df3a3ff7493aac961d2c3"),
             ("Draft review flow tabletop cases", "\n".join(line for line in transitions.splitlines() if line.startswith("| Draft review flow ")), "f1403a07e7f03f26a1e168b6fa07953a11cecf327f6e269ae07597ce0eef7fd0"),
