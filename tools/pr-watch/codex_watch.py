@@ -281,7 +281,13 @@ def permission_profile(environment, work_root):
     for candidate in candidates:
         if candidate.resolve() == (home / "config.toml").resolve():
             continue
-        if candidate.is_file() and re.search(r"(?m)^\s*default_permissions\s*=", candidate.read_text(encoding="utf-8")):
+        try:
+            candidate_configuration = tomllib.loads(candidate.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError) as error:
+            raise legacy.WatchError("Cannot read visible project or managed Codex configuration") from error
+        if "default_permissions" in candidate_configuration:
             raise legacy.WatchError("Visible project or managed default_permissions override")
     return match[1]
 
@@ -341,6 +347,8 @@ class Dispatcher:
         self.process = None
         self.attempt_id = None
         self.task_directory = None
+        self.revalidation_key = None
+        self.next_revalidation = 0
 
     def snapshot(self):
         """Read current open PR evidence outside the state lock, failing closed on errors."""
@@ -388,12 +396,22 @@ class Dispatcher:
             return
         with legacy.locked_state(self.outbox.directory):
             state = self.outbox.load()
+            now = self.clock()
+            today = date.fromtimestamp(now).isoformat()
+            pending = tuple(sorted(identity for identity, row in state["events"].items()
+                                   if row["state"] == "pending"))
             if (not self.watcher.is_owner() or state["paused"]
                     or any(row["state"] in ACTIVE for row in state["attempts"].values())
-                    or not any(row["state"] == "pending" for row in state["events"].values())):
+                    or not pending or state["jobs"].get(today, 0) >= self.options.max_jobs_per_day):
                 return
+            reconciled = tuple(sorted(identity for identity, row in state["attempts"].items()
+                                      if row["state"] == "reconciled"))
+            key = (today, pending, reconciled)
+            if key == self.revalidation_key and now < self.next_revalidation:
+                return
+            self.revalidation_key = key
+            self.next_revalidation = now + self.options.interval_seconds
         current = self.snapshot()
-        today = date.fromtimestamp(self.clock()).isoformat()
         with legacy.locked_state(self.outbox.directory):
             state = self.outbox.load()
             if (not self.watcher.is_owner() or state["paused"]

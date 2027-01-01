@@ -34,7 +34,7 @@ class AdapterTests(unittest.TestCase):
         self.options = SimpleNamespace(
             repositories=["owner/repo"], state_dir=self.state, work_root=self.root,
             codex="codex", allow_network=True, allow_comments=True,
-            model=None, effort=None, daily_limit=5, max_jobs_per_day=20)
+            model=None, effort=None, daily_limit=5, max_jobs_per_day=20, interval_seconds=300)
         self.dispatcher = adapter.Dispatcher(self.outbox, self.watcher, self.options,
                                              fetch=self.fetch, clock=self.clock)
 
@@ -274,6 +274,7 @@ class AdapterTests(unittest.TestCase):
         self.enqueue()
         for requests in ([], [replace(self.request, head="b" * 40)], [replace(self.request, ci="failed")]):
             with self.subTest(requests=requests):
+                self.now += self.options.interval_seconds
                 self.requests = requests
                 state = self.load()
                 next(iter(state["events"].values()))["state"] = "pending"
@@ -291,6 +292,7 @@ class AdapterTests(unittest.TestCase):
             with patch.object(self.dispatcher, "start") as start:
                 self.dispatcher.tick()
             start.assert_not_called()
+            self.now += self.options.interval_seconds
         legacy.record_review(self.state, self.request.key, "b" * 40, date.fromtimestamp(self.now).isoformat())
         self.requests = [replace(self.request, is_draft=True)]
         self.options.daily_limit = 1
@@ -1034,6 +1036,99 @@ class AdapterTests(unittest.TestCase):
             "--attempt-id", "attempt", "--handled-event-id", "first", "--handled-event-id", "second",
             "--confirm-prior-processes-ended-and-effects-reconciled"])
         self.assertEqual(options.handled_event_id, ["first", "second"])
+
+    def test_quoted_and_malformed_visible_permission_overrides_fail_closed(self):
+        """TOML key spelling and malformed configuration cannot bypass override rejection."""
+        home = self.root / "profile-home"
+        home.mkdir()
+        (home / "config.toml").write_text('default_permissions = "safe"\n', encoding="utf-8")
+        project = self.root / ".codex"
+        project.mkdir()
+        candidates = [project / "config.toml", home / "managed_config.toml", home / "requirements.toml"]
+        for candidate in candidates:
+            for text in ('"default_permissions" = "other"\n', "'default_permissions' = 'other'\n", 'broken = [\n'):
+                with self.subTest(candidate=candidate.name, text=text):
+                    candidate.write_text(text, encoding="utf-8")
+                    with self.assertRaises(legacy.WatchError):
+                        adapter.permission_profile({"CODEX_HOME": str(home)}, self.root)
+                    candidate.unlink()
+
+    def test_unreadable_visible_permission_override_fails_closed(self):
+        """An unreadable visible configuration cannot be silently ignored."""
+        home = self.root / "profile-home"
+        home.mkdir()
+        (home / "config.toml").write_text('default_permissions = "safe"\n', encoding="utf-8")
+        (home / "managed_config.toml").mkdir()
+        with self.assertRaises(legacy.WatchError):
+            adapter.permission_profile({"CODEX_HOME": str(home)}, self.root)
+
+    def test_daily_job_cap_avoids_snapshot_on_every_tick(self):
+        """A full daily job budget avoids GitHub revalidation entirely until the next day."""
+        self.enqueue()
+        state = self.load()
+        state["jobs"][date.fromtimestamp(self.now).isoformat()] = self.options.max_jobs_per_day
+        self.save(state)
+        with patch.object(self.dispatcher, "snapshot") as snapshot:
+            for _ in range(5):
+                self.dispatcher.tick()
+                self.now += self.options.interval_seconds
+        snapshot.assert_not_called()
+
+    def test_pending_ci_revalidation_is_bounded_by_poll_interval(self):
+        """An unchanged pending-CI queue makes one fresh read per configured interval."""
+        self.enqueue()
+        self.requests = [replace(self.request, ci="pending")]
+        with patch.object(self.dispatcher, "snapshot", wraps=self.dispatcher.snapshot) as snapshot, patch.object(self.dispatcher, "start") as start:
+            for _ in range(5):
+                self.dispatcher.tick()
+                self.now += 1
+            self.assertEqual(snapshot.call_count, 1)
+            self.now += self.options.interval_seconds
+            self.dispatcher.tick()
+            self.assertEqual(snapshot.call_count, 2)
+        start.assert_not_called()
+
+    def test_explicitly_deferred_queue_revalidation_is_interval_bounded(self):
+        """Coordinator-deferred work also avoids repeated unchanged GitHub reads."""
+        self.enqueue("comment", comment_id="issuecomment-deferred-poll")
+        attempt, events = self.claim()
+        self.result_files(attempt, outcomes=[{"event_id": events[0]["id"], "outcome": "deferred", "status": "waiting"}])
+        self.now += self.options.interval_seconds
+        with patch.object(self.dispatcher, "snapshot", wraps=self.dispatcher.snapshot) as snapshot, patch.object(self.dispatcher, "start") as start:
+            for _ in range(5):
+                self.dispatcher.tick()
+                self.now += 1
+            self.assertEqual(snapshot.call_count, 1)
+            self.now += self.options.interval_seconds
+            self.dispatcher.tick()
+            self.assertEqual(snapshot.call_count, 2)
+        start.assert_not_called()
+
+    def test_active_process_collection_is_never_throttled(self):
+        """Process completion is checked every tick even when queue revalidation is delayed."""
+        self.dispatcher.revalidation_key = "blocked"
+        self.dispatcher.next_revalidation = self.now + self.options.interval_seconds
+        with patch.object(self.dispatcher, "capture_session"), patch.object(self.dispatcher, "finish") as finish:
+            process = unittest.mock.Mock()
+            process.poll.side_effect = [None, None, None, None, 0]
+            self.dispatcher.process = process
+            for _ in range(5):
+                self.dispatcher.tick()
+            self.assertEqual(process.poll.call_count, 5)
+            finish.assert_called_once_with(0)
+
+    def test_new_event_bypasses_deferral_delay_with_fresh_dispatch_snapshot(self):
+        """A new queued comment wakes delivery and receives a new immediate PR snapshot."""
+        self.enqueue()
+        self.requests = [replace(self.request, ci="pending")]
+        with patch.object(self.dispatcher, "snapshot", wraps=self.dispatcher.snapshot) as snapshot, patch.object(self.dispatcher, "start") as start:
+            self.dispatcher.tick()
+            self.assertEqual(snapshot.call_count, 1)
+            self.enqueue("comment", comment_id="issuecomment-wakeup")
+            self.dispatcher.tick()
+            self.assertEqual(snapshot.call_count, 2)
+        self.assertEqual(start.call_count, 1)
+        self.assertEqual([row["notification"]["kind"] for row in start.call_args.args[1]], ["comment"])
 
 
 def uuid_for_test(events, code):
