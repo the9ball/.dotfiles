@@ -1635,6 +1635,43 @@ def post_comment(api: GhApi, number: int, body: str) -> None:
     api.request("POST", f"repos/{api.repo}/issues/{number}/comments", {"body": body})
 
 
+# Login of the workflow's GITHUB_TOKEN, which posts every gate comment.
+AUTOMATION_COMMENT_LOGIN = "github-actions[bot]"
+
+
+def has_automation_comment(comments, marker: str, head_sha: str) -> bool:
+    """Return whether the gate already posted the record ``marker`` for ``head_sha``.
+
+    Gate comments are written with the workflow's GITHUB_TOKEN, so they
+    are authored by ``AUTOMATION_COMMENT_LOGIN`` (type Bot), their first
+    line is exactly their marker, and they carry the head on its own
+    metadata line, ``- head:`` followed by the backquoted SHA. A comment counts as an existing record only
+    when all three hold, so a comment by anyone else that quotes the
+    marker and head does not suppress the notification. The
+    review/question jobs post Claude's replies with the same token, which
+    is why the marker must be the whole first line and the head must sit
+    on that metadata line rather than merely appear in the text.
+
+    Args:
+        comments: Issue or PR comment objects as returned by the REST API.
+        marker: The exact first line of the gate record to look for.
+        head_sha: The full head SHA the record must name.
+
+    Returns:
+        True when a matching workflow-authored record exists.
+    """
+    head_line = f"- head: `{head_sha}`"
+    for comment in comments:
+        user = comment.get("user") or {}
+        if (user.get("login") != AUTOMATION_COMMENT_LOGIN
+                or user.get("type") != "Bot"):
+            continue
+        lines = (comment.get("body") or "").splitlines()
+        if lines and lines[0] == marker and head_line in lines[1:]:
+            return True
+    return False
+
+
 def ci_run_title(pr_number, head_sha):
     return f"CI dispatch PR #{pr_number} head {head_sha}"
 
@@ -1658,8 +1695,7 @@ def post_postflight_done(api, packet, trigger_number, pr_number, pr_url,
         f"- CI: {ci_state} `ci.yaml` dispatched from master for the exact PR/head above\n\n{report}"
     )
     comments = api.get_list(f"repos/{api.repo}/issues/{pr_number}/comments")
-    if not any(marker in (c.get("body") or "") and head_sha in (c.get("body") or "")
-               for c in comments):
+    if not has_automation_comment(comments, marker, head_sha):
         post_comment(api, pr_number, body)
     if (packet["mode"] == "implement"
             or (packet["mode"] == "publish"
@@ -1667,8 +1703,7 @@ def post_postflight_done(api, packet, trigger_number, pr_number, pr_url,
             and trigger_number != pr_number:
         issue_comments = api.get_list(
             f"repos/{api.repo}/issues/{trigger_number}/comments")
-        if not any(marker in (c.get("body") or "") and head_sha in (c.get("body") or "")
-                   for c in issue_comments):
+        if not has_automation_comment(issue_comments, marker, head_sha):
             post_comment(api, trigger_number,
                 f"{marker}\n\n- PR: {pr_url}\n- head: `{head_sha}`\n"
                 "- Canonical DONE record: the PR comment with this marker/head.\n"
@@ -2724,6 +2759,19 @@ def set_ready(api, pr_number, ready: bool):
 
 
 def command_ready_gate(_args) -> None:
+    """Run the ready packet: validate the PR, mark it Ready, and record DONE.
+
+    Reads the packet from the triggering comment, checks the exact head,
+    CI proofs, changed paths, PR body and review evidence, marks a Draft
+    PR ready, and re-validates it. When validation fails for a PR that was
+    Ready when the gate started, or the check after the transition fails,
+    it tries to return the PR to Draft and, if that fails, tries to post a
+    WARNING comment. Posts the ready-gate DONE comment on the PR unless
+    the gate already recorded one for the same expected head.
+
+    Raises:
+        GateError: When any validation fails or the PR state races.
+    """
     packet, trigger_number, trigger_is_pr = packet_from_env()
     if packet["mode"] != "ready":
         fail("ready gate requires ready mode")
@@ -2796,7 +2844,7 @@ def command_ready_gate(_args) -> None:
         f"request `{packet['request_id']}` ready gate: DONE"
     )
     comments = api.get_list(f"repos/{api.repo}/issues/{trigger_number}/comments")
-    if not any(marker in (c.get("body") or "") for c in comments):
+    if not has_automation_comment(comments, marker, packet["expected_head"]):
         post_comment(api, trigger_number,
             f"{marker}\n\n- head: `{packet['expected_head']}`\n"
             "- Verified exact head, both CI proofs (head-attached ci-required "

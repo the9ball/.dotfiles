@@ -837,6 +837,198 @@ class HoldFix2Tests(unittest.TestCase):
         ])
         self.assertIn("Canonical DONE record", posted[1][1])
 
+    def _done_marker(self, packet, stage):
+        """Return the DONE marker line the gate posts for ``packet`` at ``stage``."""
+        return (f"Claude delegation `{packet['delegation_id']}` "
+                f"request `{packet['request_id']}` {stage}: DONE")
+
+    def test_postflight_done_ignores_marker_quoted_by_other_authors(self):
+        """Postflight still notifies when the marker is only quoted.
+
+        Only the workflow's own comments count as an existing DONE record;
+        a quoted marker and head from anyone else, or a workflow comment
+        that only mentions them, must not suppress the PR or Issue notice.
+        """
+        packet = delegation.parse_packet(packet_body())
+        quoted = f"{self._done_marker(packet, 'postflight')}\n- head: `{HEAD}`"
+        for user in ({"login": "the9ball", "type": "User"},
+                     {"login": "someone[bot]", "type": "Bot"},
+                     {"login": "github-actions[bot]", "type": "User"},
+                     {}):
+            with self.subTest(user=user):
+                api = FakeApi()
+                posted = []
+                api.get_list = lambda endpoint, key=None, user=user: [
+                    {"user": user, "body": quoted}]
+                api.request = lambda method, endpoint, payload: posted.append(
+                    endpoint) or {}
+                delegation.post_postflight_done(
+                    api, packet, 488, 500, "https://example.invalid/pull/500",
+                    HEAD, "dispatched", "summary: ok")
+                self.assertEqual(posted, [
+                    "repos/the9ball/.dotfiles/issues/500/comments",
+                    "repos/the9ball/.dotfiles/issues/488/comments",
+                ])
+        # The workflow token also posts Claude's review/question replies,
+        # so a workflow comment that only quotes the marker is not a record.
+        bot = {"login": "github-actions[bot]", "type": "Bot"}
+        marker = self._done_marker(packet, 'postflight')
+        for body in (f"> {quoted}", f"Earlier notice:\n{quoted}",
+                     # Same bot, marker with a suffix on its first line.
+                     f"{marker} is not reached yet\n- head: `{HEAD}`",
+                     # Same bot and marker, head only in the report text.
+                     f"{marker}\n- head: `{'d' * 40}`\n\nsee {HEAD}",
+                     f"{marker}\n\nhead: {HEAD}"):
+            with self.subTest(body=body):
+                api = FakeApi()
+                posted = []
+                api.get_list = lambda endpoint, key=None, body=body: [
+                    {"user": bot, "body": body}]
+                api.request = lambda method, endpoint, payload: posted.append(
+                    endpoint) or {}
+                delegation.post_postflight_done(
+                    api, packet, 488, 500, "https://example.invalid/pull/500",
+                    HEAD, "dispatched", "summary: ok")
+                self.assertEqual(posted, [
+                    "repos/the9ball/.dotfiles/issues/500/comments",
+                    "repos/the9ball/.dotfiles/issues/488/comments",
+                ])
+
+    def test_postflight_done_skips_existing_workflow_record(self):
+        """Postflight skips a head it already recorded and posts for a new head."""
+        packet = delegation.parse_packet(packet_body())
+        api = FakeApi()
+        posted = []
+        record = {"user": {"login": "github-actions[bot]", "type": "Bot"},
+                  "body": f"{self._done_marker(packet, 'postflight')}\n"
+                          f"- head: `{HEAD}`"}
+        api.get_list = lambda endpoint, key=None: [record]
+        api.request = lambda method, endpoint, payload: posted.append(
+            endpoint) or {}
+        delegation.post_postflight_done(
+            api, packet, 488, 500, "https://example.invalid/pull/500",
+            HEAD, "dispatched", "summary: ok")
+        self.assertEqual(posted, [])
+        record["body"] = record["body"].replace("\n", "\r\n")
+        delegation.post_postflight_done(
+            api, packet, 488, 500, "https://example.invalid/pull/500",
+            HEAD, "dispatched", "summary: ok")
+        self.assertEqual(posted, [])
+        # The workflow's record for another head is not a duplicate.
+        record["body"] = (f"{self._done_marker(packet, 'postflight')}\n"
+                          f"- head: `{'d' * 40}`")
+        delegation.post_postflight_done(
+            api, packet, 488, 500, "https://example.invalid/pull/500",
+            HEAD, "dispatched", "summary: ok")
+        self.assertEqual(posted, [
+            "repos/the9ball/.dotfiles/issues/500/comments",
+            "repos/the9ball/.dotfiles/issues/488/comments",
+        ])
+
+    def test_postflight_done_checks_issue_record_separately(self):
+        """The PR record does not stand in for the Issue notice.
+
+        Each target is checked against its own comments.
+        """
+        packet = delegation.parse_packet(packet_body())
+        record = {"user": {"login": "github-actions[bot]", "type": "Bot"},
+                  "body": f"{self._done_marker(packet, 'postflight')}\n"
+                          f"- head: `{HEAD}`"}
+        api = FakeApi()
+        posted = []
+        api.get_list = lambda endpoint, key=None: (
+            [record] if "/issues/500/" in endpoint else [])
+        api.request = lambda method, endpoint, payload: posted.append(
+            endpoint) or {}
+        delegation.post_postflight_done(
+            api, packet, 488, 500, "https://example.invalid/pull/500",
+            HEAD, "dispatched", "summary: ok")
+        self.assertEqual(posted, ["repos/the9ball/.dotfiles/issues/488/comments"])
+
+    def test_postflight_done_recognizes_its_own_posted_records(self):
+        """A rerun finds the PR and Issue records postflight itself posted."""
+        packet = delegation.parse_packet(packet_body())
+        bot = {"login": "github-actions[bot]", "type": "Bot"}
+        stored = {}
+        api = FakeApi()
+        api.get_list = lambda endpoint, key=None: list(stored.get(endpoint, []))
+        api.request = lambda method, endpoint, payload: stored.setdefault(
+            endpoint, []).append({"user": bot, "body": payload["body"]}) or {}
+        for _ in range(2):
+            delegation.post_postflight_done(
+                api, packet, 488, 500, "https://example.invalid/pull/500",
+                HEAD, "dispatched", "summary: ok")
+        self.assertEqual(sorted((k, len(v)) for k, v in stored.items()), [
+            ("repos/the9ball/.dotfiles/issues/488/comments", 1),
+            ("repos/the9ball/.dotfiles/issues/500/comments", 1),
+        ])
+
+    def test_ready_done_recognizes_its_own_posted_record(self):
+        """A rerun of the Ready gate finds its own record and posts nothing more."""
+        bot = {"login": "github-actions[bot]", "type": "Bot"}
+        stored = []
+        for _ in range(2):
+            api = FakeApi(); api.branch_exists = True
+            api.pr = dict(api.pr); api.pr["draft"] = False
+            api.get_list = lambda endpoint, key=None: list(stored)
+            api.request = lambda method, endpoint, payload: stored.append(
+                {"user": bot, "body": payload["body"], "endpoint": endpoint}) or {}
+            env = {"COMMENT_BODY": packet_body("ready"), "TRIGGER_NUMBER": "500",
+                   "TRIGGER_IS_PR": "true", "GITHUB_REPOSITORY": api.repo}
+            with mock.patch.dict(os.environ, env), mock.patch.object(
+                    delegation, "GhApi", return_value=api), mock.patch.object(
+                    delegation, "validate_ready",
+                    side_effect=lambda *_args: dict(api.pr)), mock.patch.object(
+                    delegation, "set_ready"), mock.patch.object(
+                    delegation, "write_outputs"):
+                delegation.command_ready_gate(None)
+        self.assertEqual([item["endpoint"] for item in stored],
+                         ["repos/the9ball/.dotfiles/issues/500/comments"])
+
+    def _run_ready_gate_with_comments(self, comments):
+        """Run the Ready gate against ``comments`` and return the endpoints it posted to."""
+        api = FakeApi(); api.branch_exists = True
+        api.pr = dict(api.pr); api.pr["draft"] = False
+        posted = []
+        api.get_list = lambda endpoint, key=None: list(comments)
+        api.request = lambda method, endpoint, payload: posted.append(
+            endpoint) or {}
+        env = {"COMMENT_BODY": packet_body("ready"), "TRIGGER_NUMBER": "500",
+               "TRIGGER_IS_PR": "true", "GITHUB_REPOSITORY": api.repo}
+        with mock.patch.dict(os.environ, env), mock.patch.object(
+                delegation, "GhApi", return_value=api), mock.patch.object(
+                delegation, "validate_ready",
+                side_effect=lambda *_args: dict(api.pr)), mock.patch.object(
+                delegation, "set_ready"), mock.patch.object(
+                delegation, "write_outputs"):
+            delegation.command_ready_gate(None)
+        return posted
+
+    def test_ready_done_ignores_marker_quoted_by_other_authors(self):
+        """The Ready gate counts only its own record for the expected head."""
+        packet = delegation.parse_packet(packet_body("ready"))
+        marker = self._done_marker(packet, "ready gate")
+        posted = self._run_ready_gate_with_comments([
+            {"user": {"login": "the9ball", "type": "User"}, "body": marker}])
+        self.assertEqual(posted, ["repos/the9ball/.dotfiles/issues/500/comments"])
+        posted = self._run_ready_gate_with_comments([
+            {"user": {"login": "github-actions[bot]", "type": "Bot"},
+             "body": f"> {marker}"}])
+        self.assertEqual(posted, ["repos/the9ball/.dotfiles/issues/500/comments"])
+        bot = {"login": "github-actions[bot]", "type": "Bot"}
+        head = packet["expected_head"]
+        for body in (marker, f"{marker} (not)\n- head: `{head}`",
+                     f"{marker}\n- head: `{'d' * 40}`",
+                     f"{marker}\n\nmentions {head}"):
+            with self.subTest(body=body):
+                posted = self._run_ready_gate_with_comments([
+                    {"user": bot, "body": body}])
+                self.assertEqual(
+                    posted, ["repos/the9ball/.dotfiles/issues/500/comments"])
+        posted = self._run_ready_gate_with_comments([
+            {"user": bot, "body": f"{marker}\n\n- head: `{head}`\n- more"}])
+        self.assertEqual(posted, [])
+
 
 
 class HoldFix3Tests(unittest.TestCase):
@@ -1740,6 +1932,7 @@ class WorkflowPinTests(unittest.TestCase):
             self.assertIn(marker, runbook)
 
     def test_dispatch_is_fixed_and_base_is_derived(self):
+        """The script, workflow and runbook keep the pinned dispatch and wording."""
         script = (ROOT / "scripts/claude-delegation.py").read_text(encoding="utf-8")
         self.assertIn('"gh", "workflow", "run", "ci.yaml"', script)
         self.assertIn('"--ref", "master"', script)
@@ -1755,7 +1948,9 @@ class WorkflowPinTests(unittest.TestCase):
         runbook = (ROOT / "docs/claude-delegation-runbook.md").read_text(encoding="utf-8")
         for marker in ("review_attestation", "stage1-result", "mutation-result",
                        "canonical postflight DONE", "Artifact expiry",
-                       "DONE/HOLD", "master SHA, not the PR head",
+                       "STAGED for an implement or fix-review run",
+                       "its first line is exactly the DONE marker",
+                       "master SHA, not the PR head",
                        "second resolution", "high-confidence patterns only",
                        "Lifecycle-stable fields", "1,000,000 bytes",
                        "at most 5 pages", "delete or",
