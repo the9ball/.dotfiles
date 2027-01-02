@@ -1,0 +1,87 @@
+diff --git a/autonomous-agents/custom-instructions.md b/autonomous-agents/custom-instructions.md
+index 3f2a1c9..8b7e5d2 100644
+--- a/autonomous-agents/custom-instructions.md
++++ b/autonomous-agents/custom-instructions.md
+@@ -412,18 +412,24 @@
+ ## レビューと Ready 化
+ 
+ - レビューは別系統モデルの独立レビューを同一 head で受ける。
+-- ready check の結果は PR コメントに記録する。
++- ready check の結果は PR 本文に記録する。コメントは依頼と結果の
++  通知に使い、現行 head の判定材料は本文を正とする。
++- ready check 欄の更新は PR の作成エージェントが行う。Ready 化の
++  たびに、レビュー欄・head・CI を現行 head に合わせて置き換える。
+ - Ready は最終ゲート通過でもマージ認可でもない。
+ 
+ ### ready check に含めるもの
+ 
+ 1. 対象 head (短縮形でよい) と base
+ 2. 各レビュー席の結論とコメントへのリンク
+-3. CI の必須ジョブの結果
++3. CI の必須ジョブの結果 (失敗がある場合はジョブ名を明記する)
+ 4. 未検証事項と、それを許容する前提
++5. Ready 化の直前に、最新のレビューコメントを再確認したこと
+ 
+-本文に修正履歴を載せない。本文は現行状態だけに置き換え更新し、
+-旧 head 向けのセクションは追記しない。履歴はコミット・コメント・
+-タイムラインが正本である。
++本文に修正履歴を載せない。本文は現行状態だけに置き換え更新し、
++旧 head 向けのセクションは追記しない。履歴はコミット・コメント・
++タイムラインが正本である。この置き換え更新も作成エージェントが
++行い、レビュー側は現行 head 分だけを読む。
+ 
+ ## 先送りレビュー
+ 
+diff --git a/tests/test-instructions.py b/tests/test-instructions.py
+index 77aa10c..c41d9e0 100644
+--- a/tests/test-instructions.py
++++ b/tests/test-instructions.py
+@@ -58,9 +58,12 @@ class TestReviewSection:
+     def test_ready_check_recorded_in_pr_body(self):
+         text = load_section("レビューと Ready 化")
+-        assert "ready check の結果は PR コメントに記録する" in text
++        assert "ready check の結果は PR 本文に記録する" in text
+ 
+     def test_ready_check_updated_by_author_agent(self):
+         text = load_section("レビューと Ready 化")
+-        assert "更新主体" not in text  # 旧文言の pin (主体は規定しない)
++        assert "ready check 欄の更新は PR の作成エージェントが行う" in text
++
++    def test_ready_check_rechecked_before_ready(self):
++        text = load_section("レビューと Ready 化")
++        assert "最新のレビューコメントを再確認したこと" in text
+ 
+     def test_ready_is_not_merge_authorization(self):
+         text = load_section("レビューと Ready 化")
+         assert "Ready は最終ゲート通過でもマージ認可でもない" in text
+ 
+@@ -91,7 +94,7 @@ class TestReviewSection:
+     def test_pr_body_has_no_history(self):
+         text = load_section("レビューと Ready 化")
+-        assert "本文に修正履歴を載せない" in text
++        assert "本文は現行状態だけに置き換え更新し" in text
+ 
+diff --git a/skills/github_pr_review/SKILL.md b/skills/github_pr_review/SKILL.md
+index 0b1c2aa..5e6f7b1 100644
+--- a/skills/github_pr_review/SKILL.md
++++ b/skills/github_pr_review/SKILL.md
+@@ -33,8 +33,8 @@
+ ## Ready 化の手順
+ 
+ 1. 現行 head のレビュー結論が全席そろっているか確認する
+-2. ready check を PR コメントに投稿する
+-3. Draft を解除する
++2. ready check を PR 本文へ記録する (作成エージェントが更新する)
++3. 最新のレビューコメントを再確認してから Draft を解除する
+ 
+ ## レビューを受ける側の注意
+ 
+diff --git a/autonomous-agents/AGENTS.local.md b/autonomous-agents/AGENTS.local.md
+index 19d0e77..2aa41c3 100644
+--- a/autonomous-agents/AGENTS.local.md
++++ b/autonomous-agents/AGENTS.local.md
+@@ -12,6 +12,6 @@
+ - push 前チェックは隔離 Linux 代替手順を使う
+ - CI の確認は現行 head に対して行う
+-- ready check はコメントと本文の両方に残す
++- ready check は PR 本文に残す (コメントは通知用)
