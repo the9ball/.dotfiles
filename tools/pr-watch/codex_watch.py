@@ -2,7 +2,7 @@
 
 import argparse
 from dataclasses import asdict
-from datetime import date
+from datetime import UTC, date, datetime
 import json
 import hashlib
 import os
@@ -36,10 +36,11 @@ RESULT_SCHEMA = {
 class Outbox:
     """Maintain a versioned atomic journal; sink is called with the legacy lock held."""
 
-    def __init__(self, directory, repositories, clock=time.time):
+    def __init__(self, directory, repositories, clock=time.time, *, create_state=True):
         """Bind local state and the exact repository allowlist without claiming delivery."""
         self.directory = Path(directory)
-        self.directory.mkdir(parents=True, exist_ok=True)
+        if create_state:
+            self.directory.mkdir(parents=True, exist_ok=True)
         self.path = self.directory / "codex-outbox.json"
         self.repositories = sorted(set(repositories))
         self.clock = clock
@@ -131,9 +132,21 @@ class Outbox:
                     attempt["state"] = "uncertain"
             self.save(state)
 
+    def reconcile_health(self, repository, label, failures):
+        """Repair a health enqueue-before-counter crash using the latest durable source state."""
+        source = self.load()["sources"].get(f"health:{repository}:{label}", {})
+        kind = source.get("observation", {}).get("kind")
+        if kind == "failure":
+            failures[label] = max(failures.get(label, 0), legacy.FAILURES_BEFORE_REPORT)
+        elif kind == "recovery" and failures.get(label, 0) >= legacy.FAILURES_BEFORE_REPORT:
+            failures.pop(label)
+
     def control(self, command, event_ids=(), attempt_id=None, confirmed=False,
-                *, superseded=False, fetch=legacy.fetch_pull_requests, handled_event_ids=()):
+                *, superseded=False, fetch=legacy.fetch_pull_requests, handled_event_ids=(),
+                approve_usage_limit_retry=False):
         """Control durable work, fetching stale-handoff evidence outside the state lock."""
+        if command == "status":
+            return self.load()
         checked_events = {}
         current = {}
         if superseded:
@@ -171,6 +184,13 @@ class Outbox:
                     raise legacy.WatchError("Unknown or completed attempt")
                 if not confirmed or process_alive(attempt.get("pid")):
                     raise legacy.WatchError("Confirm prior process tree ended and reconcile effects")
+                if attempt.get("failure_kind") == "usage_limit":
+                    reset_at = attempt.get("reset_at", "unknown")
+                    if reset_at != "unknown":
+                        if self.clock() < datetime.fromisoformat(reset_at).timestamp():
+                            raise legacy.WatchError("Usage limit reset has not arrived")
+                    elif not approve_usage_limit_retry:
+                        raise legacy.WatchError("Unknown usage reset requires separate explicit retry approval")
                 handled = set(handled_event_ids)
                 if (len(handled) != len(handled_event_ids)
                         or not handled <= set(attempt["event_ids"])):
@@ -355,12 +375,24 @@ class Dispatcher:
         self.next_revalidation = 0
 
     def snapshot(self):
-        """Read current open PR evidence outside the state lock, failing closed on errors."""
-        try:
-            return {request.key: request for repository in self.outbox.repositories
-                    for request in self.fetch(repository)}
-        except legacy.WatchError:
-            return None
+        """Fetch each repository independently and persist bounded success/failure timestamps."""
+        current, observations = {}, {}
+        for repository in self.outbox.repositories:
+            checked_at = self.clock()
+            try:
+                current.update({request.key: request for request in self.fetch(repository)})
+                observations[repository] = {"checked_at": checked_at, "last_success_at": checked_at,
+                                            "status": "ok"}
+            except legacy.WatchError:
+                current[repository] = None
+                observations[repository] = {"checked_at": checked_at, "status": "failed"}
+        with legacy.locked_state(self.outbox.directory):
+            state = self.outbox.load()
+            previous = state.get("fetch_health", {})
+            state["fetch_health"] = {repository: previous.get(repository, {}) | observations[repository]
+                                     for repository in self.outbox.repositories}
+            self.outbox.save(state)
+        return current
 
     def equivalent_successor(self, event, state):
         """Find only a newer live equivalent review through the source journal's latest pointer."""
@@ -385,7 +417,8 @@ class Dispatcher:
             return "pending"
         if self.equivalent_successor(event, state) is not None:
             return "superseded"
-        if current is None:
+        if current is None or (notification["repository"] in current
+                               and current[notification["repository"]] is None):
             return "deferred"
         request = current.get(notification["key"])
         entries = reviews.get(notification["key"], [])
@@ -402,7 +435,7 @@ class Dispatcher:
         """Fingerprint public observations and records so deferred work waits for change."""
         evidence = {
             "day": today, "current": None if current is None else {
-                key: asdict(value) for key, value in current.items()},
+                key: None if value is None else asdict(value) for key, value in current.items()},
             "reviews": reviews, "sources": state["sources"],
             "posted": legacy.read_json(legacy.posted_path(self.outbox.directory), {}),
             "questions": legacy.read_json(legacy.questions_path(self.outbox.directory), {})}
@@ -631,12 +664,16 @@ class Dispatcher:
                                 result_status=result["status"])
                 self.outbox.save(state)
             self.cleanup_completed(self.attempt_id)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, legacy.WatchError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, legacy.WatchError) as error:
             with legacy.locked_state(self.outbox.directory):
                 state = self.outbox.load()
                 recorded = state["attempts"].get(self.attempt_id)
                 if recorded and recorded["state"] in ACTIVE:
                     recorded.update(state="uncertain", exit_code=code)
+                    if isinstance(error, CallFailure):
+                        recorded.update(failure_kind=error.failure_kind, reset_at=error.reset_at)
+                        if error.session_id:
+                            recorded["session_id"] = error.session_id
                     self.outbox.save(state)
         finally:
             self.process = None
@@ -681,21 +718,75 @@ class Dispatcher:
                 self.outbox.save(state)
 
 
+class CallFailure(legacy.WatchError):
+    """Carry only safe bounded operational failure metadata from structured child events."""
+
+    def __init__(self, failure_kind, reset_at="unknown", session_id=None):
+        """Keep failure classification and optional reset/session evidence without raw messages."""
+        super().__init__("Codex job did not complete successfully")
+        self.failure_kind = failure_kind
+        self.reset_at = reset_at
+        self.session_id = session_id
+
+
+def structured_failure(event, session_id):
+    """Classify usage failures and accept only explicit timezone-qualified reset evidence."""
+    error = event.get("error", {})
+    if not isinstance(error, dict):
+        error = {"message": error}
+    message = str(error.get("message", event.get("message", "")))[:8192].lower()
+    code = str(error.get("code", event.get("code", ""))).lower()
+    usage = any(token in message or token in code
+                for token in ("usage limit", "usage_limit", "rate limit", "rate_limit"))
+    reset_at = "unknown"
+    if usage:
+        raw = error.get("reset_at", error.get("resets_at", event.get("reset_at", event.get("resets_at"))))
+        try:
+            if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+                reset_at = datetime.fromtimestamp(raw, UTC).isoformat()
+            elif isinstance(raw, str) and len(raw) <= 64:
+                reset = datetime.fromisoformat(raw)
+                if reset.tzinfo is not None:
+                    reset_at = reset.astimezone(UTC).isoformat()
+        except (ValueError, OverflowError, OSError):
+            pass
+    return CallFailure("usage_limit" if usage else "turn_failed", reset_at, session_id)
+
+
 def read_result(attempt, code):
     """Inspect only event types/session IDs and final JSON, never expose full child logs."""
-    if code != 0:
-        raise legacy.WatchError("Codex exited unsuccessfully")
     session = None
     completed = False
+    failure = None
     with open(attempt["paths"]["stdout.jsonl"], encoding="utf-8") as stream:
         for line in stream:
-            event = json.loads(line)
+            try:
+                event = json.loads(line)
+            except ValueError:
+                if failure is not None:
+                    break
+                raise
             if event.get("type") in {"error", "turn.failed"}:
-                raise legacy.WatchError("Codex turn failed")
+                observed = structured_failure(event, session)
+                if failure is None:
+                    failure = observed
+                elif observed.failure_kind == "usage_limit":
+                    if failure.failure_kind != "usage_limit":
+                        failure = observed
+                    elif (observed.reset_at != "unknown"
+                          and (failure.reset_at == "unknown"
+                               or datetime.fromisoformat(observed.reset_at)
+                               > datetime.fromisoformat(failure.reset_at))):
+                        failure.reset_at = observed.reset_at
             if event.get("type") == "thread.started":
                 session = event.get("thread_id")
             if event.get("type") == "turn.completed":
                 completed = True
+    if failure is not None:
+        failure.session_id = session
+        raise failure
+    if code != 0:
+        raise CallFailure("process_exit", session_id=session)
     result = json.loads(Path(attempt["paths"]["result.json"]).read_text(encoding="utf-8"))
     if (not isinstance(session, str) or not session or not completed
             or not isinstance(result, dict) or set(result) != {"attempt_id", "events", "status"}
@@ -741,6 +832,7 @@ def build_parser():
             command.add_argument("--attempt-id", required=True) if name == "retry" else command.add_argument("--event-id", action="append", required=True)
             if name == "retry":
                 command.add_argument("--handled-event-id", action="append", default=[])
+                command.add_argument("--approve-usage-limit-retry", action="store_true")
             if name == "ack":
                 command.add_argument("--superseded", action="store_true")
     return parser
@@ -754,13 +846,17 @@ def main(arguments=None):
     options.state_dir = options.state_dir.resolve()
     if options.command == "watch":
         options.work_root = options.work_root.resolve()
-    outbox = Outbox(options.state_dir, options.repositories)
+    if options.command == "status":
+        outbox = Outbox(options.state_dir, options.repositories, create_state=False)
+    else:
+        outbox = Outbox(options.state_dir, options.repositories)
     try:
         if options.command != "watch":
             result = outbox.control(options.command, getattr(options, "event_id", ()),
                                     getattr(options, "attempt_id", None), getattr(options, "confirmed", False),
                                     superseded=getattr(options, "superseded", False),
-                                    handled_event_ids=getattr(options, "handled_event_id", ()))
+                                    handled_event_ids=getattr(options, "handled_event_id", ()),
+                                    approve_usage_limit_retry=getattr(options, "approve_usage_limit_retry", False))
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         if not options.work_root.is_dir():
@@ -768,7 +864,8 @@ def main(arguments=None):
         outbox.initialize()
         outbox.recover()
         watcher = legacy.Watcher(options.repositories, options.state_dir, options.stable_seconds,
-                                 options.daily_limit, notification_sink=outbox.sink)
+                                 options.daily_limit, notification_sink=outbox.sink,
+                                 health_reconciler=outbox.reconcile_health)
         dispatcher = Dispatcher(outbox, watcher, options)
         deadline = time.monotonic() + options.duration_seconds if options.duration_seconds else float("inf")
         next_poll = 0

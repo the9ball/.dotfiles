@@ -28,7 +28,8 @@ class AdapterTests(unittest.TestCase):
         self.outbox = adapter.Outbox(self.state, ["owner/repo"], self.clock)
         self.watcher = legacy.Watcher(["owner/repo"], self.state, 0, 5,
                                       fetch=self.fetch, clock=self.clock,
-                                      fetch_comments=self.comments, notification_sink=self.outbox.sink)
+                                      fetch_comments=self.comments, notification_sink=self.outbox.sink,
+                                      health_reconciler=self.outbox.reconcile_health)
         self.request = legacy.PullRequest("owner/repo#1", "a" * 40, False, "passed", "https://github.com/owner/repo/pull/1")
         self.requests = [self.request]
         self.options = SimpleNamespace(
@@ -1261,6 +1262,191 @@ class AdapterTests(unittest.TestCase):
         state = self.result_files(attempt, outcomes=outcomes)
         self.assertEqual(state["attempts"][attempt["id"]]["state"], "uncertain")
         self.assertEqual(state["events"][events[0]["id"]]["state"], "claimed")
+
+    def test_one_failed_repository_does_not_block_healthy_nine_repository_delivery(self):
+        """Per-repository unknown evidence defers only that repository while all nine are checked."""
+        repositories = [f"owner/repo{number}" for number in range(9)]
+        outbox = adapter.Outbox(self.root / "nine", repositories, self.clock)
+        watcher = legacy.Watcher(repositories, outbox.directory, 0, 5, clock=self.clock,
+                                 notification_sink=outbox.sink)
+        requests = {repository: replace(self.request, key=f"{repository}#1") for repository in repositories}
+        with legacy.locked_state(outbox.directory):
+            for repository, request in requests.items():
+                outbox.sink(legacy.Notification("review", repository, request.key,
+                                               head=request.head, ci=request.ci), "review")
+
+        def fetch(repository):
+            """Fail the first repository and prove each healthy fetch is outside the state lock."""
+            with legacy.locked_state(outbox.directory):
+                pass
+            if repository == repositories[0]:
+                raise legacy.WatchError("private diagnostics")
+            return [requests[repository]]
+
+        options = SimpleNamespace(**vars(self.options) | {"repositories": repositories})
+        dispatcher = adapter.Dispatcher(outbox, watcher, options, fetch=fetch, clock=self.clock)
+        with patch.object(dispatcher, "start") as start:
+            dispatcher.tick()
+        self.assertEqual(len(start.call_args.args[1]), 8)
+        state = outbox.control("status")
+        failed = next(row for row in state["events"].values()
+                      if row["notification"]["repository"] == repositories[0])
+        self.assertEqual(failed["state"], "pending")
+        self.assertEqual(set(state["fetch_health"]), set(repositories))
+        self.assertEqual(state["fetch_health"][repositories[0]]["status"], "failed")
+        for repository in repositories[1:]:
+            self.assertEqual(state["fetch_health"][repository]["last_success_at"], self.now)
+        self.assertNotIn("private diagnostics", json.dumps(state))
+
+    def test_repository_fetch_health_keeps_last_success_and_unknown_cannot_supersede(self):
+        """Failed revalidation retains the last success timestamp without inventing closed PRs."""
+        self.enqueue()
+        self.dispatcher.snapshot()
+        self.now += 10
+        with patch.object(self.dispatcher, "fetch", side_effect=legacy.WatchError("offline")):
+            current = self.dispatcher.snapshot()
+        state = self.load()
+        event = next(iter(state["events"].values()))
+        self.assertEqual(current, {"owner/repo": None})
+        self.assertEqual(self.dispatcher.eligible(event, current, {}, "2027-01-01", state, {}), "deferred")
+        self.assertEqual(state["fetch_health"]["owner/repo"]["last_success_at"], self.now - 10)
+        self.assertEqual(state["fetch_health"]["owner/repo"]["checked_at"], self.now)
+
+    def test_health_failure_sink_commit_survives_legacy_counter_crash(self):
+        """A committed third failure followed by legacy-write crash still emits its recovery."""
+        legacy.write_json(self.state / "failures.json", {"owner/repo": 2})
+        write_json = legacy.write_json
+
+        def crash_counter(path, value):
+            """Crash only after the outbox accepted the failure and before its legacy counter write."""
+            if Path(path) == self.state / "failures.json":
+                raise RuntimeError("simulated crash")
+            write_json(path, value)
+
+        def unavailable(repository):
+            """Represent a GitHub fetch failure without invoking a backend."""
+            raise legacy.WatchError("unavailable")
+
+        with patch.object(legacy, "write_json", side_effect=crash_counter), self.assertRaises(RuntimeError):
+            self.watcher.poll_part("owner/repo", "owner/repo", unavailable, unittest.mock.Mock())
+        self.assertEqual(legacy.read_json(self.state / "failures.json", {}), {"owner/repo": 2})
+        self.watcher.poll_part("owner/repo", "owner/repo", self.fetch, unittest.mock.Mock())
+        for _ in range(3):
+            self.watcher.poll_part("owner/repo", "owner/repo", unavailable, unittest.mock.Mock())
+        self.assertEqual([row["notification"]["kind"] for row in self.load()["events"].values()],
+                         ["failure", "recovery", "failure"])
+
+    def test_health_recovery_sink_commit_survives_legacy_counter_crash(self):
+        """A committed recovery with stale count three does not erase the next failure cycle."""
+        with legacy.locked_state(self.state):
+            self.outbox.sink(legacy.Notification("failure", "owner/repo", "owner/repo"), "failure")
+        legacy.write_json(self.state / "failures.json", {"owner/repo": 3})
+        write_json = legacy.write_json
+
+        def crash_recovery_counter(path, value):
+            """Leave the old failure counter after durable recovery enqueue has succeeded."""
+            if Path(path) == self.state / "failures.json":
+                raise RuntimeError("simulated crash")
+            write_json(path, value)
+
+        def unavailable(repository):
+            """Represent the next cycle of GitHub fetch failures."""
+            raise legacy.WatchError("unavailable")
+
+        with patch.object(legacy, "write_json", side_effect=crash_recovery_counter), self.assertRaises(RuntimeError):
+            self.watcher.poll_part("owner/repo", "owner/repo", self.fetch, unittest.mock.Mock())
+        for expected in (1, 2, 3):
+            self.watcher.poll_part("owner/repo", "owner/repo", unavailable, unittest.mock.Mock())
+            self.assertEqual(legacy.read_json(self.state / "failures.json", {})["owner/repo"], expected)
+        self.assertEqual([row["notification"]["kind"] for row in self.load()["events"].values()],
+                         ["failure", "recovery", "failure"])
+
+    def test_nonzero_usage_failure_persists_known_reset_and_blocks_premature_retry(self):
+        """Nonzero exit still yields safe structured limit evidence and enforced reset timing."""
+        self.enqueue("comment", comment_id="issuecomment-limit")
+        attempt, _ = self.claim()
+        reset = adapter.datetime.fromtimestamp(self.now + 3600, adapter.UTC).isoformat()
+        events = [{"type": "thread.started", "thread_id": "limit-session"},
+                  {"type": "turn.failed", "error": {"code": "usage_limit_reached",
+                   "message": "private usage limit diagnostic", "reset_at": reset}}]
+        state = self.result_files(attempt, events=events, code=1)
+        recorded = state["attempts"][attempt["id"]]
+        self.assertEqual(recorded["failure_kind"], "usage_limit")
+        self.assertEqual(recorded["reset_at"], reset)
+        self.assertEqual(recorded["session_id"], "limit-session")
+        self.assertNotIn("private usage", json.dumps(state))
+        with self.assertRaises(legacy.WatchError):
+            self.outbox.control("retry", attempt_id=attempt["id"], confirmed=True,
+                                approve_usage_limit_retry=True)
+        self.now += 3600
+        self.outbox.control("retry", attempt_id=attempt["id"], confirmed=True)
+        self.assertEqual(self.load()["attempts"][attempt["id"]]["state"], "reconciled")
+
+    def test_unknown_usage_reset_requires_separate_operator_approval(self):
+        """Effect reconciliation alone cannot authorize retry after an unknown usage reset."""
+        self.enqueue("comment", comment_id="issuecomment-limit-unknown")
+        attempt, _ = self.claim()
+        events = [{"type": "turn.failed", "error": {"message": "You've hit your usage limit"}}]
+        state = self.result_files(attempt, events=events, code=1)
+        self.assertEqual(state["attempts"][attempt["id"]]["reset_at"], "unknown")
+        with self.assertRaises(legacy.WatchError):
+            self.outbox.control("retry", attempt_id=attempt["id"], confirmed=True)
+        self.outbox.control("retry", attempt_id=attempt["id"], confirmed=True,
+                            approve_usage_limit_retry=True)
+        self.assertEqual(self.load()["attempts"][attempt["id"]]["state"], "reconciled")
+
+    def test_status_does_not_create_or_rewrite_any_state_file(self):
+        """Existing and absent state status reads leave both bytes and timestamps unchanged."""
+        self.enqueue()
+        before = {path.name: (path.read_bytes(), path.stat().st_mtime_ns)
+                  for path in self.state.iterdir() if path.is_file()}
+        self.outbox.control("status")
+        after = {path.name: (path.read_bytes(), path.stat().st_mtime_ns)
+                 for path in self.state.iterdir() if path.is_file()}
+        self.assertEqual(after, before)
+        absent = self.root / "absent-state"
+        outbox = adapter.Outbox(absent, ["owner/repo"], create_state=False)
+        self.assertEqual(outbox.control("status")["events"], {})
+        self.assertFalse(absent.exists())
+
+    def test_retry_parser_exposes_separate_usage_limit_approval(self):
+        """Unknown limit-reset approval remains separate from process/effect confirmation."""
+        options = adapter.build_parser().parse_args([
+            "retry", "--repo", "owner/repo", "--state-dir", str(self.state), "--attempt-id", "attempt",
+            "--approve-usage-limit-retry", "--confirm-prior-processes-ended-and-effects-reconciled"])
+        self.assertTrue(options.approve_usage_limit_retry)
+        self.assertTrue(options.confirmed)
+
+    def test_duplicate_usage_failure_without_reset_cannot_erase_known_reset(self):
+        """An error followed by a reset-less turn failure preserves the known retry barrier."""
+        self.enqueue("comment", comment_id="issuecomment-duplicate-limit")
+        attempt, _ = self.claim()
+        reset = adapter.datetime.fromtimestamp(self.now + 3600, adapter.UTC).isoformat()
+        events = [{"type": "error", "code": "usage_limit_reached", "reset_at": reset},
+                  {"type": "turn.failed", "error": {"message": "You've hit your usage limit"}}]
+        state = self.result_files(attempt, events=events, code=1)
+        self.assertEqual(state["attempts"][attempt["id"]]["reset_at"], reset)
+        with self.assertRaises(legacy.WatchError):
+            self.outbox.control("retry", attempt_id=attempt["id"], confirmed=True,
+                                approve_usage_limit_retry=True)
+
+    def test_multiple_known_usage_resets_preserve_latest_in_either_stream_order(self):
+        """Conflicting known reset timestamps always retain the conservative later reset."""
+        self.enqueue("comment", comment_id="issuecomment-multiple-resets")
+        attempt, _ = self.claim()
+        earlier = adapter.datetime.fromtimestamp(self.now + 1800, adapter.UTC).isoformat()
+        later = adapter.datetime.fromtimestamp(self.now + 3600, adapter.UTC).isoformat()
+        for first, second in ((earlier, later), (later, earlier)):
+            with self.subTest(first=first, second=second):
+                events = [{"type": "error", "code": "usage_limit_reached", "reset_at": first},
+                          {"type": "turn.failed", "error": {"code": "usage_limit_reached",
+                                                             "reset_at": second}}]
+                state = self.result_files(attempt, events=events, code=1)
+                self.assertEqual(state["attempts"][attempt["id"]]["reset_at"], later)
+        self.now += 1800
+        with self.assertRaises(legacy.WatchError):
+            self.outbox.control("retry", attempt_id=attempt["id"], confirmed=True,
+                                approve_usage_limit_retry=True)
 
 
 def uuid_for_test(events, code):

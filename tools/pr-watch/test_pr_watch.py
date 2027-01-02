@@ -950,6 +950,33 @@ class NotificationSinkTests(unittest.TestCase):
         self.assertFalse(watcher.notified)
         self.assertEqual(self.received, [])
 
+    def test_health_reconciler_repairs_counter_before_recovery(self):
+        """The optional locked reconciler can restore a durably accepted failure boundary."""
+        watcher = self.watcher(self.capture)
+        self.rows = []
+        pr_watch.write_json(watcher.failures_path, {REPOSITORY: 2})
+
+        def restore_failure(repository, label, failures):
+            """Restore only this source's committed third failure with the caller's lock held."""
+            self.assertEqual(repository, REPOSITORY)
+            if label == REPOSITORY:
+                failures[label] = max(failures.get(label, 0), pr_watch.FAILURES_BEFORE_REPORT)
+
+        watcher.health_reconciler = restore_failure
+        watcher.poll()
+        self.assertEqual([event.kind for event, _ in self.received], ["recovery"])
+        self.assertEqual(pr_watch.read_json(watcher.failures_path, {}), {})
+
+    def test_default_health_processing_does_not_use_reconciliation(self):
+        """Without the optional callback the original below-threshold success stays silent."""
+        watcher = self.watcher(self.capture)
+        self.rows = []
+        pr_watch.write_json(watcher.failures_path, {REPOSITORY: 2})
+        self.assertIsNone(watcher.health_reconciler)
+        watcher.poll()
+        self.assertEqual(self.received, [])
+        self.assertEqual(pr_watch.read_json(watcher.failures_path, {}), {})
+
     def test_stdout_mode_still_accepts_an_original_notification_line(self):
         """Legacy callers need no structured event or durable-delivery configuration."""
         watcher = self.watcher(None)

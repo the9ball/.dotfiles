@@ -395,11 +395,14 @@ class Watcher:
                  clock: Callable[[], float] = time.time,
                  fetch_comments: Callable[[str, str, list[str]], list[Comment]] = fetch_comments,
                  *, notification_sink: Callable[[Notification, str], None] | None = None,
+                 health_reconciler: Callable[[str, str, dict], None] | None = None,
                  ) -> None:
         """Claim the state directory and optionally persist notifications through a sink.
 
         The sink runs with the state lock held and must not acquire that lock again.
         It must return only after accepting the event durably.
+        The optional health reconciler also runs under that lock and may repair the
+        supplied failure counters before each next failure or recovery transition.
         """
         self.repositories = repositories
         self.state_directory = state_directory
@@ -409,6 +412,7 @@ class Watcher:
         self.clock = clock
         self.fetch_comments = fetch_comments
         self.notification_sink = notification_sink
+        self.health_reconciler = health_reconciler
         self.first_since = github_time(clock() - COMMENT_OVERLAP_SECONDS)
         self.notified = False
         state_directory.mkdir(parents=True, exist_ok=True)
@@ -455,7 +459,7 @@ class Watcher:
             with locked_state(self.state_directory):
                 if not self.is_owner():
                     return False
-                failures = read_json(self.failures_path, {})
+                failures = self.read_failures(repository, label)
                 failures[label] = failures.get(label, 0) + 1
                 if failures[label] == FAILURES_BEFORE_REPORT:
                     self.notify(f"取得エラー: {label} の取得が {FAILURES_BEFORE_REPORT} 回続けて"
@@ -468,7 +472,7 @@ class Watcher:
         with locked_state(self.state_directory):
             if not self.is_owner():
                 return False
-            failures = read_json(self.failures_path, {})
+            failures = self.read_failures(repository, label)
             if label in failures:
                 if failures.pop(label) >= FAILURES_BEFORE_REPORT:
                     self.notify(f"取得回復: {label} を再び取得できました。",
@@ -476,6 +480,16 @@ class Watcher:
                 write_json(self.failures_path, failures)
             process(repository, result)
         return True
+
+    def read_failures(self, repository: str, label: str) -> dict:
+        """Reconcile optional durable health evidence before a transition, with the lock held."""
+        failures = read_json(self.failures_path, {})
+        if self.health_reconciler is not None:
+            previous = failures.copy()
+            self.health_reconciler(repository, label, failures)
+            if failures != previous:
+                write_json(self.failures_path, failures)
+        return failures
 
     def process(self, repository: str, pull_requests: list[PullRequest]) -> None:
         """Update one repository's state and print its notifications, with the lock held."""
