@@ -9,6 +9,7 @@ import io
 import json
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 import zipfile
@@ -1394,6 +1395,7 @@ class HoldFix6Tests(unittest.TestCase):
                          ["docs/a\nCloses #999.md"])
 
     def test_ci_infrastructure_paths_forbidden(self):
+        """Keep explicit CI entry points forbidden under broad packet scope."""
         packet = delegation.parse_packet(packet_body(
             allowed_paths="docs/,scripts/,tests/,docker-ssh/,link-targets/,tools/"))
         for path in (
@@ -1423,6 +1425,16 @@ class HoldFix6Tests(unittest.TestCase):
             "tools/token-meter/sitecustomize.py",
             "tools/pr-watch/test_pr_watch.py",
             "tools/pr-watch/sitecustomize.py",
+            "tools/github-dashboard/test_sample.py",
+            "tools/github-dashboard/nested/test_sample.py",
+            "tools/github-dashboard/unittest.py",
+            "tools/github-dashboard/sitecustomize.py",
+            "tools/github-dashboard/usercustomize.py",
+            "tools/muse-backup/test_sample.py",
+            "tools/muse-backup/nested/test_sample.py",
+            "tools/muse-backup/unittest.py",
+            "tools/muse-backup/sitecustomize.py",
+            "tools/muse-backup/usercustomize.py",
         ):
             with self.assertRaises(delegation.GateError, msg=path):
                 delegation.validate_changed_paths([path], packet)
@@ -1431,7 +1443,14 @@ class HoldFix6Tests(unittest.TestCase):
         # Product modules imported by the forbidden tests stay editable.
         for path in ("tools/gmail-filters/planner.py",
                      "tools/token-meter/token_meter.py",
-                     "tools/pr-watch/pr_watch.py"):
+                     "tools/pr-watch/pr_watch.py",
+                     "tools/github-dashboard/sync_dashboard.py",
+                     "tools/muse-backup/backup_common.py",
+                     "tools/muse-backup/muse_backup.py",
+                     "tools/muse-backup/muse_restore.py",
+                     "tools/github-dashboard/README.md", "tools/muse-backup/README.md"):
+            if path.endswith(".py"):
+                self.assertIn(path, delegation.KNOWN_EDITABLE_TOP_LEVEL_MODULES)
             delegation.validate_changed_paths([path], packet)
 
     def test_redispatch_ci_resume_without_edit(self):
@@ -1606,12 +1625,17 @@ class HoldFix7Tests(unittest.TestCase):
                     [path], packet, existing_paths=existing)
 
     def test_shadow_modules_and_new_top_level_modules_rejected(self):
+        """Check shadow and new-module rules with and without a supplied tree."""
         packet = delegation.parse_packet(packet_body(
             allowed_paths="tools/,scripts/,tests/,link-targets/"))
         existing = [
             "tools/gmail-filters/planner.py",
             "tools/token-meter/token_meter.py",
             "tools/token-meter/docs/ui-design.md",
+            "tools/github-dashboard/sync_dashboard.py",
+            "tools/muse-backup/backup_common.py",
+            "tools/muse-backup/muse_backup.py",
+            "tools/muse-backup/muse_restore.py",
             "scripts/instruction-test-results.py",
             "tests/codex-config.py",
             "tests/fixtures/sample.txt",
@@ -1627,11 +1651,16 @@ class HoldFix7Tests(unittest.TestCase):
                      "tools/token-meter/docs/new.py",
                      "tests/fixtures/new.py",
                      "tools/gmail-filters/notes.md",
-                     "scripts/new-tool.py"):
+                     "scripts/new-tool.py",
+                     "tools/github-dashboard/sync_dashboard.py",
+                     "tools/muse-backup/backup_common.py",
+                     "tools/muse-backup/muse_backup.py",
+                     "tools/muse-backup/muse_restore.py",
+                     "tools/github-dashboard/README.md", "tools/muse-backup/README.md"):
             delegation.validate_changed_paths(
                 [path], packet, existing_paths=existing)
         shadow_dirs = ("tools/gmail-filters", "tools/token-meter",
-                       "tools/pr-watch",
+                       "tools/pr-watch", "tools/github-dashboard", "tools/muse-backup",
                        "scripts", "tests", "link-targets/agents/tools")
         for shadow_dir in shadow_dirs:
             for name in ("json.py", "JSON.py", "os/__init__.py",
@@ -1657,6 +1686,12 @@ class HoldFix7Tests(unittest.TestCase):
                 ["tools/gmail-filters/planner.py",
                  "tools/gmail-filters/new_tool.py"],
                 packet, existing_paths=existing)
+        for cwd in ("tools/github-dashboard", "tools/muse-backup"):
+            self.assertIn(cwd, delegation.KNOWN_SHADOW_DIR_ENTRIES)
+            self.assertEqual(delegation.KNOWN_SHADOW_DIR_ENTRIES[cwd], frozenset())
+            for name in ("json.py", "new_tool.py", "newpkg/module.py"):
+                with self.assertRaises(delegation.GateError, msg=f"{cwd}/{name}"):
+                    delegation.validate_changed_paths([f"{cwd}/{name}"], packet)
         # Without a base tree, known product modules pass and new
         # modules fail closed.
         delegation.validate_changed_paths(
@@ -1828,20 +1863,112 @@ class WorkflowPinTests(unittest.TestCase):
             self.assertIn(forbidden, self.claude)
         self.assertIn("mode: redispatch-ci", self.claude)
 
+    def unittest_cwds(self, sources):
+        """Collect repo-relative unittest cwd values; reject unsupported candidates."""
+        cwds = set()
+        for name, source in sources.items():
+            for number, raw in enumerate(source.splitlines(), 1):
+                line = raw.strip()
+                if (not line or line.startswith("#")
+                        or re.match(r"(?:- )?(?:name|id|description):", line)
+                        or not re.search(r"\bunittest\b|-munittest", line)):
+                    continue
+                where = f"{name}:{number}: unsupported unittest execution"
+                try:
+                    tokens = shlex.split(line, comments=True)
+                except ValueError as exc:
+                    self.fail(f"{where}: {exc}")
+                if not re.search(r"\bunittest\b|-munittest", " ".join(tokens)):
+                    continue  # A trailing comment is not an execution.
+                # Only the existing single-line prek entry is supported.
+                # In CI, working-directory/defaults or prior commands can
+                # change relative cd semantics; fail rather than guess.
+                self.assertEqual(name, ".pre-commit-config.yaml", where)
+                self.assertTrue(line.startswith("entry:"), where)
+                try:
+                    outer = shlex.split(line.removeprefix("entry:"),
+                                        comments=True)
+                    self.assertEqual(outer[:2], ["sh", "-c"], where)
+                    self.assertEqual(len(outer), 3, where)
+                    lexer = shlex.shlex(outer[2], posix=True, punctuation_chars=True)
+                    lexer.whitespace_split = True
+                    inner = list(lexer)
+                except ValueError as exc:
+                    self.fail(f"{where}: {exc}")
+                self.assertEqual(inner[:1], ["cd"], where)
+                self.assertEqual(inner[2:], [
+                    "&&", "PYTHONDONTWRITEBYTECODE=1", "python3", "-m",
+                    "unittest", "discover", "-s", ".", "-p", "test_*.py"], where)
+                cwd = inner[1]
+                self.assertRegex(cwd, r"^(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*"
+                                 r"[A-Za-z0-9_-][A-Za-z0-9_.-]*$", where)
+                cwds.add(cwd)
+        return cwds
+
+    def assert_unittest_guards(self, cwds):
+        """Require explicit patterns, shadow protection and Action mirrors per cwd."""
+        for cwd in sorted(cwds):
+            self.assertIn(cwd, delegation.PYTHON_SHADOW_DIRS)
+            for suffix in ("test_*.py", "*/test_*.py", "unittest.py",
+                           "sitecustomize.py", "usercustomize.py"):
+                pattern = f"{cwd}/{suffix}"
+                self.assertIn(pattern, delegation.FORBIDDEN_PATHS)
+                self.assertIn(f"Edit(./{pattern})", self.claude)
+                self.assertIn(f"Write(./{pattern})", self.claude)
+            for suffix in ("test_sample.py", "nested/test_sample.py", "json.py",
+                           "unittest.py", "sitecustomize.py", "usercustomize.py"):
+                path = f"{cwd}/{suffix}"
+                self.assertTrue(delegation.is_forbidden_path(path), path)
+                self.assertFalse(delegation.path_allowed(path, ["*"]), path)
+
+    def test_unittest_cwd_extraction(self):
+        """Pin generic discovery, source coverage and conservative failure modes."""
+        hook = """entry: sh -c 'cd {} && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s . -p "test_*.py"'"""
+        paths = ("tools/future-check", "nested/other-check", "tools/quota-dispatcher")
+        source = "\n".join(hook.format(cwd) for cwd in paths)
+        source += "\n# unittest comment\nname: unittest description\nentry: sh -c 'cd unrelated && echo ok'"
+        sources = {".github/workflows/ci.yaml": "", ".pre-commit-config.yaml": source,
+                   "scripts/check-instructions.sh": ""}
+        self.assertEqual(self.unittest_cwds(sources), set(paths))
+        self.assertEqual(self.unittest_cwds({".pre-commit-config.yaml":
+                         hook.format('"nested/quoted"')}), {"nested/quoted"})
+        self.assertEqual(self.unittest_cwds({".pre-commit-config.yaml":
+                         hook.format("one").replace("-m unittest", '-m "unittest"')}),
+                         {"one"})
+        self.assertEqual(self.unittest_cwds({".pre-commit-config.yaml":
+                         "entry: sh -c 'cd unrelated && echo ok' # unittest"}), set())
+        for name in (".github/workflows/ci.yaml", "scripts/check-instructions.sh"):
+            with self.subTest(name=name), self.assertRaisesRegex(AssertionError, name):
+                self.unittest_cwds(dict(sources, **{name: hook.format("tools/future-check")}))
+        for bad in (hook.format("."), hook.format("/absolute"), hook.format("$dir"),
+                    hook.format("one && cd two"), hook.format("one").replace("-s .", "-s tests"),
+                    hook.format("one").replace("-m unittest", "-Bm unittest"),
+                    hook.format("one").replace("-m unittest", "-munittest"),
+                    hook.format("one").replace("-m unittest", '-m "unittest"').replace("-s .", "-s tests"),
+                    "entry: python3 -m unittest", "entry: sh -c 'cd one; python3 -m unittest'"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(AssertionError, "unsupported unittest"):
+                self.unittest_cwds({".pre-commit-config.yaml": bad})
+        with self.assertRaisesRegex(AssertionError, "tools/future-check"):
+            self.assert_unittest_guards(self.unittest_cwds(
+                {".pre-commit-config.yaml": hook.format("tools/future-check")}))
+
     def test_ci_executed_files_are_forbidden_and_disallowed(self):
+        """Check static CI entry-point and tool configuration protection."""
         # Inventory: every repo file CI/prek executes from the PR
         # merge tree must be forbidden, so a delegation patch cannot
         # weaken the checks that validate it. Extract entry points
         # from the definitions themselves; adding a CI/prek entry
         # point without forbidding it fails here.
-        sources = [
-            self.ci,
-            (ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"),
-            (ROOT / "scripts/check-instructions.sh").read_text(
+        sources = {
+            ".github/workflows/ci.yaml": self.ci,
+            ".pre-commit-config.yaml": (ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"),
+            "scripts/check-instructions.sh": (ROOT / "scripts/check-instructions.sh").read_text(
                 encoding="utf-8"),
-        ]
-        executed = set()
-        for source in sources:
+        }
+        cwds = self.unittest_cwds(sources)
+        self.assert_unittest_guards(cwds)
+        executed = {f"{cwd}/test_sample.py" for cwd in cwds}
+        for source in sources.values():
             for token in re.findall(
                     r"(?:scripts|tests|tools|link-targets|docker-ssh)"
                     r"/[A-Za-z0-9_.\-/]+", source):
@@ -1849,10 +1976,6 @@ class WorkflowPinTests(unittest.TestCase):
                 if token == "scripts/Build-DockerRouter.ps1":
                     # ci.yaml runs it with working-directory docker-ssh.
                     token = "docker-ssh/scripts/Build-DockerRouter.ps1"
-                if token in ("tools/gmail-filters", "tools/token-meter",
-                             "tools/pr-watch"):
-                    # prek unittest discovery: test_*.py in that dir.
-                    token = token + "/test_sample.py"
                 if token.endswith((".sh", ".ps1", ".py", ".csproj")):
                     executed.add(token)
             for token in re.findall(
@@ -1869,6 +1992,8 @@ class WorkflowPinTests(unittest.TestCase):
                 "tools/gmail-filters/test_sample.py",
                 "tools/token-meter/test_sample.py",
                 "tools/pr-watch/test_sample.py",
+                "tools/github-dashboard/test_sample.py",
+                "tools/muse-backup/test_sample.py",
                 "tests/chezmoi-templates.py",
                 "scripts/check-files.sh",
                 "link-targets/agents/tools/test-instructions.py"):
@@ -1918,6 +2043,8 @@ class WorkflowPinTests(unittest.TestCase):
                        "tools/gmail-filters/test_*.py",
                        "tools/token-meter/test_*.py",
                        "tools/pr-watch/test_*.py",
+                       "tools/github-dashboard/test_*.py",
+                       "tools/muse-backup/test_*.py",
                        "prek.toml", ".gitleaks.toml", ".shellcheckrc",
                        "Directory.Build.props", "Directory.Build.rsp",
                        "Directory.Packages.props",

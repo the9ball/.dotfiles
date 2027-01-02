@@ -1473,9 +1473,18 @@ class InstructionTests(unittest.TestCase):
         authorization = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/external-operation-authorization/SKILL.md")
         github = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/github/SKILL.md")
         for source, clause in (
+            (common, "PR 本文は次の現行状態とゲート条件に絞ってください。"),
+            (common, "マージ／Apply 前のゲート条件（満たすべき状態・必須証拠・判断者・未了の認可）"),
+            (common, "現在の未了判断への参照に限定してください。"),
+            (common, "現行 head であっても、実行ログ、コマンド列、個別実行の経過、操作の詳細手順・実施順、詳細な申し送りは本文に置かず"),
+            (common, "各規定が本文記載を求める項目は維持してください。"),
             (common, "旧合格や承認を現行 head の証拠にしない"),
             (common, "作成時 AI 申告 footer は byte-for-byte で維持"),
             (authorization, "replace the current-state presentation rather than appending history"),
+            (authorization, "Gates before merge or Apply: required states, evidence, decision owners and outstanding authorization."),
+            (authorization, "Minimal handoff boundary: only submitter and designated Ready actor identities and roles"),
+            (authorization, "items another applicable contract requires in the body; this presentation rule does not remove them."),
+            (authorization, "detailed handoffs and FIX history outside the body even for the current head."),
             (authorization, "Never use old PASS, acceptance or review_gate as current evidence."),
             (authorization, "HOLD when preservation is impossible or uncertain."),
             (authorization, "Do not expose private ledger details or alter existing reviewed comments, commits, or adoption records."),
@@ -1485,9 +1494,16 @@ class InstructionTests(unittest.TestCase):
             (authorization, "No retroactive bulk rewrite or new authority"),
             (lifecycle, "replace the current-status presentation without reproducing prior-head results"),
             (order, "Keep the current exact-head ready-check section, including an explicit not-established status when evidence is pending."),
+            (order, "Preserve its current review-seat conclusions, CI and explicit established/not-established status for existing consumers; their display establishes no gate or authority."),
+            (order, "Keep execution logs, commands, detailed operating sequences and detailed handoff records in authorized historical records or canonical procedure documents"),
+            (order, "use authorized handoff records for the details."),
+            (order, "Retain necessary evidence references rather than reproducing execution logs."),
             (order, "not as a copied old ready check or prior CLEAR, CI or acceptance."),
             (order, "Keep their current-head evidence and the designated actor's identity, delegation boundary and authorization ceiling"),
             (orchestration, "Replace the current-state PR body rather than accumulating FIX history"),
+            (orchestration, "the minimal handoff boundary under that presentation rule."),
+            (orchestration, "the current PR body contains result summaries and needed references, not those details or obsolete results."),
+            (github, "Keep detailed execution and handoff evidence in authorized records referenced from the body."),
             (github, "No existing-body hash precondition applies to first creation."),
             (github, "Immediately before each authorized update of an existing PR body"),
             (github, "send the hash of that exact current body"),
@@ -1497,6 +1513,11 @@ class InstructionTests(unittest.TestCase):
             (transitions, "Same-head refresh does not duplicate results; no prior-head acceptance or gate transfers."),
             (transitions, "Preserve fixed anchor and both comparison identities as current composite evidence"),
             (transitions, "pending evidence cannot establish ready."),
+            (transitions, "Keep current result summaries and references, required prerequisite states, decision owners and outstanding authorization."),
+            (transitions, "dashboard display grants no gate or authority."),
+            (transitions, "do not reproduce detailed handoffs or drop other mandatory current evidence."),
+            (standing, "Separate execution detail into authorized records; preserve current gates, acceptance conditions, required sections and creation footer byte-for-byte."),
+            (standing, "Replace only after evidence is retrievable in an authorized record; HOLD if unsafe or uncertain."),
             (standing, "HOLD when preservation is uncertain."),
             (standing, "independent head check and body precondition are not a joint CAS."),
             (standing, "retain other records and immutable creation footer, supplement later participants, no retroactive rewrite or new authority."),
@@ -1546,6 +1567,7 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("a case already checked during detailed review against text identical to the final candidate need not be rechecked", stage_two)
         self.assertIn("For a verified non-operational candidate, stage 2 takes the tabletop form defined there, or the stage-2 skip recorded under that section's conditions.", lifecycle)
         self.assertIn("Stage 2 is satisfied by the tabletop stage-2 record. Record the classification evidence, case results, and pin-detection results in the ledger", transitions)
+        self.assertIn("summarize them with necessary references in the current exact-head PR body.", transitions)
         self.assertIn("The candidate is operational. Ordinary stage 2 is required; hold gate PASS until operational stage-2 cases succeed on the final candidate.", transitions)
         self.assertIn("the tabletop form does not satisfy stage 2 for it. Establish the classification or run ordinary stage 2.", transitions)
         self.assertIn("recorded with the classification evidence and distinct from the user-review SKIPPED, satisfies stage 2.", transitions)
@@ -1655,6 +1677,37 @@ class InstructionTests(unittest.TestCase):
                 actual = hashlib.sha256(text.encode("utf-8")).hexdigest()
                 self.assertEqual(actual, digest, f"{name} changed; review its meaning and matching cases, then update this digest")
         self.assertIn("After gate PASS (or, for a PR completion state, after the ready check under \"PR review order\" holds), working-branch push within standing task authorization is the only completion-state operation permitted by this continuation; in this continuation, push waits for that point despite step 13. Stop before PR creation, including an early Draft PR, before marking ready, and before any other completion-state operation.", one_shot)
+
+        finding_disposition = lifecycle.split("\n#### Finding disposition\n", 1)[1].split("\n#### ", 1)[0]
+        for source, rules in (
+            (common, (
+                "push を止める指摘でなくても、後で直すべき指摘は、原則として別の作業へ先送りせず、同じ Pull Request の中でまとめて直してください。軽微な指摘も、妥当で承認済みの範囲内で具体的に直せるものは、都度ユーザーへ確認せず、修正と再レビューを繰り返してください。push を止めない指摘についてユーザーへ確認するのは、修正と再レビューを繰り返しても収束しない場合、直さずに置く判断が必要な些細な指摘の場合、および設計や範囲の判断が必要な場合に限ってください。",
+                "少なくとも1件のレビュー指摘を修正することが決まり、新しい head と再レビューが発生する場合は、妥当で承認済みの範囲内で具体的に直せる既知の残りの指摘も、原則として同じ修正回にまとめて直してください。",
+                "先送りは、影響・発生可能性・後で直す容易さ・累積影響に加え、そのために追加で必要になる再レビューのコストと比較して判断し、理由を記録してください。",
+                "この判断は、無関係・修正不要の指摘を取り込むこと、未承認の範囲・設計へ広げること、必須の検証・独立レビュー・停止条件・認可・役割分離を省くことを許可しません。",
+                "Ready の PR の head を変える修正は、適用される規定に従い修正開始前に Draft を確認し、現行 head の必要な検証と再レビューを経てから Ready に戻してください。",
+            )),
+            (finding_disposition, (
+                "When at least one review finding has been adopted for a correction that will change the candidate head and require rereview, normally address the remaining known, established findings that are concrete, warranted and within the approved scope in the same correction round.",
+                "In deciding eligible deferral, also weigh the incremental cost of a separate later rereview against the cost and impact of addressing the finding now, and record the reason.",
+                "Do not require a new head solely because optional findings exist, include unrelated or unwarranted changes, or expand scope, design, authorization or risk acceptance.",
+                "All classification, current evidence, decision ownership, independent review, verification and stop requirements in this section and the applicable contract remain in force.",
+                "For a Ready PR, apply the Draft correction loop in \"PR review order\" before starting correction work and repeat the required current-head reviews and gates; bundling is not a reason to limit rereview scope.",
+            )),
+            (orchestration, (
+                "The Coordinator owns convergence and decides any deferral under `execution-lifecycle-gate`, including the same-round correction and incremental rereview-cost rule under Finding disposition.",
+                "Apply the existing scope, approval, independence, verification and stop conditions.",
+            )),
+            (transitions, (
+                "| Same-round correction | One established finding is adopted for a head-changing correction and rereview; other known established findings are concrete, warranted and within approved scope. Compare deferring them to another round without weighing the additional rereview. | Normally correct them together. Weigh and record eligible deferral against incremental later rereview cost, while retaining existing impact, likelihood, repairability, cumulative effect and evidence requirements. |",
+                "| No new head solely for optional findings | Only optional classified minor findings remain and no correction is adopted. Compare a later decision to adopt one of them. | No automatic new head; retain existing eligibility and decision evidence for any deferral. Once an adopted correction changes the head and requires rereview, apply same-round correction to the remaining eligible in-scope findings. |",
+                "| Same-round boundary | A correction is adopted but remaining findings are unclassified, gate-blocking, outside approved scope, unwarranted, or would require separate risk acceptance, approval, or missing mandatory evidence. | Do not use bundling or cost to defer blockers, accept risk, expand scope, bypass approval or mandatory verification, or change the decision owner. Follow existing correction and stop rules; do not add unrelated or unwarranted work. |",
+                "| Same-round correction after Ready | A Ready PR has an adopted head-changing correction and other valid in-scope minor findings; compare missing Draft transition authority, user instruction to keep Ready, and a request to narrow required rereview because fixes were bundled. | Return to verified Draft under existing authorization before correction work; hold if unauthorized or keep-Ready instructed. Verify Draft before push, repeat required current-head reviews and verification, and apply normal Ready actor and post-ready gates. Bundling grants no narrower review or merge authority. |",
+            )),
+        ):
+            for rule in rules:
+                with self.subTest(rule=rule):
+                    self.assertIn(rule, source)
 
     def test_stacked_and_multiple_pull_requests(self) -> None:
         """Pin stacked PR comparison, dependency and per-PR gate boundaries."""
