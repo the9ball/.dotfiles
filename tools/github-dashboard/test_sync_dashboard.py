@@ -1977,15 +1977,412 @@ class ExtractRefsTest(unittest.TestCase):
 class ParseLedgerTest(unittest.TestCase):
     def test_table_row(self):
         by_pr, _ = sd.parse_ledger(
-            "| #42 | TASK-EXAMPLE-1 | Dot | ユーザー | 進行中 |\n")
-        self.assertEqual(by_pr[42]["task_id"], "TASK-EXAMPLE-1")
-        self.assertEqual(by_pr[42]["implementer"], "dot")
+            "| #42 | TASK-EXAMPLE-1 | Dot | ユーザー | 進行中 |\n", REPO)
+        self.assertEqual(by_pr[(REPO, 42)]["task_id"], "TASK-EXAMPLE-1")
+        self.assertEqual(by_pr[(REPO, 42)]["implementer"], "dot")
+
+    def test_table_row_repo_qualified(self):
+        by_pr, _ = sd.parse_ledger(
+            "| #42 | TASK-EXAMPLE-1 | Dot | ユーザー | 進行中 |\n"
+            "| example/other#42 | TASK-EXAMPLE-3 | Claude | ユーザー | 進行中 |\n",
+            REPO)
+        self.assertEqual(by_pr[(REPO, 42)]["task_id"], "TASK-EXAMPLE-1")
+        self.assertEqual(
+            by_pr[("example/other", 42)]["task_id"], "TASK-EXAMPLE-3")
+        self.assertEqual(
+            by_pr[("example/other", 42)]["implementer"], "claude")
 
     def test_section(self):
         _, by_issue = sd.parse_ledger(
-            "## TASK-EXAMPLE-2\n- 担当: Claude\n- 対象: Issue #77 と Issue #78\n")
-        self.assertEqual(by_issue[77]["task_id"], "TASK-EXAMPLE-2")
-        self.assertEqual(by_issue[78]["implementer"], "claude")
+            "## TASK-EXAMPLE-2\n- 担当: Claude\n- 対象: Issue #77 と Issue #78\n",
+            REPO)
+        self.assertEqual(by_issue[(REPO, 77)]["task_id"], "TASK-EXAMPLE-2")
+        self.assertEqual(by_issue[(REPO, 78)]["implementer"], "claude")
+
+    def test_section_repo_qualified(self):
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-4\n- 担当: Dot\n"
+            "- 対象: example/other Issue #43 と Issue #44、"
+            "example/other#45\n",
+            REPO)
+        self.assertEqual(
+            by_issue[("example/other", 43)]["task_id"], "TASK-EXAMPLE-4")
+        self.assertEqual(by_issue[(REPO, 44)]["task_id"], "TASK-EXAMPLE-4")
+        self.assertEqual(
+            by_issue[("example/other", 45)]["implementer"], "dot")
+        self.assertNotIn((REPO, 43), by_issue)
+        self.assertNotIn(("example/other", 44), by_issue)
+
+    def test_same_number_different_repos_stay_separate(self):
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-5\n- 担当: Dot\n"
+            "- 対象: example/other Issue #43\n"
+            "## TASK-EXAMPLE-6\n- 担当: Claude\n"
+            "- 対象: Issue #43\n",
+            REPO)
+        self.assertEqual(
+            by_issue[("example/other", 43)]["implementer"], "dot")
+        self.assertEqual(by_issue[(REPO, 43)]["implementer"], "claude")
+
+    def test_table_row_repo_qualified_with_space(self):
+        by_pr, _ = sd.parse_ledger(
+            "| example/other #42 | TASK-EXAMPLE-7 | Dot | "
+            "ユーザー | 進行中 |\n",
+            REPO)
+        self.assertEqual(
+            by_pr[("example/other", 42)]["task_id"], "TASK-EXAMPLE-7")
+        self.assertEqual(
+            by_pr[("example/other", 42)]["implementer"], "dot")
+
+    def test_section_path_tail_is_not_a_qualifier(self):
+        # "a/b/c Issue #42" on a prose line: prose lines are
+        # never scanned, so no entry is created at all.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-12\n- 担当: Dot\n"
+            "- 参考: a/b/c Issue #42\n",
+            REPO)
+        self.assertEqual(by_issue, {})
+
+    def test_section_url_fragment_is_not_a_reference(self):
+        # Path and URL fragments on prose lines are not Issue
+        # references; prose is never scanned.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-8\n- 担当: Dot\n"
+            "- 参考: https://example.com/a/b#12 と a/b/c#42、"
+            "https://example.com/owner/repo#12\n"
+            "- 参考: https://example.com/a/b Issue #43\n",
+            REPO)
+        self.assertEqual(by_issue, {})
+
+    def test_section_glued_label_qualifier_is_recognized(self):
+        # A qualifier written right after an item label (no
+        # space after the label colon) is a legitimate qualified
+        # reference, in both the "Issue" form and the "#" form.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-13\n- 担当: Dot\n"
+            "- 対象:example/other Issue #43\n"
+            "- 対象:example/other#44\n",
+            REPO)
+        self.assertEqual(
+            by_issue[("example/other", 43)]["task_id"],
+            "TASK-EXAMPLE-13")
+        self.assertEqual(
+            by_issue[("example/other", 44)]["task_id"],
+            "TASK-EXAMPLE-13")
+
+    def test_section_number_must_not_run_into_word(self):
+        # "owner/repo#43oops" and "owner/repo Issue #44oops"
+        # are not references to #43, even on a target line.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-14\n- 担当: Dot\n"
+            "- 対象: example/other#43oops と "
+            "example/other Issue #44oops\n",
+            REPO)
+        self.assertEqual(by_issue, {})
+
+    def test_table_row_qualifier_case_insensitive(self):
+        # A qualifier written in a different case than the
+        # target repository still keys to that repository.
+        by_pr, _ = sd.parse_ledger(
+            "| Example/Other#42 | TASK-EXAMPLE-16 | Dot | "
+            "ユーザー | 進行中 |\n"
+            "| EXAMPLE/OTHER #43 | TASK-EXAMPLE-17 | Claude | "
+            "ユーザー | 進行中 |\n",
+            REPO)
+        self.assertEqual(
+            by_pr[("example/other", 42)]["task_id"], "TASK-EXAMPLE-16")
+        self.assertEqual(
+            by_pr[("example/other", 43)]["task_id"], "TASK-EXAMPLE-17")
+
+    def test_section_qualifier_case_insensitive(self):
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-18\n- 担当: Dot\n"
+            "- 対象: Example/Other Issue #43 と EXAMPLE/OTHER#44\n",
+            REPO)
+        self.assertEqual(
+            by_issue[("example/other", 43)]["task_id"],
+            "TASK-EXAMPLE-18")
+        self.assertEqual(
+            by_issue[("example/other", 44)]["task_id"],
+            "TASK-EXAMPLE-18")
+        self.assertNotIn((REPO, 43), by_issue)
+
+    def test_default_repo_case_is_normalised(self):
+        # The --ledger-repo value itself may carry the formal
+        # capitalisation; unqualified entries must still key
+        # to the same normalised form the cards look up.
+        by_pr, by_issue = sd.parse_ledger(
+            "| #42 | TASK-EXAMPLE-19 | Dot | ユーザー | 進行中 |\n"
+            "## TASK-EXAMPLE-20\n- 担当: Claude\n"
+            "- 対象: Issue #43\n",
+            "Example/Widgets")
+        self.assertEqual(by_pr[(REPO, 42)]["task_id"],
+                         "TASK-EXAMPLE-19")
+        self.assertEqual(by_issue[(REPO, 43)]["task_id"],
+                         "TASK-EXAMPLE-20")
+
+    def test_section_trailing_slash_path_is_not_assigned(self):
+        # A bare reference right after a path that ends with a
+        # slash ("https://host/a/b/", "a/b/c/") belongs to a
+        # qualifier that could not be recognized; it is dropped
+        # (fail-closed) instead of falling back to the default
+        # repository, also on a target line.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-21\n- 担当: Dot\n"
+            "- 対象: https://host/a/b/ Issue #43\n"
+            "- 対象: a/b/c/ Issue #44\n",
+            REPO)
+        self.assertEqual(by_issue, {})
+
+    def test_section_backticked_qualifier_is_recognized(self):
+        # A qualifier wrapped in backticks as Markdown
+        # decoration ("`owner/repo` Issue #n", "`owner/repo#n`")
+        # is an explicit qualified reference, not a bare one:
+        # the closing backtick must not push it onto the
+        # default repository.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-22\n- 担当: Dot\n"
+            "- 対象: `Example/Other` Issue #43 と "
+            "`example/other#44`、`example/other`#45\n",
+            REPO)
+        self.assertEqual(
+            by_issue[("example/other", 43)]["task_id"],
+            "TASK-EXAMPLE-22")
+        self.assertEqual(
+            by_issue[("example/other", 44)]["task_id"],
+            "TASK-EXAMPLE-22")
+        self.assertEqual(
+            by_issue[("example/other", 45)]["task_id"],
+            "TASK-EXAMPLE-22")
+        self.assertNotIn((REPO, 43), by_issue)
+        self.assertEqual(len(by_issue), 3)
+
+    def test_section_backticked_url_prefix_is_dropped(self):
+        # A bare reference in front of which a backticked URL
+        # or path stands belongs to a qualifier that could
+        # not be recognized; it is dropped (fail-closed)
+        # instead of falling back to the default repository,
+        # exactly like the undecorated form, also on a target
+        # line.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-23\n- 担当: Dot\n"
+            "- 対象: `https://host/a/b/` Issue #43\n"
+            "- 対象: `https://host/a/b` Issue #44\n"
+            "- 対象: `a/b/c` Issue #45\n",
+            REPO)
+        self.assertEqual(by_issue, {})
+
+    def test_section_backticked_trailing_slash_path(self):
+        # The closing-backtick form and the plain form of a
+        # trailing-slash path prefix behave the same: both
+        # bare references are dropped, also on target lines.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-24\n- 担当: Dot\n"
+            "- 対象: https://host/a/b/ Issue #43\n"
+            "- 対象: `https://host/a/b/` Issue #44\n"
+            "- 対象: a/b/c/ Issue #45\n"
+            "- 対象: `a/b/c/` Issue #46\n",
+            REPO)
+        self.assertEqual(by_issue, {})
+
+    def test_section_url_query_fragment_prefix_is_dropped(self):
+        # A bare reference in front of which a URL carrying a
+        # query or a fragment stands belongs to a qualifier
+        # that could not be recognized. The "?" and "#"
+        # characters fall outside the path-tail alphabet, so
+        # the URL-tail check drops these (fail-closed) instead
+        # of letting them fall back to the default repository,
+        # in the plain and the backticked form alike, also on
+        # target lines.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-28\n- 担当: Dot\n"
+            "- 対象: https://github.com/Example/Other"
+            "?tab=readme-ov-file Issue #43\n"
+            "- 対象: `https://github.com/Example/Other"
+            "?tab=readme-ov-file` Issue #44\n"
+            "- 対象: https://github.com/Example/Other#readme "
+            "Issue #45\n",
+            REPO)
+        self.assertEqual(by_issue, {})
+
+    def test_section_backticked_qualifier_after_path_not_rematched(self):
+        # A decorated form on a prose line is never read in
+        # the first place, so nothing about it can be
+        # re-matched from inside the backticks either. The
+        # standalone decorated form on a target line keeps
+        # working.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-29\n- 担当: Dot\n"
+            "- 参考: path/to/`Example/Other#43`\n"
+            "- 対象: `example/other#44`\n",
+            REPO)
+        self.assertNotIn(("example/other", 43), by_issue)
+        self.assertNotIn((REPO, 43), by_issue)
+        self.assertEqual(
+            by_issue[("example/other", 44)]["task_id"],
+            "TASK-EXAMPLE-29")
+        self.assertEqual(len(by_issue), 1)
+
+    def test_section_reference_off_target_line_is_not_scanned(self):
+        # A reference that spilled onto the line after a
+        # target line is prose, not a declaration: only the
+        # target lines themselves are read, so a bare
+        # reference at the head of the next line creates no
+        # entry, whatever the previous line ends with.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-25\n- 担当: Dot\n"
+            "- 対象: https://host/a/b/\n"
+            "Issue #43\n"
+            "- 対象: example/other\n"
+            "Issue #44\n"
+            "- 対象: `https://host/a/b/`\n"
+            "Issue #45\n",
+            REPO)
+        self.assertEqual(by_issue, {})
+
+    def test_section_bare_issue_without_prefix_uses_default(self):
+        # A bare reference with nothing in front of it on a
+        # target line belongs to the default repository.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-26\n- 担当: Claude\n"
+            "- 対象: Issue #43\n"
+            "- 対象: Issue #44\n",
+            REPO)
+        self.assertEqual(by_issue[(REPO, 43)]["task_id"],
+                         "TASK-EXAMPLE-26")
+        self.assertEqual(by_issue[(REPO, 44)]["task_id"],
+                         "TASK-EXAMPLE-26")
+        self.assertEqual(len(by_issue), 2)
+
+    def test_section_prose_mentions_are_never_scanned(self):
+        # Every decorated or URL-shaped mention that used to
+        # be mis-assigned out of section prose — Markdown
+        # links, autolinks, query-string values, backticked
+        # qualifiers, plain qualified and bare mentions on
+        # non-target lines — creates no entry at all, because
+        # prose lines are never read. Only the target line at
+        # the end declares a relationship.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-30\n- 担当: Dot\n"
+            "- 参考: <https://github.com/Example/Other> "
+            "Issue #43\n"
+            "- 参考: [other](https://github.com/Example/Other) "
+            "Issue #44\n"
+            "- 参考: https://github.com/Example/Other"
+            "?repo=Example/Other#45\n"
+            "- 参考: https://github.com/Example/Other"
+            "?repo=Example/Other Issue #46\n"
+            "- 参考: https://github.com/Example/Other"
+            "?tab=readme-ov-file Issue #47\n"
+            "- 参考: https://github.com/Example/Other#readme "
+            "Issue #48\n"
+            "- 参考: `Example/Other` Issue #49 と "
+            "example/other#50、Issue #51\n"
+            "- 状態: example/other Issue #52 の対応中。"
+            "詳細は Issue #53 を参照\n"
+            "Issue #54\n"
+            "- 対象: Issue #55\n",
+            REPO)
+        self.assertEqual(by_issue, {
+            (REPO, 55): {"task_id": "TASK-EXAMPLE-30",
+                         "implementer": "dot",
+                         "impl_label": "Dot"}})
+
+    def test_section_multiple_target_lines(self):
+        # Every target line in a section counts (the real
+        # ledger lists one Issue per target line when a task
+        # owns several).
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-31\n"
+            "- 対象: Issue #43\n"
+            "- 対象: example/other Issue #44\n"
+            "- 担当: Claude\n",
+            REPO)
+        self.assertEqual(by_issue[(REPO, 43)]["task_id"],
+                         "TASK-EXAMPLE-31")
+        self.assertEqual(
+            by_issue[("example/other", 44)]["implementer"],
+            "claude")
+        self.assertEqual(len(by_issue), 2)
+
+    def test_section_target_label_must_be_exact(self):
+        # A label that merely starts with the same characters
+        # ("対象外", out of scope) is not a target line, and
+        # its references are prose.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-32\n- 担当: Dot\n"
+            "- 対象外: Issue #43\n"
+            "- 対象範囲: example/other Issue #44\n"
+            "- 対象: Issue #45\n",
+            REPO)
+        self.assertEqual(by_issue, {
+            (REPO, 45): {"task_id": "TASK-EXAMPLE-32",
+                         "implementer": "dot",
+                         "impl_label": "Dot"}})
+
+    def test_section_target_line_fullwidth_colon(self):
+        # The target label also accepts a full-width colon.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-33\n- 担当: Dot\n"
+            "- 対象： Issue #43\n",
+            REPO)
+        self.assertEqual(by_issue[(REPO, 43)]["task_id"],
+                         "TASK-EXAMPLE-33")
+
+    def test_section_without_target_line_has_no_entries(self):
+        # A section whose target line names no Issue (here a
+        # file path) and whose prose mentions Issues declares
+        # nothing: the prose mentions are not targets.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-34\n"
+            "- 対象: example/widgets `.github/workflows/x.yml`\n"
+            "- 担当: Muse\n"
+            "- 状態: Issue #43 の対応と Issue #44 の確認が済んだ\n",
+            REPO)
+        self.assertEqual(by_issue, {})
+
+    def test_section_mixed_decorated_references(self):
+        # Decorated qualified, bare and unrecognizable
+        # references mixed in one section are told apart:
+        # each lands where it belongs, and the unrecognizable
+        # ones produce no entry at all.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-27\n- 担当: Claude\n"
+            "- 対象: `example/other` Issue #43 と Issue #44、"
+            "example/other#45\n"
+            "- 参考: `https://host/a/b/` Issue #46\n"
+            "- 参考: https://host/a/b/\n"
+            "Issue #47\n",
+            REPO)
+        self.assertEqual(
+            by_issue[("example/other", 43)]["implementer"],
+            "claude")
+        self.assertEqual(by_issue[(REPO, 44)]["implementer"],
+                         "claude")
+        self.assertEqual(
+            by_issue[("example/other", 45)]["implementer"],
+            "claude")
+        for num in (46, 47):
+            self.assertNotIn((REPO, num), by_issue)
+            self.assertNotIn(("example/other", num), by_issue)
+        self.assertEqual(len(by_issue), 3)
+
+    def test_section_mixed_references(self):
+        # Qualified, bare and unrecognizable references mixed
+        # in one section: only the first two produce entries.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-15\n- 担当: Claude\n"
+            "- 対象: example/other Issue #43 と Issue #44\n"
+            "- 参考: https://example.com/a/b Issue #45\n",
+            REPO)
+        self.assertEqual(
+            by_issue[("example/other", 43)]["implementer"],
+            "claude")
+        self.assertEqual(by_issue[(REPO, 44)]["implementer"],
+                         "claude")
+        self.assertNotIn(("example/other", 45), by_issue)
+        self.assertNotIn((REPO, 45), by_issue)
+        self.assertEqual(len(by_issue), 2)
 
 
 def make_pr(number, body="", draft=False, head=HEAD_A, updated="2026-01-01T00:00:00Z"):
@@ -2122,9 +2519,52 @@ class RepoCardsTest(unittest.TestCase):
                "impl_label": "Claude"}
         self.prs = [make_pr(31, draft=True, body=(
             "- task_id: `TASK-BODY-9`\n- 実装担当: Dot\n"))]
-        cards = sd.repo_cards(REPO, {}, {31: led}, {}, {}, self.now)
+        cards = sd.repo_cards(REPO, {}, {(REPO, 31): led}, {}, {},
+                              self.now)
         self.assertEqual(cards[0]["task_id"], "TASK-LEDGER-1")
         self.assertEqual(cards[0]["waiting_on"], "claude")
+
+    def test_ledger_entry_for_other_repo_does_not_leak(self):
+        # A ledger entry keyed to another repository must not
+        # assign this repository's same-numbered Issue; the entry
+        # for this repository does.
+        led = {"task_id": "TASK-OTHER-1", "implementer": "dot",
+               "impl_label": "Dot"}
+        self.issues = [make_issue(43)]
+        cards = sd.repo_cards(REPO, {}, {},
+                              {("example/other", 43): led}, {},
+                              self.now)
+        self.assertIsNone(cards[0]["task_id"])
+        self.assertEqual(cards[0]["waiting_on"], "unknown")
+        cards = sd.repo_cards(REPO, {}, {}, {(REPO, 43): led}, {},
+                              self.now)
+        self.assertEqual(cards[0]["task_id"], "TASK-OTHER-1")
+        self.assertEqual(cards[0]["waiting_on"], "dot")
+
+
+    def test_ledger_key_case_mismatch_still_assigns(self):
+        # Ledger maps keyed in a different case than the target
+        # repository (and vice versa) must still join, while the
+        # card keeps the repository spelling it was built for.
+        led = {"task_id": "TASK-CASE-1", "implementer": "dot",
+               "impl_label": "Dot"}
+        self.issues = [make_issue(43)]
+        cards = sd.repo_cards(REPO, {}, {},
+                              {("EXAMPLE/WIDGETS", 43): led}, {},
+                              self.now)
+        self.assertEqual(cards[0]["task_id"], "TASK-CASE-1")
+        self.assertEqual(cards[0]["repo"], REPO)
+        # Target side carrying the formal capitalisation.
+        cards = sd.repo_cards("Example/Widgets", {}, {},
+                              {(REPO, 43): led}, {}, self.now)
+        self.assertEqual(cards[0]["task_id"], "TASK-CASE-1")
+        self.assertEqual(cards[0]["repo"], "Example/Widgets")
+        # Same for a PR-table entry.
+        self.prs = [make_pr(31, draft=True)]
+        cards = sd.repo_cards(REPO, {},
+                              {("Example/Widgets", 31): led}, {}, {},
+                              self.now)
+        self.assertEqual(cards[0]["task_id"], "TASK-CASE-1")
 
 
 class ConfigureTest(unittest.TestCase):
@@ -2299,7 +2739,8 @@ class TaskMergeTest(unittest.TestCase):
                "impl_label": "Dot"}
         self.prs = [make_pr(10, draft=True),
                     make_pr(11, body=body_a())]
-        cards = sd.repo_cards(REPO, {}, {10: led, 11: led}, {}, {},
+        cards = sd.repo_cards(REPO, {},
+                              {(REPO, 10): led, (REPO, 11): led}, {}, {},
                               self.now)
         self.assertEqual(len(cards), 1)
         card = cards[0]
@@ -2315,8 +2756,8 @@ class TaskMergeTest(unittest.TestCase):
                "impl_label": "Claude"}
         self.issues = [make_issue(3)]
         self.prs = [make_pr(10, draft=True)]
-        cards = sd.repo_cards(REPO, {}, {10: led}, {3: led}, {},
-                              self.now)
+        cards = sd.repo_cards(REPO, {}, {(REPO, 10): led},
+                              {(REPO, 3): led}, {}, self.now)
         self.assertEqual(len(cards), 1)
         self.assertEqual(
             {(i["kind"], i["number"]) for i in cards[0]["items"]},
@@ -2326,16 +2767,21 @@ class TaskMergeTest(unittest.TestCase):
         self.prs = [make_pr(10, draft=True), make_pr(11, draft=True)]
         cards = sd.repo_cards(
             REPO, {},
-            {10: {"task_id": "TASK-A", "implementer": None,
-                  "impl_label": None},
-             11: {"task_id": "TASK-B", "implementer": None,
-                  "impl_label": None}},
+            {(REPO, 10): {"task_id": "TASK-A", "implementer": None,
+                          "impl_label": None},
+             (REPO, 11): {"task_id": "TASK-B", "implementer": None,
+                          "impl_label": None}},
             {}, {}, self.now)
         self.assertEqual(len(cards), 2)
 
 
 class LedgerScopeTest(unittest.TestCase):
-    """The delegation ledger applies to its own repository only."""
+    """Ledger entries land only on the repository they name.
+
+    Unqualified entries belong to --ledger-repo; an entry qualified
+    with another repository's name applies to that repository, and
+    never leaks onto a same-numbered Issue/PR elsewhere.
+    """
 
     def setUp(self):
         sd._checks_cache.clear()
@@ -2394,6 +2840,92 @@ class LedgerScopeTest(unittest.TestCase):
         # for example/widgets: no task/implementer may leak across.
         self.assertIsNone(by_repo["example/other"]["task_id"])
         self.assertEqual(by_repo["example/other"]["waiting_on"],
+                         "unknown")
+
+    def test_qualified_row_applies_to_its_own_repo(self):
+        with open(self.ledger, "w", encoding="utf-8") as f:
+            f.write("| example/other#1 | TASK-EXAMPLE-10 | Claude | "
+                    "ユーザー | 進行中 |\n")
+        with redirect_stdout(io.StringIO()):
+            sd.main()
+        with open(self.snapshot, encoding="utf-8") as f:
+            data = json.load(f)
+        by_repo = {c["repo"]: c for c in data["cards"]}
+        self.assertEqual(by_repo["example/other"]["task_id"],
+                         "TASK-EXAMPLE-10")
+        self.assertEqual(by_repo["example/other"]["waiting_on"],
+                         "claude")
+        self.assertIsNone(by_repo["example/widgets"]["task_id"])
+
+    def test_case_mismatched_qualifier_applies_to_its_own_repo(self):
+        def stub(*args):
+            if args[0] == "pr-list":
+                return {"status": 200, "pulls": [], "truncated": False}
+            if args[0] == "issue-list":
+                return {"status": 200, "issues": [make_issue(1)],
+                        "truncated": False}
+            if args[0] == "checks":
+                return {"status": 200, "check_runs": [
+                    {"status": "completed", "conclusion": "success"}]}
+            raise AssertionError(args)
+        sd.gh = stub
+        with open(self.ledger, "w", encoding="utf-8") as f:
+            f.write("## TASK-EXAMPLE-22\n- 担当: Claude\n"
+                    "- 対象: Example/Other Issue #1\n")
+        with redirect_stdout(io.StringIO()):
+            sd.main()
+        with open(self.snapshot, encoding="utf-8") as f:
+            data = json.load(f)
+        by_repo = {c["repo"]: c for c in data["cards"]}
+        self.assertEqual(by_repo["example/other"]["task_id"],
+                         "TASK-EXAMPLE-22")
+        self.assertIsNone(by_repo["example/widgets"]["task_id"])
+
+    def test_main_with_capitalised_target_and_ledger_repo(self):
+        # --repos and --ledger-repo carrying the formal
+        # capitalisation: the unqualified entry still joins,
+        # and the card keeps the configured spelling.
+        sys.argv = ["sync_dashboard.py", "--gh-api", "dummy",
+                    "--watch-json", self.watch,
+                    "--ledger-md", self.ledger,
+                    "--snapshot", self.snapshot,
+                    "--repos", "Example/Widgets",
+                    "--ledger-repo", "EXAMPLE/WIDGETS"]
+        with redirect_stdout(io.StringIO()):
+            sd.main()
+        with open(self.snapshot, encoding="utf-8") as f:
+            data = json.load(f)
+        self.assertEqual(len(data["cards"]), 1)
+        card = data["cards"][0]
+        self.assertEqual(card["repo"], "Example/Widgets")
+        self.assertEqual(card["task_id"], "TASK-EXAMPLE-9")
+
+    def test_qualified_section_applies_to_its_own_repo(self):
+        def stub(*args):
+            if args[0] == "pr-list":
+                return {"status": 200, "pulls": [], "truncated": False}
+            if args[0] == "issue-list":
+                return {"status": 200, "issues": [make_issue(1)],
+                        "truncated": False}
+            if args[0] == "checks":
+                return {"status": 200, "check_runs": [
+                    {"status": "completed", "conclusion": "success"}]}
+            raise AssertionError(args)
+        sd.gh = stub
+        with open(self.ledger, "w", encoding="utf-8") as f:
+            f.write("## TASK-EXAMPLE-11\n- 担当: Claude\n"
+                    "- 対象: example/other Issue #1\n")
+        with redirect_stdout(io.StringIO()):
+            sd.main()
+        with open(self.snapshot, encoding="utf-8") as f:
+            data = json.load(f)
+        by_repo = {c["repo"]: c for c in data["cards"]}
+        self.assertEqual(by_repo["example/other"]["task_id"],
+                         "TASK-EXAMPLE-11")
+        self.assertEqual(by_repo["example/other"]["waiting_on"],
+                         "claude")
+        self.assertIsNone(by_repo["example/widgets"]["task_id"])
+        self.assertEqual(by_repo["example/widgets"]["waiting_on"],
                          "unknown")
 
 
