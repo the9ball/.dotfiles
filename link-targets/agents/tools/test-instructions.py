@@ -1856,7 +1856,7 @@ class InstructionTests(unittest.TestCase):
                     self.fail(str(error))
 
     def test_delegation_prompt_reporting_destination_default(self) -> None:
-        """Pin the Issue/PR reporting default for delegation prompts without widening posting authority."""
+        """Pin the Issue/PR reporting destination and readable references without widening posting authority."""
         root = VALIDATOR.instruction_root(SCRIPT)
         kernel = VALIDATOR.read_source(root, "link-targets/agents/AGENTS.md")
         instructions = VALIDATOR.read_source(root, "web-agents/chatgpt/custom-instructions.md")
@@ -1882,6 +1882,27 @@ class InstructionTests(unittest.TestCase):
             "This reporting default applies in ordinary operation and does not activate Orchestrator Mode",
             instructions,
         )
+
+        common = VALIDATOR.read_source(root, "autonomous-agents/custom-instructions.md")
+        for sentence in (
+            "## Issue・Pull Request の参照表記",
+            "人が読む報告や依頼、引き継ぎで Issue や Pull Request を参照するときは",
+            "番号だけでなくタイトルを併記し、確認済みのリンクが利用できる場合はそのリンクを付けてください。",
+            "チャットや Slack の投稿、GitHub の Issue・Pull Request の本文とコメントにも適用します。",
+            "例えば Markdown では `[PR #番号 タイトル](確認済みURL)` の形にし、Markdown リンクを使えない場合は `PR #番号「タイトル」 URL` のように記載してください。",
+            "複数リポジトリを扱う場合や参照先が別リポジトリの場合は `owner/repository` も併記してください。",
+            "独立して読める各メッセージまたは文書で、各対象の初出時にこの表記を使い、以降は対象が明白な範囲で番号だけに省略できます。",
+            "長い文書や複数の対象を扱う記述では、読み手が対象を見失わないよう必要に応じて再併記してください。",
+            "タイトルが長い場合は、意味と識別に必要な部分を保ち、省略したことを示して短縮できます。",
+            "タイトルとリンクは確認できたものを使い、確認できないタイトルはその旨を示し、無理にリンクを付けたり推測で補ったりしないでください。",
+            "当該 Issue・Pull Request のページで対象が明白な自己言及、同じ行や同じ項目にタイトルが明示される表記は重複させる必要はありません。",
+            "番号を自動リンクするだけでタイトルが表示されないことは、他の Issue・Pull Request のタイトルを省略する理由にはなりません。",
+            "引用原文、コード・コマンド、既存の必須テンプレートや宣言フッター、機械処理用の識別子・記法（`Closes #123` など）、コミットメッセージはこの規定の対象外とし、既存の形式を変えないでください。",
+            "情報の取得・開示・投稿に関する既存の認可と制約を優先し、タイトルやリンクを取得・開示できない場合は、その情報を取得したり開示したりしないでください。",
+            "元の提示先とは異なる相手や場所への転載・転送でも同様とします。",
+        ):
+            with self.subTest(sentence=sentence):
+                self.assertIn(sentence, common)
 
     def test_gemini_settings_text_is_self_contained(self) -> None:
         """Pin the safeguards in Gemini's settings text and keep it independent of fetched instructions."""
