@@ -2123,6 +2123,9 @@ class InstructionTests(unittest.TestCase):
         for source in (lifecycle, coordinator):
             self.assertIn("role, channel (direct instruction, paste, or post), source reference, and applicable head/epoch", source)
         self.assertIn("include the shared work key and the assigned Worker role.", coordinator)
+        self.assertIn("record each post in the ledger, with its comment ID (or an identifier that uniquely identifies an equivalent historical record) and content hash or last-edited time for an Issue or PR post.", coordinator)
+        self.assertNotIn("(or the Issue or PR number for a description edit)", coordinator)
+        self.assertIn("the notice's comment ID (or the Issue or PR number for a description)", coordinator)
         header = "[参謀→司令官] key=<作業キー> source=<出典>"
         kickoff = guide.split("### Three-layer kickoff", 1)[1].split("### Two-layer kickoff", 1)[0]
         follow_up = guide.split("### Follow-ups and fallback", 1)[1].split("\n### ", 1)[0]
