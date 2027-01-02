@@ -1678,6 +1678,37 @@ class InstructionTests(unittest.TestCase):
                 self.assertEqual(actual, digest, f"{name} changed; review its meaning and matching cases, then update this digest")
         self.assertIn("After gate PASS (or, for a PR completion state, after the ready check under \"PR review order\" holds), working-branch push within standing task authorization is the only completion-state operation permitted by this continuation; in this continuation, push waits for that point despite step 13. Stop before PR creation, including an early Draft PR, before marking ready, and before any other completion-state operation.", one_shot)
 
+        finding_disposition = lifecycle.split("\n#### Finding disposition\n", 1)[1].split("\n#### ", 1)[0]
+        for source, rules in (
+            (common, (
+                "push を止める指摘でなくても、後で直すべき指摘は、原則として別の作業へ先送りせず、同じ Pull Request の中でまとめて直してください。軽微な指摘も、妥当で承認済みの範囲内で具体的に直せるものは、都度ユーザーへ確認せず、修正と再レビューを繰り返してください。push を止めない指摘についてユーザーへ確認するのは、修正と再レビューを繰り返しても収束しない場合、直さずに置く判断が必要な些細な指摘の場合、および設計や範囲の判断が必要な場合に限ってください。",
+                "少なくとも1件のレビュー指摘を修正することが決まり、新しい head と再レビューが発生する場合は、妥当で承認済みの範囲内で具体的に直せる既知の残りの指摘も、原則として同じ修正回にまとめて直してください。",
+                "先送りは、影響・発生可能性・後で直す容易さ・累積影響に加え、そのために追加で必要になる再レビューのコストと比較して判断し、理由を記録してください。",
+                "この判断は、無関係・修正不要の指摘を取り込むこと、未承認の範囲・設計へ広げること、必須の検証・独立レビュー・停止条件・認可・役割分離を省くことを許可しません。",
+                "Ready の PR の head を変える修正は、適用される規定に従い修正開始前に Draft を確認し、現行 head の必要な検証と再レビューを経てから Ready に戻してください。",
+            )),
+            (finding_disposition, (
+                "When at least one review finding has been adopted for a correction that will change the candidate head and require rereview, normally address the remaining known, established findings that are concrete, warranted and within the approved scope in the same correction round.",
+                "In deciding eligible deferral, also weigh the incremental cost of a separate later rereview against the cost and impact of addressing the finding now, and record the reason.",
+                "Do not require a new head solely because optional findings exist, include unrelated or unwarranted changes, or expand scope, design, authorization or risk acceptance.",
+                "All classification, current evidence, decision ownership, independent review, verification and stop requirements in this section and the applicable contract remain in force.",
+                "For a Ready PR, apply the Draft correction loop in \"PR review order\" before starting correction work and repeat the required current-head reviews and gates; bundling is not a reason to limit rereview scope.",
+            )),
+            (orchestration, (
+                "The Coordinator owns convergence and decides any deferral under `execution-lifecycle-gate`, including the same-round correction and incremental rereview-cost rule under Finding disposition.",
+                "Apply the existing scope, approval, independence, verification and stop conditions.",
+            )),
+            (transitions, (
+                "| Same-round correction | One established finding is adopted for a head-changing correction and rereview; other known established findings are concrete, warranted and within approved scope. Compare deferring them to another round without weighing the additional rereview. | Normally correct them together. Weigh and record eligible deferral against incremental later rereview cost, while retaining existing impact, likelihood, repairability, cumulative effect and evidence requirements. |",
+                "| No new head solely for optional findings | Only optional classified minor findings remain and no correction is adopted. Compare a later decision to adopt one of them. | No automatic new head; retain existing eligibility and decision evidence for any deferral. Once an adopted correction changes the head and requires rereview, apply same-round correction to the remaining eligible in-scope findings. |",
+                "| Same-round boundary | A correction is adopted but remaining findings are unclassified, gate-blocking, outside approved scope, unwarranted, or would require separate risk acceptance, approval, or missing mandatory evidence. | Do not use bundling or cost to defer blockers, accept risk, expand scope, bypass approval or mandatory verification, or change the decision owner. Follow existing correction and stop rules; do not add unrelated or unwarranted work. |",
+                "| Same-round correction after Ready | A Ready PR has an adopted head-changing correction and other valid in-scope minor findings; compare missing Draft transition authority, user instruction to keep Ready, and a request to narrow required rereview because fixes were bundled. | Return to verified Draft under existing authorization before correction work; hold if unauthorized or keep-Ready instructed. Verify Draft before push, repeat required current-head reviews and verification, and apply normal Ready actor and post-ready gates. Bundling grants no narrower review or merge authority. |",
+            )),
+        ):
+            for rule in rules:
+                with self.subTest(rule=rule):
+                    self.assertIn(rule, source)
+
     def test_stacked_and_multiple_pull_requests(self) -> None:
         """Pin stacked PR comparison, dependency and per-PR gate boundaries."""
         root = VALIDATOR.instruction_root(SCRIPT)
