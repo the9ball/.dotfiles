@@ -8,6 +8,7 @@
 | [gmail-filters](gmail-filters/) | Bitwarden のラベル仕様から Gmail の既存フィルタへアドレスを追加する | Linux（WSL2 を含む） | Bitwarden の `gmail-label` 仕様 | Gmail フィルタの更新 |
 | [github-dashboard](github-dashboard/) | 対象リポジトリの Issue/PR の状態と担当を結合し、看板表示用の snapshot を生成する | Muse VM | GitHub API（読み取り）と監視台帳・委任台帳 | snapshot.json |
 | [muse-backup](muse-backup/) | Muse のメモリと常駐ファイルを災害復旧用にバックアップ／復元する | Muse VM（Linux） | Muse ホーム配下の常駐ファイル・メモリ | バックアップ zip とマニフェスト（ローカルファイル） |
+| [output-slim](output-slim/) | CI ログ・API 応答 JSON・大きな diff を、文脈に入れる前に要約する（エラー抽出・構造要約・ファイル別集計） | エージェントの実行環境（Linux） | ログ / JSON / diff のファイルまたは標準入力 | 要約テキスト（元・要約後文字数と削減率つき） |
 | [pr-watch](pr-watch/) | 複数リポジトリの open な PR を監視し、AI エージェントのレビューが必要になったものと、レビュー後の新しいコメントを知らせる。レビューごとの一時的な clone の準備と片付けもする | PC（Windows / Linux） | GitHub API（読み取り）と、レビュー済み head・投稿したコメントの記録 | 通知（標準出力の 1 行） |
 
 ## リポジトリに入れてよいもの・いけないもの
