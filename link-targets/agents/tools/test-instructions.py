@@ -1473,9 +1473,18 @@ class InstructionTests(unittest.TestCase):
         authorization = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/external-operation-authorization/SKILL.md")
         github = VALIDATOR.read_source(root, f"{VALIDATOR.SKILLS}/github/SKILL.md")
         for source, clause in (
+            (common, "PR 本文は次の現行状態とゲート条件に絞ってください。"),
+            (common, "マージ／Apply 前のゲート条件（満たすべき状態・必須証拠・判断者・未了の認可）"),
+            (common, "現在の未了判断への参照に限定してください。"),
+            (common, "現行 head であっても、実行ログ、コマンド列、個別実行の経過、操作の詳細手順・実施順、詳細な申し送りは本文に置かず"),
+            (common, "各規定が本文記載を求める項目は維持してください。"),
             (common, "旧合格や承認を現行 head の証拠にしない"),
             (common, "作成時 AI 申告 footer は byte-for-byte で維持"),
             (authorization, "replace the current-state presentation rather than appending history"),
+            (authorization, "Gates before merge or Apply: required states, evidence, decision owners and outstanding authorization."),
+            (authorization, "Minimal handoff boundary: only submitter and designated Ready actor identities and roles"),
+            (authorization, "items another applicable contract requires in the body; this presentation rule does not remove them."),
+            (authorization, "detailed handoffs and FIX history outside the body even for the current head."),
             (authorization, "Never use old PASS, acceptance or review_gate as current evidence."),
             (authorization, "HOLD when preservation is impossible or uncertain."),
             (authorization, "Do not expose private ledger details or alter existing reviewed comments, commits, or adoption records."),
@@ -1485,9 +1494,16 @@ class InstructionTests(unittest.TestCase):
             (authorization, "No retroactive bulk rewrite or new authority"),
             (lifecycle, "replace the current-status presentation without reproducing prior-head results"),
             (order, "Keep the current exact-head ready-check section, including an explicit not-established status when evidence is pending."),
+            (order, "Preserve its current review-seat conclusions, CI and explicit established/not-established status for existing consumers; their display establishes no gate or authority."),
+            (order, "Keep execution logs, commands, detailed operating sequences and detailed handoff records in authorized historical records or canonical procedure documents"),
+            (order, "use authorized handoff records for the details."),
+            (order, "Retain necessary evidence references rather than reproducing execution logs."),
             (order, "not as a copied old ready check or prior CLEAR, CI or acceptance."),
             (order, "Keep their current-head evidence and the designated actor's identity, delegation boundary and authorization ceiling"),
             (orchestration, "Replace the current-state PR body rather than accumulating FIX history"),
+            (orchestration, "the minimal handoff boundary under that presentation rule."),
+            (orchestration, "the current PR body contains result summaries and needed references, not those details or obsolete results."),
+            (github, "Keep detailed execution and handoff evidence in authorized records referenced from the body."),
             (github, "No existing-body hash precondition applies to first creation."),
             (github, "Immediately before each authorized update of an existing PR body"),
             (github, "send the hash of that exact current body"),
@@ -1497,6 +1513,11 @@ class InstructionTests(unittest.TestCase):
             (transitions, "Same-head refresh does not duplicate results; no prior-head acceptance or gate transfers."),
             (transitions, "Preserve fixed anchor and both comparison identities as current composite evidence"),
             (transitions, "pending evidence cannot establish ready."),
+            (transitions, "Keep current result summaries and references, required prerequisite states, decision owners and outstanding authorization."),
+            (transitions, "dashboard display grants no gate or authority."),
+            (transitions, "do not reproduce detailed handoffs or drop other mandatory current evidence."),
+            (standing, "Separate execution detail into authorized records; preserve current gates, acceptance conditions, required sections and creation footer byte-for-byte."),
+            (standing, "Replace only after evidence is retrievable in an authorized record; HOLD if unsafe or uncertain."),
             (standing, "HOLD when preservation is uncertain."),
             (standing, "independent head check and body precondition are not a joint CAS."),
             (standing, "retain other records and immutable creation footer, supplement later participants, no retroactive rewrite or new authority."),
@@ -1546,6 +1567,7 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("a case already checked during detailed review against text identical to the final candidate need not be rechecked", stage_two)
         self.assertIn("For a verified non-operational candidate, stage 2 takes the tabletop form defined there, or the stage-2 skip recorded under that section's conditions.", lifecycle)
         self.assertIn("Stage 2 is satisfied by the tabletop stage-2 record. Record the classification evidence, case results, and pin-detection results in the ledger", transitions)
+        self.assertIn("summarize them with necessary references in the current exact-head PR body.", transitions)
         self.assertIn("The candidate is operational. Ordinary stage 2 is required; hold gate PASS until operational stage-2 cases succeed on the final candidate.", transitions)
         self.assertIn("the tabletop form does not satisfy stage 2 for it. Establish the classification or run ordinary stage 2.", transitions)
         self.assertIn("recorded with the classification evidence and distinct from the user-review SKIPPED, satisfies stage 2.", transitions)
