@@ -2,7 +2,8 @@
 
 GitHub を定期的に調べ、レビューが必要になった open な PR と、レビューの後に付いたコメントを、標準出力へ 1 行ずつ出すスクリプトです。
 AI エージェントが常駐プロセスとして動かし、標準出力の 1 行を 1 つの通知として受け取る使い方を想定しています。
-GitHub へは `gh` で読み取るだけで、投稿や変更はしません。
+`pr_watch.py` 自体は `gh` で読み取るだけで、投稿や変更はしません。
+Codex で通知から処理を起動するときは、後述の専用エントリポイントを明示的に選びます。
 
 `review-watch` Skill は、自分がレビュアーに指名された PR を人に知らせるためのものです。
 こちらは、指名の有無にかかわらず、指定したリポジトリの PR を head 単位で追跡します。
@@ -117,6 +118,123 @@ Monitor でも動かせますが、時間制限があり、切れるたびに Cl
 同じディレクトリで新しく起動すると、残っていた古いプロセスは、待機中なら数秒以内に、取得中なら実行中の取得が終わりしだい自分で終了します。PR 一覧の取得は最長で約 1 分です。コメントの取得は `gh` を追跡中の PR の数に応じて何度か呼ぶので、応答が遅いとさらにかかります。その間も通知は重複しません。
 
 ブランチを切り替えると作業ツリーのスクリプトが消えたり変わったりするので、監視には、Git で追跡されない場所（例: `.local/pr-watch/`）へコピーしたスクリプトを使います。
+
+## Codex で通知から処理を起動する
+
+`codex_watch.py` は、通知を永続キューに保存し、処理対象があるときだけ保存済みの Codex CLI ジョブを起動します。
+ジョブは独立サブエージェントによるレビューを依頼し、根拠を確認してから、許可されたレビュー結果・返信・質問を対象スレッドへ投稿します。
+その間も watcher は取得を続けます。何も変わらない間はモデルを起動しません。
+
+既存の Claude Code 用コマンドと stdout 通知はそのまま利用できます。
+Codex 専用経路は別エントリポイントであり、元の対話型チャットを再開するのではなく、通知ごとに自己完結した CLI ジョブを実行します。
+同じ state-dir は一つの担当だけで使用します。別の state-dir で同時に動かす場合も、担当リポジトリを重複させないでください。
+
+### 起動の前提
+
+- Python 3.12 以降、既存の `gh` 認証と Codex CLI のログインを用意します。プログラムは login/refresh やアカウントの切替をしません。
+- Codex CLI は `exec --subagents --json --output-schema --output-last-message` を利用できるものを使います。
+  Codex home の `default_permissions` は名前付きプロファイルである必要があります。builtin の名前や不明な override は保留し、プログラムが自動で profile/sandbox を切り替えることはありません。
+- `--work-root` はジョブが使う既存 checkout、`--state-dir` は Git で追跡しない永続ディレクトリです。ジョブに必要な作業用 artifact・状態の保存が、その環境の権限で許可されている必要があります。
+- ネットワーク利用には `--allow-network`、結果・返信・質問の追記には別に `--allow-comments` を要求します。
+  運用者は対象リポジトリ、投稿種別、既存認証の実行主体、開示範囲について委任・認可を確認してから指定してください。これらのオプションは権限や投稿認可を追加するものではありません。
+
+たとえば、対象と保存先を明示して起動します。Windows でも実体の Python と Codex executable を指定できます。
+
+```sh
+python3 codex_watch.py watch \
+  --repo owner/name --repo owner/other \
+  --state-dir /path/to/ignored/state \
+  --work-root /path/to/existing/checkout \
+  --allow-network --allow-comments
+```
+
+ブランチ切替の影響を避けるため、常駐運用には `pr_watch.py`、`codex_watch.py`、`review_workspace.py` を同じ Git 非追跡ディレクトリへコピーしたものを使います。
+運用データや端末固有の保存先をこのリポジトリの設定へ書き込みません。
+
+### ジョブと処理完了
+
+初回 Ready の通知、レビュー済み PR の新 head（Draft を含む）、追跡中 PR/Issue の新規コメント、取得失敗・回復を処理します。
+マージ・クローズ後のコメントも既存の追跡条件に従って扱います。
+レビュー開始の前には head、対象条件、CI、review record を再確認し、古い head・閉じた PR・後続 CI に置き換わったレビュー通知は失効として扱います。
+CI 実行中や初回レビュー前の Draft は待機します。
+
+レビューの上限は PR ごとに `--daily-limit`（既定5）、ジョブ全体は `--max-jobs-per-day`（既定20）で調整できます。
+全体上限は無人運用の使用量を抑えるための運用値です。到達しても取得やキューは止めず、保留状態を残して翌日に再評価します。
+上限を理由に未処理を完了扱いにはしません。
+同じ保留キューの再照合は `--interval-seconds` の間隔に制限します。新しいイベント・明示的な復旧・日付の変更では再評価し、配送する直前には最新情報を取得します。
+再照合の取得失敗はリポジトリごとに保留し、ほかのリポジトリの配送を続けます。取得できない対象を閉鎖済みとは扱いません。
+`status` は状態を作成・更新せず、`fetch_health` で各リポジトリの直近の再照合結果と最終成功時刻を確認できます。これは配送前の再照合の記録であり、待機中のすべての定期取得を表すものではありません。
+
+`--model` と `--effort` は別々の任意指定です。未指定のフィールドは CLI home の既定値を使い、対話型チャットの設定を自動継承したとは扱いません。
+通知から起動するジョブは保存され、session ID はローカルに記録します。`--last` や `--ephemeral` は使用しません。
+ジョブの stdin は UTF-8 の依頼ファイル、stdout/stderr と最終結果は所有を記録した OS 一時ディレクトリへ保存します。
+完了結果と session ID を状態に保存して照合した後、呼出用の一時ディレクトリを削除します。結果不明のジョブは、復旧時の確認に必要な証跡を保持します。
+子だけで通知フック用の `NTFY_TOPIC` を外し、`JAPANESE_GUARD_DISABLE=1` を設定します。他の環境・認証・proxy/sandbox 設定は維持します。
+
+永続 outbox は、検出済み状態を進める前に保存します。
+取得失敗・回復の通知保存後に停止した場合も、次の取得で永続通知と従来の失敗回数を照合し、次の状態変化を検出します。この照合は Codex 経路だけで有効です。
+イベントの世代と配送 attempt を持ち、終了コード0だけでは完了にしません。ジョブの正常完了と対象 event の明示結果を照合し、レビューでは実際の head の記録も確認します。
+コメント・質問については、ジョブが投稿と記録を確認したという明示結果を受け取り、adapter 自体が投稿内容や記録の対応を再検証するものではありません。
+キュー保存後に自己投稿の記録が追加された場合も、配送前にスレッドとコメント ID の完全一致を確認して除外します。コメントの失効にはこの記録、レビューの失効には現状または新しい同等世代の根拠が必要です。取得失敗・回復を根拠なく失効扱いにはしません。
+元の通知、外部コメント、ジョブの使用量制限を、新しい認可や未実施レビューの合格証拠として扱いません。
+merge、auto-merge、Issue close、Ready 化、権限変更、repository source の修正はこのジョブの許可に含みません。
+
+### 状態確認と Claude/Codex の切替
+
+```sh
+python3 codex_watch.py status --repo owner/name --state-dir /path/to/ignored/state
+python3 codex_watch.py pause --repo owner/name --state-dir /path/to/ignored/state
+```
+
+`pause` で新規配送を凍結し、旧 watcher の新しい通知を停止してから、旧ジョブと子孫の終了、投稿結果を確認します。
+owner が交代しただけでは、既に起動したモデル処理や Claude 側のレビューの終了確認にはなりません。
+未解決の attempt がある間は、引渡しや新規ジョブを開始しません。
+
+Codex から Claude へ戻す場合は、pause と終了・投稿の確認後に保存済み通知を出力します。
+
+```sh
+python3 codex_watch.py handoff --repo owner/name --state-dir /path/to/ignored/state
+```
+
+この出力を Claude の担当セッションへ渡します。出力しただけでは処理済みになりません。
+Claude 側でレビューや返信を処理して既存の `record`、`record-comment`、質問の記録を更新し、照合した event を明示的に確認します。
+
+```sh
+python3 codex_watch.py ack --repo owner/name --state-dir /path/to/ignored/state \
+  --event-id EVENT_ID --confirm-prior-processes-ended-and-effects-reconciled
+```
+
+引渡し後に head が変わった、PR が閉じた、完了済み CI の結果が変わったレビュー通知は、`ack` に `--superseded` を付けます。
+現在の GitHub 情報を照合できた場合だけ失効として終端し、実施していないレビューの記録を要求しません。CI 実行中や取得失敗では失効にしません。
+
+その後に既存の Claude Code 用 watcher を起動します。
+Claude から Codex へ移る場合も、先に旧通知の停止とレビューの終了・投稿確認を行います。
+既に通知済みで未レビューの head は再評価しますが、legacy の履歴に残っていない過去コメントの全再構成は保証しません。
+切替時は `status` と回答待ちの質問も確認してください。
+Codex の起動だけでは pause を解除せず、未解決の attempt と handoff がなくなってから明示的に再開します。
+Codex を以前使用した保存先へ Claude から戻るときも、起動前に `resume` を実行します。legacy 側で通知済みの未レビュー head を再評価し、既存の outbox とレビュー記録は保持します。
+
+```sh
+python3 codex_watch.py resume --repo owner/name --state-dir /path/to/ignored/state
+```
+
+起動途中や投稿後に停止したジョブは結果不明として残します。記録やログ、GitHub の投稿を確認し、旧プロセスと子孫の終了・未反映の副作用を照合したうえでだけ再試行します。
+
+```sh
+python3 codex_watch.py retry --repo owner/name --state-dir /path/to/ignored/state \
+  --attempt-id ATTEMPT_ID --confirm-prior-processes-ended-and-effects-reconciled
+```
+
+一部の event だけ投稿・記録が済んでいる場合は、照合した ID を `--handled-event-id EVENT_ID` で指定します（複数指定可）。
+指定分は運用者による確認済みとして終端し、残りだけを配送へ戻します。レビュー event には実際の head の記録も必要です。
+投稿済みと未処理が混在する場合に、この指定を省いて一括再送しないでください。
+
+使用量制限による停止は `failure_kind: usage_limit` と、確認できた解除時刻または `reset_at: unknown` を残します。確認できた解除時刻より前には再試行できません。
+解除時刻が不明な場合は、制限が解除されたことの確認またはユーザーによる再試行判断を得てから、`retry` に `--approve-usage-limit-retry` を追加します。旧プロセス・子孫の終了と副作用の照合も別途必要で、このオプションだけでは代替できません。
+
+実行中のジョブや結果不明の attempt を、リース切れや失敗の終了コードだけで自動再送しません。
+子を起動できなかった `no_effect` の attempt も、明示的に復旧するまで新規配送とモード切替を保留します。
+認証・権限・profile・必要な能力が不足する場合も、別の provider、アカウント、sandbox に置き換えず保留します。
 
 ## レビュー用の clone の準備と片付け
 

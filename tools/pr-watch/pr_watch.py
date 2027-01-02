@@ -79,6 +79,20 @@ class Comment:
     url: str
 
 
+@dataclass(frozen=True)
+class Notification:
+    """Describe a detected event without copying untrusted titles or comment bodies."""
+
+    kind: str
+    repository: str
+    key: str
+    head: str | None = None
+    ci: str | None = None
+    comment_id: str | None = None
+    url: str | None = None
+    created: str | None = None
+
+
 def classify_ci(checks: list[dict]) -> str:
     """Return ``none``, ``pending``, ``unknown``, ``failed``, or ``passed`` for a rollup."""
     if not checks:
@@ -380,8 +394,16 @@ class Watcher:
                  fetch: Callable[[str], list[PullRequest]] = fetch_pull_requests,
                  clock: Callable[[], float] = time.time,
                  fetch_comments: Callable[[str, str, list[str]], list[Comment]] = fetch_comments,
+                 *, notification_sink: Callable[[Notification, str], None] | None = None,
+                 health_reconciler: Callable[[str, str, dict], None] | None = None,
                  ) -> None:
-        """Claim the state directory, which makes any earlier watcher on it stop."""
+        """Claim the state directory and optionally persist notifications through a sink.
+
+        The sink runs with the state lock held and must not acquire that lock again.
+        It must return only after accepting the event durably.
+        The optional health reconciler also runs under that lock and may repair the
+        supplied failure counters before each next failure or recovery transition.
+        """
         self.repositories = repositories
         self.state_directory = state_directory
         self.stable_seconds = stable_seconds
@@ -389,6 +411,8 @@ class Watcher:
         self.fetch = fetch
         self.clock = clock
         self.fetch_comments = fetch_comments
+        self.notification_sink = notification_sink
+        self.health_reconciler = health_reconciler
         self.first_since = github_time(clock() - COMMENT_OVERLAP_SECONDS)
         self.notified = False
         state_directory.mkdir(parents=True, exist_ok=True)
@@ -407,9 +431,14 @@ class Watcher:
         except FileNotFoundError:
             return False
 
-    def notify(self, line: str) -> None:
-        """Print one notification line and remember that there was one."""
-        print(line, flush=True)
+    def notify(self, line: str, notification: Notification | None = None) -> None:
+        """Accept an event through the optional sink or the unchanged stdout transport."""
+        if self.notification_sink is None:
+            print(line, flush=True)
+        else:
+            if notification is None:
+                raise WatchError("永続通知に構造化データがありません")
+            self.notification_sink(notification, line)
         self.notified = True
 
     def poll(self) -> None:
@@ -430,11 +459,12 @@ class Watcher:
             with locked_state(self.state_directory):
                 if not self.is_owner():
                     return False
-                failures = read_json(self.failures_path, {})
+                failures = self.read_failures(repository, label)
                 failures[label] = failures.get(label, 0) + 1
                 if failures[label] == FAILURES_BEFORE_REPORT:
                     self.notify(f"取得エラー: {label} の取得が {FAILURES_BEFORE_REPORT} 回続けて"
-                                f"失敗しました。回復したら知らせます。{error}")
+                                f"失敗しました。回復したら知らせます。{error}",
+                                Notification("failure", repository, label))
                 write_json(self.failures_path, failures)
             return True
         # The lock keeps a new watcher from claiming the state between the
@@ -442,13 +472,24 @@ class Watcher:
         with locked_state(self.state_directory):
             if not self.is_owner():
                 return False
-            failures = read_json(self.failures_path, {})
+            failures = self.read_failures(repository, label)
             if label in failures:
                 if failures.pop(label) >= FAILURES_BEFORE_REPORT:
-                    self.notify(f"取得回復: {label} を再び取得できました。")
+                    self.notify(f"取得回復: {label} を再び取得できました。",
+                                Notification("recovery", repository, label))
                 write_json(self.failures_path, failures)
             process(repository, result)
         return True
+
+    def read_failures(self, repository: str, label: str) -> dict:
+        """Reconcile optional durable health evidence before a transition, with the lock held."""
+        failures = read_json(self.failures_path, {})
+        if self.health_reconciler is not None:
+            previous = failures.copy()
+            self.health_reconciler(repository, label, failures)
+            if failures != previous:
+                write_json(self.failures_path, failures)
+        return failures
 
     def process(self, repository: str, pull_requests: list[PullRequest]) -> None:
         """Update one repository's state and print its notifications, with the lock held."""
@@ -469,10 +510,12 @@ class Watcher:
                     or now - entry["first_seen"] < self.stable_seconds
                     or pull_request.ci == entry["notified_ci"]):
                 continue
-            self.notify(self.format_notification(pull_request, reason, entries))
-            # Marked only after printing: a watcher whose reader is gone fails above,
-            # which leaves the notification for its successor. Saved line by line, so
-            # that a failure on a later line does not repeat this one.
+            self.notify(self.format_notification(pull_request, reason, entries),
+                        Notification("review", repository, pull_request.key,
+                                     head=pull_request.head, ci=pull_request.ci,
+                                     url=pull_request.url))
+            # A failed stdout write or durable sink leaves this observation retryable.
+            # Save each accepted event so a later failure does not repeat this one.
             entry["notified_ci"] = pull_request.ci
             write_json(self.watch_path, state | updated)
         write_json(self.watch_path, updated)
@@ -516,8 +559,11 @@ class Watcher:
                 continue
             waiting = len(questions.get(comment.key, []))
             note = f" 回答待ちの質問={waiting}件" if waiting else ""
-            self.notify(f"新しいコメント: {comment.key} 投稿者={comment.author}{note} {comment.url}")
-            # Saved line by line after printing, for the same reasons as in process.
+            self.notify(f"新しいコメント: {comment.key} 投稿者={comment.author}{note} {comment.url}",
+                        Notification("comment", repository, comment.key,
+                                     comment_id=comment.identity, url=comment.url,
+                                     created=comment.created))
+            # Save each accepted event for the same reason as in process.
             entry["notified"][comment.identity] = comment.created
             write_json(self.comments_path, state)
         # Never moved back, or comments no longer remembered would be reported again.
