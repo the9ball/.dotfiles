@@ -2035,10 +2035,8 @@ class ParseLedgerTest(unittest.TestCase):
             by_pr[("example/other", 42)]["implementer"], "dot")
 
     def test_section_path_tail_is_not_a_qualifier(self):
-        # "a/b/c Issue #42" in prose: the path tail "b/c" is not
-        # a repository qualifier, and the bare reference is
-        # dropped too (fail-closed) instead of falling back to
-        # the default repository.
+        # "a/b/c Issue #42" on a prose line: prose lines are
+        # never scanned, so no entry is created at all.
         _, by_issue = sd.parse_ledger(
             "## TASK-EXAMPLE-12\n- 担当: Dot\n"
             "- 参考: a/b/c Issue #42\n",
@@ -2046,11 +2044,8 @@ class ParseLedgerTest(unittest.TestCase):
         self.assertEqual(by_issue, {})
 
     def test_section_url_fragment_is_not_a_reference(self):
-        # A path or URL fragment in section prose ("a/b#12" right
-        # after "/" or ":") is not a qualified Issue reference,
-        # not even by starting the match one character into the
-        # owner name. A URL in front of "Issue #n" also
-        # suppresses the bare fallback.
+        # Path and URL fragments on prose lines are not Issue
+        # references; prose is never scanned.
         _, by_issue = sd.parse_ledger(
             "## TASK-EXAMPLE-8\n- 担当: Dot\n"
             "- 参考: https://example.com/a/b#12 と a/b/c#42、"
@@ -2076,11 +2071,11 @@ class ParseLedgerTest(unittest.TestCase):
             "TASK-EXAMPLE-13")
 
     def test_section_number_must_not_run_into_word(self):
-        # "owner/repo#43oops" and "owner/repo Issue #43oops"
-        # are not references to #43.
+        # "owner/repo#43oops" and "owner/repo Issue #44oops"
+        # are not references to #43, even on a target line.
         _, by_issue = sd.parse_ledger(
             "## TASK-EXAMPLE-14\n- 担当: Dot\n"
-            "- 参考: example/other#43oops と "
+            "- 対象: example/other#43oops と "
             "example/other Issue #44oops\n",
             REPO)
         self.assertEqual(by_issue, {})
@@ -2131,11 +2126,11 @@ class ParseLedgerTest(unittest.TestCase):
         # slash ("https://host/a/b/", "a/b/c/") belongs to a
         # qualifier that could not be recognized; it is dropped
         # (fail-closed) instead of falling back to the default
-        # repository.
+        # repository, also on a target line.
         _, by_issue = sd.parse_ledger(
             "## TASK-EXAMPLE-21\n- 担当: Dot\n"
-            "- 参考: https://host/a/b/ Issue #43\n"
-            "- 参考: a/b/c/ Issue #44\n",
+            "- 対象: https://host/a/b/ Issue #43\n"
+            "- 対象: a/b/c/ Issue #44\n",
             REPO)
         self.assertEqual(by_issue, {})
 
@@ -2167,25 +2162,26 @@ class ParseLedgerTest(unittest.TestCase):
         # or path stands belongs to a qualifier that could
         # not be recognized; it is dropped (fail-closed)
         # instead of falling back to the default repository,
-        # exactly like the undecorated form.
+        # exactly like the undecorated form, also on a target
+        # line.
         _, by_issue = sd.parse_ledger(
             "## TASK-EXAMPLE-23\n- 担当: Dot\n"
-            "- 参考: `https://host/a/b/` Issue #43\n"
-            "- 参考: `https://host/a/b` Issue #44\n"
-            "- 参考: `a/b/c` Issue #45\n",
+            "- 対象: `https://host/a/b/` Issue #43\n"
+            "- 対象: `https://host/a/b` Issue #44\n"
+            "- 対象: `a/b/c` Issue #45\n",
             REPO)
         self.assertEqual(by_issue, {})
 
     def test_section_backticked_trailing_slash_path(self):
         # The closing-backtick form and the plain form of a
         # trailing-slash path prefix behave the same: both
-        # bare references are dropped.
+        # bare references are dropped, also on target lines.
         _, by_issue = sd.parse_ledger(
             "## TASK-EXAMPLE-24\n- 担当: Dot\n"
-            "- 参考: https://host/a/b/ Issue #43\n"
-            "- 参考: `https://host/a/b/` Issue #44\n"
-            "- 参考: a/b/c/ Issue #45\n"
-            "- 参考: `a/b/c/` Issue #46\n",
+            "- 対象: https://host/a/b/ Issue #43\n"
+            "- 対象: `https://host/a/b/` Issue #44\n"
+            "- 対象: a/b/c/ Issue #45\n"
+            "- 対象: `a/b/c/` Issue #46\n",
             REPO)
         self.assertEqual(by_issue, {})
 
@@ -2196,24 +2192,25 @@ class ParseLedgerTest(unittest.TestCase):
         # characters fall outside the path-tail alphabet, so
         # the URL-tail check drops these (fail-closed) instead
         # of letting them fall back to the default repository,
-        # in the plain and the backticked form alike.
+        # in the plain and the backticked form alike, also on
+        # target lines.
         _, by_issue = sd.parse_ledger(
             "## TASK-EXAMPLE-28\n- 担当: Dot\n"
-            "- 参考: https://github.com/Example/Other"
+            "- 対象: https://github.com/Example/Other"
             "?tab=readme-ov-file Issue #43\n"
-            "- 参考: `https://github.com/Example/Other"
+            "- 対象: `https://github.com/Example/Other"
             "?tab=readme-ov-file` Issue #44\n"
-            "- 参考: https://github.com/Example/Other#readme "
+            "- 対象: https://github.com/Example/Other#readme "
             "Issue #45\n",
             REPO)
         self.assertEqual(by_issue, {})
 
     def test_section_backticked_qualifier_after_path_not_rematched(self):
-        # A decorated form rejected at its boundary (here the
-        # opening backtick follows a "/") must not be
-        # re-matched by the undecorated form from inside the
-        # backticks: the reference stays unassigned. The
-        # standalone decorated form keeps working.
+        # A decorated form on a prose line is never read in
+        # the first place, so nothing about it can be
+        # re-matched from inside the backticks either. The
+        # standalone decorated form on a target line keeps
+        # working.
         _, by_issue = sd.parse_ledger(
             "## TASK-EXAMPLE-29\n- 担当: Dot\n"
             "- 参考: path/to/`Example/Other#43`\n"
@@ -2226,38 +2223,123 @@ class ParseLedgerTest(unittest.TestCase):
             "TASK-EXAMPLE-29")
         self.assertEqual(len(by_issue), 1)
 
-    def test_section_path_prefix_across_newline_is_dropped(self):
-        # Qualifier recognition does not cross lines, and the
-        # bare fallback does not either: a bare reference at
-        # the head of a line whose previous line ends with a
-        # path-like token (a path, a URL, or an unrecognized
-        # qualifier, decorated or not) is dropped instead of
-        # being assigned to the default repository.
+    def test_section_reference_off_target_line_is_not_scanned(self):
+        # A reference that spilled onto the line after a
+        # target line is prose, not a declaration: only the
+        # target lines themselves are read, so a bare
+        # reference at the head of the next line creates no
+        # entry, whatever the previous line ends with.
         _, by_issue = sd.parse_ledger(
             "## TASK-EXAMPLE-25\n- 担当: Dot\n"
-            "- 参考: https://host/a/b/\n"
+            "- 対象: https://host/a/b/\n"
             "Issue #43\n"
-            "- 参考: example/other\n"
+            "- 対象: example/other\n"
             "Issue #44\n"
-            "- 参考: `https://host/a/b/`\n"
+            "- 対象: `https://host/a/b/`\n"
             "Issue #45\n",
             REPO)
         self.assertEqual(by_issue, {})
 
     def test_section_bare_issue_without_prefix_uses_default(self):
-        # A bare reference with nothing in front of it still
-        # belongs to the default repository, also at the head
-        # of a continuation line.
+        # A bare reference with nothing in front of it on a
+        # target line belongs to the default repository.
         _, by_issue = sd.parse_ledger(
             "## TASK-EXAMPLE-26\n- 担当: Claude\n"
             "- 対象: Issue #43\n"
-            "Issue #44\n",
+            "- 対象: Issue #44\n",
             REPO)
         self.assertEqual(by_issue[(REPO, 43)]["task_id"],
                          "TASK-EXAMPLE-26")
         self.assertEqual(by_issue[(REPO, 44)]["task_id"],
                          "TASK-EXAMPLE-26")
         self.assertEqual(len(by_issue), 2)
+
+    def test_section_prose_mentions_are_never_scanned(self):
+        # Every decorated or URL-shaped mention that used to
+        # be mis-assigned out of section prose — Markdown
+        # links, autolinks, query-string values, backticked
+        # qualifiers, plain qualified and bare mentions on
+        # non-target lines — creates no entry at all, because
+        # prose lines are never read. Only the target line at
+        # the end declares a relationship.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-30\n- 担当: Dot\n"
+            "- 参考: <https://github.com/Example/Other> "
+            "Issue #43\n"
+            "- 参考: [other](https://github.com/Example/Other) "
+            "Issue #44\n"
+            "- 参考: https://github.com/Example/Other"
+            "?repo=Example/Other#45\n"
+            "- 参考: https://github.com/Example/Other"
+            "?repo=Example/Other Issue #46\n"
+            "- 参考: https://github.com/Example/Other"
+            "?tab=readme-ov-file Issue #47\n"
+            "- 参考: https://github.com/Example/Other#readme "
+            "Issue #48\n"
+            "- 参考: `Example/Other` Issue #49 と "
+            "example/other#50、Issue #51\n"
+            "- 状態: example/other Issue #52 の対応中。"
+            "詳細は Issue #53 を参照\n"
+            "Issue #54\n"
+            "- 対象: Issue #55\n",
+            REPO)
+        self.assertEqual(by_issue, {
+            (REPO, 55): {"task_id": "TASK-EXAMPLE-30",
+                         "implementer": "dot",
+                         "impl_label": "Dot"}})
+
+    def test_section_multiple_target_lines(self):
+        # Every target line in a section counts (the real
+        # ledger lists one Issue per target line when a task
+        # owns several).
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-31\n"
+            "- 対象: Issue #43\n"
+            "- 対象: example/other Issue #44\n"
+            "- 担当: Claude\n",
+            REPO)
+        self.assertEqual(by_issue[(REPO, 43)]["task_id"],
+                         "TASK-EXAMPLE-31")
+        self.assertEqual(
+            by_issue[("example/other", 44)]["implementer"],
+            "claude")
+        self.assertEqual(len(by_issue), 2)
+
+    def test_section_target_label_must_be_exact(self):
+        # A label that merely starts with the same characters
+        # ("対象外", out of scope) is not a target line, and
+        # its references are prose.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-32\n- 担当: Dot\n"
+            "- 対象外: Issue #43\n"
+            "- 対象範囲: example/other Issue #44\n"
+            "- 対象: Issue #45\n",
+            REPO)
+        self.assertEqual(by_issue, {
+            (REPO, 45): {"task_id": "TASK-EXAMPLE-32",
+                         "implementer": "dot",
+                         "impl_label": "Dot"}})
+
+    def test_section_target_line_fullwidth_colon(self):
+        # The target label also accepts a full-width colon.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-33\n- 担当: Dot\n"
+            "- 対象： Issue #43\n",
+            REPO)
+        self.assertEqual(by_issue[(REPO, 43)]["task_id"],
+                         "TASK-EXAMPLE-33")
+
+    def test_section_without_target_line_has_no_entries(self):
+        # A section whose target line names no Issue (here a
+        # file path) and whose prose mentions Issues declares
+        # nothing: the prose mentions are not targets.
+        _, by_issue = sd.parse_ledger(
+            "## TASK-EXAMPLE-34\n"
+            "- 対象: example/widgets `.github/workflows/x.yml`\n"
+            "- 担当: Muse\n"
+            "- 状態: Issue #43 の対応と Issue #44 の確認が済んだ\n",
+            REPO)
+        self.assertEqual(by_issue, {})
 
     def test_section_mixed_decorated_references(self):
         # Decorated qualified, bare and unrecognizable

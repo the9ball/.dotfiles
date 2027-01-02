@@ -322,69 +322,65 @@ def agent_of(text):
 
 # Ledger entries are keyed by (repo, number): the same Issue/PR
 # number exists in every repository, so a bare number would leak
-# one repository's assignment onto another's card. A reference may
-# carry an "owner/repo" qualifier — in a table row
-# ("owner/repo#12"), in front of "Issue #n" ("owner/repo Issue
-# #42"), or directly before the number ("owner/repo#42").
-# Unqualified references belong to default_repo (the --ledger-repo
+# one repository's assignment onto another's card. Keys are
+# stored normalised to lower case (_norm_repo): a qualifier
+# written in a different case than the target repository
+# ("Example/Other Issue #43") still lands on that repository's
+# card.
+#
+# Only two places in the ledger declare a relationship, and
+# only they are read:
+#
+# 1. The first cell of a row in the PR table ("#42" or
+#    "owner/repo#42").
+# 2. The "- 対象:" target lines of a section. Every target
+#    line in a section counts, and one line may carry several
+#    references.
+#
+# Section prose outside target lines is never scanned. A
+# mention of an Issue in a status note, however it is
+# decorated (a Markdown link, an autolink, backticks, a URL
+# carrying a query or a fragment), creates no entry:
+# recognising references in free-form prose fail-closed
+# proved to be a losing game of one delimiter at a time, so
+# the format instead fixes the places a reference may be
+# written.
+#
+# Inside a target line the recognised forms are
+# "owner/repo Issue #42", "owner/repo#42" and a bare
+# "Issue #42"; a qualifier may also be wrapped in backticks
+# ("`owner/repo` Issue #42", "`owner/repo#42`"). Unqualified
+# references belong to default_repo (the --ledger-repo
 # configuration); no repository name is baked in here. A
-# qualifier must not start right after a word character, ".",
-# "/" or "-" so that a path or URL fragment in section prose
-# (for example "https://example.com/a/b#12") is not read as a
-# qualified reference, not even by starting the match one
-# character into the owner name; a ":" is allowed before a
-# qualifier so a reference written right after an item label
-# ("対象:owner/repo Issue #42") is still recognized. The
-# undecorated forms must not start right after a backtick
-# either: when a decorated form is rejected at its boundary
-# (for example "path/to/`Example/Other#43`", where the
-# opening backtick follows a "/"), the undecorated form
-# must not re-match the same qualifier from inside the
-# backticks. A qualifier is exactly one "/" between
-# word/dot/hyphen segments; a token that carries URL
-# punctuation (a "?", "#" or ":" together with a "/") or
-# extra slashes is not a qualifier at all. A
-# qualifier may also be wrapped in backticks as Markdown
-# decoration ("`owner/repo` Issue #42", "`owner/repo#42`");
-# the decorated forms are matched explicitly, because the
-# closing backtick would otherwise break both the qualifier
-# match and the path-tail guard below and let the reference
-# fall back to default_repo. The number must not run into
-# an ASCII word character, so "owner/repo#42x" is not a
-# reference to #42. A qualifier and the "Issue #n" it
-# qualifies must sit on the same line: the separator is
-# horizontal whitespace only, never a newline. A bare
-# "Issue #n" whose line prefix ends with a path-like token
-# (LEDGER_PATH_TAIL_RE, a trailing slash and a closing
-# backtick included, so "https://host/a/b/", "a/b/c/" and
-# "`https://host/a/b/`" count too) is not read as an
-# unqualified reference either: the qualifier it belonged
-# to could not be recognized, so the reference is dropped
-# instead of being assigned to default_repo (fail-closed).
-# The same holds when the trailing token is a URL carrying
-# a query or fragment (LEDGER_URL_TAIL_RE), whose "?" or
-# "#" characters fall outside the path pattern's alphabet:
-# "https://github.com/Example/Other?tab=readme-ov-file"
-# and "https://github.com/Example/Other#readme", plain or
-# backticked, leave the reference unassigned too.
-# The same holds for a bare reference at the head of a
-# line whose previous line ends with a path-like token:
-# qualifier recognition does not cross lines, so such a
-# reference is just as ambiguous and is dropped too. Keys
-# are stored normalised to lower case (_norm_repo): a
-# qualifier written in a different case than the target
-# repository ("Example/Other Issue #43") still lands on
-# that repository's card.
+# qualifier is exactly one "/" between word/dot/hyphen
+# segments and must not be glued on its left to a word
+# character, ".", "/", "-" or "=" (and, for the undecorated
+# forms, not to a backtick either, so a decorated form
+# rejected at its boundary is not re-matched from inside
+# the backticks), which keeps a path or URL fragment — a
+# query-string value such as "?repo=owner/repo#42"
+# included — from being read as a qualifier. A ":" is
+# allowed before a qualifier so a reference written right
+# after an item label ("対象:owner/repo Issue #42") is
+# still recognized. The number must not run into an ASCII
+# word character, so "owner/repo#42x" is not a reference
+# to #42. A bare "Issue #n" is dropped when the text
+# before it on the same target line ends with a path-like
+# or URL-like token (LEDGER_PATH_TAIL_RE /
+# LEDGER_URL_TAIL_RE): the reference then belongs to a
+# qualifier that could not be recognised, so it is
+# assigned nowhere (fail-closed) instead of falling back
+# to default_repo.
 LEDGER_ISSUE_RE = re.compile(
-    r"(?<![\w./-])`(?P<dq1>[\w.-]+/[\w.-]+)`[ \t]+"
+    r"(?<![\w./=-])`(?P<dq1>[\w.-]+/[\w.-]+)`[ \t]+"
     r"Issue[ \t]+#(?P<dn1>\d+)(?![0-9A-Za-z_])"
-    r"|(?:(?<![\w./`-])(?P<q1>[\w.-]+/[\w.-]+)[ \t]+)?"
+    r"|(?:(?<![\w./=`-])(?P<q1>[\w.-]+/[\w.-]+)[ \t]+)?"
     r"Issue[ \t]+#(?P<n1>\d+)(?![0-9A-Za-z_])"
-    r"|(?<![\w./-])`(?P<dq2>[\w.-]+/[\w.-]+)#(?P<dn2>\d+)"
+    r"|(?<![\w./=-])`(?P<dq2>[\w.-]+/[\w.-]+)#(?P<dn2>\d+)"
     r"(?![0-9A-Za-z_])`"
-    r"|(?<![\w./-])`(?P<dq3>[\w.-]+/[\w.-]+)`#(?P<dn3>\d+)"
+    r"|(?<![\w./=-])`(?P<dq3>[\w.-]+/[\w.-]+)`#(?P<dn3>\d+)"
     r"(?![0-9A-Za-z_])"
-    r"|(?<![\w./`-])(?P<q2>[\w.-]+/[\w.-]+)#(?P<n2>\d+)"
+    r"|(?<![\w./=`-])(?P<q2>[\w.-]+/[\w.-]+)#(?P<n2>\d+)"
     r"(?![0-9A-Za-z_])")
 LEDGER_PATH_TAIL_RE = re.compile(r"[\w.-]+(?:/[\w.-]*)+`?\s*$")
 # A token that carries URL punctuation — a "?", "#" or ":"
@@ -413,6 +409,14 @@ def _unrecognized_tail(text):
     return LEDGER_URL_TAIL_RE.search(token) is not None
 
 
+# A section's target lines: "- 対象: ..." bullets (the colon
+# may be full-width). The label must be exactly "対象"
+# followed by a colon, so a different label that merely
+# starts with the same characters ("- 対象外: ...", "out of
+# scope") is not a target line.
+LEDGER_TARGET_LINE_RE = re.compile(r"^\s*-\s*対象\s*[:：]\s*(.*)$")
+
+
 def parse_ledger(text, default_repo=None):
     """Return (by_pr, by_issue): (repo, number) -> {task_id, ...}."""
     by_pr, by_issue = {}, {}
@@ -428,7 +432,10 @@ def parse_ledger(text, default_repo=None):
         code, label = agent_of(m.group(4))
         by_pr[(repo, num)] = {"task_id": task, "implementer": code,
                               "impl_label": label}
-    # Sections: "## <task_id or title>" with 対象/担当 bullets.
+    # Sections: "## <task_id or title>" with 担当/対象 bullets.
+    # Only a section's 対象 lines declare its Issue targets;
+    # mentions anywhere else in the section are prose and are
+    # never read (see the ledger format notes above).
     for m in re.finditer(r"^## (.+)$", text, re.M):
         heading = m.group(1).strip()
         start = m.end()
@@ -437,37 +444,33 @@ def parse_ledger(text, default_repo=None):
         task = heading if re.fullmatch(r"[A-Z][A-Z0-9]+-[A-Z0-9-]+", heading) else None
         impl_m = re.search(r"^-\s*担当:\s*(.+)$", section, re.M)
         code, label = agent_of(impl_m.group(1)) if impl_m else (None, None)
-        for im in LEDGER_ISSUE_RE.finditer(section):
-            repo = _norm_repo(im.group("dq1") or im.group("q1")
-                              or im.group("dq2") or im.group("dq3")
-                              or im.group("q2") or default_repo)
-            num = int(im.group("dn1") or im.group("n1")
-                      or im.group("dn2") or im.group("dn3")
-                      or im.group("n2"))
-            if not (im.group("dq1") or im.group("q1")
-                    or im.group("dq2") or im.group("dq3")
-                    or im.group("q2")):
-                # Bare "Issue #n": drop it when the text right
-                # before it on the same line ends with a
-                # path-like token, because then the reference
-                # belonged to a qualifier that could not be
-                # recognized (see LEDGER_ISSUE_RE above). A
-                # bare reference at the head of a line is
-                # dropped the same way when the previous line
-                # ends with a path-like token, because
-                # qualifier recognition does not cross lines.
-                line_start = section.rfind("\n", 0, im.start()) + 1
-                prefix = section[line_start:im.start()]
-                if _unrecognized_tail(prefix):
-                    continue
-                if prefix.strip() in ("", "-") and line_start > 0:
-                    prev_start = section.rfind(
-                        "\n", 0, line_start - 1) + 1
-                    if _unrecognized_tail(
-                            section[prev_start:line_start - 1]):
+        for line in section.splitlines():
+            tm = LEDGER_TARGET_LINE_RE.match(line)
+            if not tm:
+                continue
+            content = tm.group(1)
+            for im in LEDGER_ISSUE_RE.finditer(content):
+                repo = _norm_repo(im.group("dq1") or im.group("q1")
+                                  or im.group("dq2") or im.group("dq3")
+                                  or im.group("q2") or default_repo)
+                num = int(im.group("dn1") or im.group("n1")
+                          or im.group("dn2") or im.group("dn3")
+                          or im.group("n2"))
+                if not (im.group("dq1") or im.group("q1")
+                        or im.group("dq2") or im.group("dq3")
+                        or im.group("q2")):
+                    # Bare "Issue #n" on a target line: drop it
+                    # when the text right before it on the same
+                    # line ends with a path-like or URL-like
+                    # token, because then the reference belonged
+                    # to a qualifier that could not be
+                    # recognized (fail-closed; see the ledger
+                    # format notes above).
+                    if _unrecognized_tail(content[:im.start()]):
                         continue
-            by_issue.setdefault((repo, num), {
-                "task_id": task, "implementer": code, "impl_label": label})
+                by_issue.setdefault((repo, num), {
+                    "task_id": task, "implementer": code,
+                    "impl_label": label})
     return by_pr, by_issue
 
 
