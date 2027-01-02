@@ -14,29 +14,39 @@ python3 tools/output-slim/slim.py --mode <log|json|diff> [入力ファイル]
 
 | モード | 対象 | 要約の内容 |
 | --- | --- | --- |
-| `log` | CI ログ、テスト・ビルドの実行ログ | エラー / 失敗行を前後1行つきで抽出、末尾20行、総行数・総文字数。連続する重複行は圧縮 |
-| `json` | GitHub API などの JSON 応答 | トップレベルのキー一覧、配列の件数と先頭要素のキー構造、文字列は200文字で切り詰め。値の全文は出さない |
-| `diff` | `git diff` / `git show` の出力 | ファイル別の +/- 行数集計表とファイル一覧。hunk 本文は出さない |
+| `log` | CI ログ、テスト・ビルドの実行ログ | エラー / 失敗行（`exit status N` や terminated の行を含む）を前後1行つきで抽出、末尾20行、総行数・総文字数。連続する重複行は元の行番号範囲を保って圧縮 |
+| `json` | GitHub API などの JSON 応答 | トップレベルのキー一覧、配列の件数と先頭要素のキー構造、文字列は200文字で切り詰め。値の全文は出さない。JSON として読めない入力は「要約利用不可」と明示する |
+| `diff` | `git diff` / `git show` の出力 | ファイル別の +/- 行数集計表とファイル一覧。hunk 本文は出さない。hunk の内外を管理して hunk 内の行は先頭1文字だけで集計し、引用形式のパス名も解釈する。解析を完走できない入力は不完全な結果として明示する |
+
+要約が利用不可・不完全な場合（JSON の解析失敗、diff の解析未完走）、終了コードは 2 になります。終了コードだけで成否を判定する呼び出しでも、要約が正常そうに見えるまま失敗を隠しません。
 
 ```console
+# 元コマンドの標準出力・標準エラー・終了コードは別々に保持する。
+# セミコロンでつないだ後続コマンドの成否で、元コマンドの成否を隠さない。
+
 # CI ログ: 一旦ファイルへ保存してから要約する
-gh run view --log > /tmp/ci.log
+gh run view --log > /tmp/ci.log 2> /tmp/ci.err; echo $? > /tmp/ci.exitcode
 python3 tools/output-slim/slim.py --mode log /tmp/ci.log
 
 # API 応答
-some-api-command > /tmp/resp.json
+some-api-command > /tmp/resp.json 2> /tmp/resp.err; echo $? > /tmp/resp.exitcode
 python3 tools/output-slim/slim.py --mode json /tmp/resp.json
 
 # diff
-git diff > /tmp/change.diff
+git diff > /tmp/change.diff 2> /tmp/change.err; echo $? > /tmp/change.exitcode
 python3 tools/output-slim/slim.py --mode diff /tmp/change.diff
 ```
+
+## テスト
+
+回帰テストは `tools/output-slim/test_slim.py` にあります。そのディレクトリで `python3 -m unittest discover -s . -p "test_*.py"` を実行します。prek の manual ステージへのフック登録は、Claude 委任ゲートの許可リスト（`scripts/claude-delegation.py` の `PYTHON_SHADOW_DIRS`）への追加が別途必要なため、この変更には含めていません。
 
 ## 生データへ戻る条件
 
 要約は情報を意図的に捨てています。次に当たる場合は、要約で判断を終えず、元のファイルの該当範囲を開いてください。
 
-- 要約に無いことを「存在しない」と扱わない。エラー行が抽出されなかったことは、失敗が無いことの証明にはなりません。成否は元のコマンドの終了コードと、要約に残った失敗行で判断し、判断が割れる場合は元へ戻ります。
+- 要約に無いことを「存在しない」と扱わない。エラー行が抽出されなかったことは、失敗が無いことの証明にはなりません。成否は元のコマンドの終了コードと原出力の失敗行で判断し、判断が割れる場合は元へ戻ります。
+- 正式なレビュー、適格性、不在（存在しないこと）の判断では、要約が正常そうに見えても原資料を読みます。要約は取得の入口であり、それ自体を判断の根拠にしません。JSON の後続行や長い文字列の末尾など、要約が構造上捨てる範囲に判断材料があり得る場合も同様です。
 - エラー周辺の文脈が前後1行では足りない、JSON の値そのものが判断材料になる、diff の hunk 本文を確認する必要がある、といった場合は対象範囲だけを元から読みます（全文を読み直さない）。
 - 要約を他人や後続の作業へ渡すときは、元のファイルの保存先と、参照した行範囲を併記します。要約だけを渡して元へ辿れなくしないでください。
 
