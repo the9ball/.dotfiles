@@ -1130,6 +1130,138 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(start.call_count, 1)
         self.assertEqual([row["notification"]["kind"] for row in start.call_args.args[1]], ["comment"])
 
+    def test_poll_comment_then_late_exact_own_marker_avoids_model_launch(self):
+        """A settled tracked comment enqueued before its own-post record is safely suppressed."""
+        self.requests = []
+        legacy.record_comment(self.state, self.request.key, "issuecomment-follow")
+        comment = legacy.Comment(self.request.key, "issuecomment-late-own", "author",
+                                 legacy.github_time(self.now - 120),
+                                 "https://github.com/owner/repo/issues/1#issuecomment-late-own")
+        with patch.object(self.watcher, "fetch_comments", return_value=[comment]):
+            self.watcher.poll()
+        state = self.load()
+        self.assertEqual(len(state["events"]), 1)
+        event = next(iter(state["events"].values()))
+        self.assertEqual(event["state"], "pending")
+        legacy.record_comment(self.state, self.request.key, comment.identity)
+        with patch.object(self.dispatcher, "start") as start:
+            self.dispatcher.tick()
+        start.assert_not_called()
+        self.assertEqual(self.load()["events"][event["id"]]["state"], "superseded")
+
+    def test_wrong_thread_or_comment_id_does_not_suppress_closed_thread_comment(self):
+        """Own-post proof requires both exact key and exact comment ID for closed threads too."""
+        self.requests = []
+        self.enqueue("comment", comment_id="issuecomment-other-thread")
+        self.enqueue("comment", comment_id="issuecomment-wrong-id")
+        legacy.record_comment(self.state, "owner/repo#2", "issuecomment-other-thread")
+        legacy.record_comment(self.state, self.request.key, "issuecomment-different-id")
+        attempt, events = self.claim()
+        self.assertEqual(len(attempt["event_ids"]), 2)
+        self.assertEqual({row["notification"]["comment_id"] for row in events},
+                         {"issuecomment-other-thread", "issuecomment-wrong-id"})
+
+    def test_false_comment_superseded_cannot_use_unrelated_legacy_review_marker(self):
+        """A real review record does not prove a separate comment notification superseded."""
+        self.enqueue("comment", comment_id="issuecomment-unhandled")
+        attempt, events = self.claim()
+        legacy.record_review(self.state, self.request.key, self.request.head, "2027-01-01")
+        state = self.result_files(attempt, outcomes=[{
+            "event_id": events[0]["id"], "outcome": "superseded", "status": "claimed stale"}])
+        self.assertEqual(state["attempts"][attempt["id"]]["state"], "uncertain")
+        self.assertEqual(state["events"][events[0]["id"]]["state"], "claimed")
+
+    def test_false_health_superseded_leaves_all_attempt_events_uncertain(self):
+        """Neither failure nor recovery has supported evidence for coordinator superseding."""
+        self.enqueue("failure", head=None, ci=None)
+        self.enqueue("recovery", head=None, ci=None)
+        attempt, events = self.claim()
+        state = self.result_files(attempt, outcomes=[{
+            "event_id": row["id"], "outcome": "superseded", "status": "claimed stale"}
+            for row in events])
+        self.assertEqual(state["attempts"][attempt["id"]]["state"], "uncertain")
+        self.assertTrue(all(row["state"] == "claimed" for row in state["events"].values()))
+
+    def test_valid_self_comment_superseded_completion_uses_exact_local_marker(self):
+        """A marker arriving during a running attempt is accepted as concrete own-comment proof."""
+        self.enqueue("comment", comment_id="issuecomment-own-running")
+        attempt, events = self.claim()
+        legacy.record_comment(self.state, self.request.key, "issuecomment-own-running")
+        state = self.result_files(attempt, outcomes=[{
+            "event_id": events[0]["id"], "outcome": "superseded", "status": "exact own-post marker"}])
+        self.assertEqual(state["attempts"][attempt["id"]]["state"], "completed")
+        self.assertEqual(state["events"][events[0]["id"]]["state"], "superseded")
+
+    def test_one_unproved_superseded_comment_prevents_all_sibling_outcomes(self):
+        """A valid sibling cannot partially commit an attempt containing an unproved discard."""
+        self.enqueue("comment", comment_id="issuecomment-own")
+        self.enqueue("comment", comment_id="issuecomment-unhandled")
+        attempt, events = self.claim()
+        legacy.record_comment(self.state, self.request.key, "issuecomment-own")
+        state = self.result_files(attempt, outcomes=[{
+            "event_id": row["id"], "outcome": "superseded", "status": "claimed stale"}
+            for row in events])
+        self.assertEqual(state["attempts"][attempt["id"]]["state"], "uncertain")
+        self.assertTrue(all(row["state"] == "claimed" for row in state["events"].values()))
+
+    def test_recurrent_head_delivers_only_latest_equivalent_review_generation(self):
+        """A-B-A retains all observations but dispatches only the current actionable A event."""
+        for head in (self.request.head, "b" * 40, self.request.head):
+            self.enqueue(head=head)
+        before = self.load()
+        generations = list(before["events"].values())
+        latest = generations[-1]
+        self.assertEqual(self.dispatcher.equivalent_successor(generations[0], before), latest["id"])
+        attempt, events = self.claim()
+        after = self.load()
+        self.assertEqual(attempt["event_ids"], [latest["id"]])
+        self.assertEqual(len(events), 1)
+        self.assertEqual([row["generation"] for row in after["events"].values()], [1, 2, 3])
+        self.assertEqual([row["state"] for row in after["events"].values()],
+                         ["superseded", "superseded", "claimed"])
+        self.assertFalse((self.state / "reviews.json").exists())
+
+    def test_recurrent_ci_history_preserves_latest_failed_event(self):
+        """Failed-passed-failed keeps the transition history and a sole actionable recurrence."""
+        for ci in ("failed", "passed", "failed"):
+            self.enqueue(ci=ci)
+        self.requests = [replace(self.request, ci="failed")]
+        attempt, events = self.claim()
+        self.assertEqual(len(attempt["event_ids"]), 1)
+        self.assertEqual(events[0]["generation"], 3)
+        self.assertEqual(events[0]["notification"]["ci"], "failed")
+        self.assertEqual([row["notification"]["ci"] for row in self.load()["events"].values()],
+                         ["failed", "passed", "failed"])
+
+    def test_finish_superseded_equivalent_review_requires_live_newer_source_event(self):
+        """An in-flight old A may yield only to a concrete pending newer equivalent A."""
+        self.enqueue()
+        attempt, events = self.claim()
+        self.enqueue(head="b" * 40)
+        self.enqueue()
+        latest = next(reversed(self.load()["events"].values()))
+        outcomes = [{"event_id": events[0]["id"], "outcome": "superseded", "status": "newer equivalent pending"}]
+        state = self.result_files(attempt, outcomes=outcomes)
+        self.assertEqual(state["attempts"][attempt["id"]]["state"], "completed")
+        self.assertEqual(state["events"][latest["id"]]["state"], "pending")
+        self.assertEqual(state["events"][events[0]["id"]]["state"], "superseded")
+        self.assertFalse((self.state / "reviews.json").exists())
+
+    def test_finished_or_unrelated_latest_event_cannot_prove_review_equivalence(self):
+        """A source pointer alone cannot discard the only remaining actionable review."""
+        self.enqueue()
+        attempt, events = self.claim()
+        self.enqueue(head="b" * 40)
+        self.enqueue()
+        state = self.load()
+        latest = next(reversed(state["events"].values()))
+        latest["state"] = "superseded"
+        self.save(state)
+        outcomes = [{"event_id": events[0]["id"], "outcome": "superseded", "status": "claimed equivalent"}]
+        state = self.result_files(attempt, outcomes=outcomes)
+        self.assertEqual(state["attempts"][attempt["id"]]["state"], "uncertain")
+        self.assertEqual(state["events"][events[0]["id"]]["state"], "claimed")
+
 
 def uuid_for_test(events, code):
     """Give parameterized fixture comments stable distinct source identities."""

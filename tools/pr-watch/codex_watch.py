@@ -316,6 +316,10 @@ written. Never edit repository source, Git refs/index, settings, authentication,
 Ready state, merge, auto-merge, close or expand permissions. Use explicit interpreters and
 .\\ script paths on Windows. No alternate provider/account or self-review fallback.
 Recheck current head, CI, eligibility, existing reviews and stale notifications before acting.
+Recheck the exact thread key AND comment ID against posted.json before processing comments;
+only that exact own-post marker proves a comment superseded. Never supersede failure/recovery
+events without supported concrete proof; currently no health superseding proof is supported,
+so handle or defer them. Closed or merged state alone never supersedes a comment.
 Every code review needs a FRESH INDEPENDENT READ-ONLY SUBAGENT. Give it fixed head/base,
 read scope and existing authority; verify findings yourself and obtain real runtime model
 evidence. Follow applicable review gates. Honor per-PR daily limit {options.daily_limit},
@@ -358,11 +362,29 @@ class Dispatcher:
         except legacy.WatchError:
             return None
 
-    def eligible(self, event, current, reviews, today):
+    def equivalent_successor(self, event, state):
+        """Find only a newer live equivalent review through the source journal's latest pointer."""
+        notification = event["notification"]
+        source = f"review:{notification['repository']}:{notification['key']}"
+        latest = state["events"].get(state["sources"].get(source, {}).get("event_id"))
+        if (latest and latest["id"] != event["id"] and latest["state"] in {"pending", "claimed"}
+                and latest["generation"] > event["generation"]
+                and all(latest["notification"].get(key) == notification.get(key)
+                        for key in ("kind", "repository", "key", "head", "ci"))):
+            return latest["id"]
+        return None
+
+    def eligible(self, event, current, reviews, today, state, posted):
         """Classify review delivery against current evidence while keeping comments independent."""
         notification = event["notification"]
+        if notification["kind"] == "comment":
+            identity = notification["comment_id"]
+            return ("superseded" if isinstance(identity, str) and identity
+                    and identity in posted.get(notification["key"], []) else "pending")
         if notification["kind"] != "review":
             return "pending"
+        if self.equivalent_successor(event, state) is not None:
+            return "superseded"
         if current is None:
             return "deferred"
         request = current.get(notification["key"])
@@ -418,6 +440,7 @@ class Dispatcher:
                     or any(row["state"] in ACTIVE for row in state["attempts"].values())):
                 return
             reviews = legacy.read_json(legacy.reviews_path(self.outbox.directory), {})
+            posted = legacy.read_json(legacy.posted_path(self.outbox.directory), {})
             retry_condition = self.retry_condition(state, current, reviews, today)
             events = []
             for event in state["events"].values():
@@ -425,7 +448,7 @@ class Dispatcher:
                     continue
                 if event.get("deferred_condition") == retry_condition:
                     continue
-                disposition = self.eligible(event, current, reviews, today)
+                disposition = self.eligible(event, current, reviews, today, state, posted)
                 if disposition == "superseded":
                     self.outbox.rearm_superseded(event)
                     event["state"] = disposition
@@ -583,15 +606,16 @@ class Dispatcher:
                 recorded = state["attempts"].get(self.attempt_id)
                 if not recorded or recorded["state"] not in ACTIVE or recorded["owner"] != attempt["owner"]:
                     raise legacy.WatchError("Attempt identity changed")
+                reviews = legacy.read_json(legacy.reviews_path(self.outbox.directory), {})
+                posted = legacy.read_json(legacy.posted_path(self.outbox.directory), {})
                 for outcome in result["events"]:
                     event = state["events"][outcome["event_id"]]
                     if event["attempt_id"] != self.attempt_id:
                         raise legacy.WatchError("Event belongs to another attempt")
                     if outcome["outcome"] == "handled" and not self.outbox.review_recorded(event):
                         raise legacy.WatchError("Review result lacks matching legacy record")
-                    if outcome["outcome"] == "superseded" and event["notification"]["kind"] == "review":
-                        reviews = legacy.read_json(legacy.reviews_path(self.outbox.directory), {})
-                        if self.eligible(event, current, reviews, date.fromtimestamp(self.clock()).isoformat()) != "superseded":
+                    if outcome["outcome"] == "superseded":
+                        if self.eligible(event, current, reviews, date.fromtimestamp(self.clock()).isoformat(), state, posted) != "superseded":
                             raise legacy.WatchError("Superseded result lacks current evidence")
                 for outcome in result["events"]:
                     event = state["events"][outcome["event_id"]]
